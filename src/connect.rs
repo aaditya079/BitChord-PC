@@ -73,7 +73,9 @@ pub struct ConnectServer {
     cmd_rx: Receiver<ConnectCmd>,
     state_tx: broadcast::Sender<ConnectPlayerState>,
     running: Arc<AtomicBool>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
     client_count: Arc<AtomicUsize>,
+    latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     lan_ip: IpAddr,
     port: u16,
     url: String,
@@ -94,12 +96,17 @@ impl ConnectServer {
 
     /// Start the BitChord Connect server on the specified port.
     pub fn start(port: u16) -> Option<Self> {
+        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        let std_listener = std::net::TcpListener::bind(addr).ok()?;
+        std_listener.set_nonblocking(true).ok()?;
+
         let lan_ip = Self::get_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
         let url = format!("http://{lan_ip}:{port}");
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (state_tx, _) = broadcast::channel(32);
         let running = Arc::new(AtomicBool::new(true));
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
         let client_count = Arc::new(AtomicUsize::new(0));
 
         let srv_running = Arc::clone(&running);
@@ -107,15 +114,22 @@ impl ConnectServer {
         let srv_state_tx = state_tx.clone();
         let srv_latest_state = Arc::new(std::sync::RwLock::new(ConnectPlayerState::default()));
         let srv_latest_writer = Arc::clone(&srv_latest_state);
+        let srv_latest_for_thread = Arc::clone(&srv_latest_state);
 
         // Keep latest state cached for immediate delivery to freshly connected clients.
         let mut cache_rx = state_tx.subscribe();
         std::thread::Builder::new()
             .name("connect-cache".into())
             .spawn(move || {
-                while let Ok(st) = cache_rx.blocking_recv() {
-                    if let Ok(mut lock) = srv_latest_writer.write() {
-                        *lock = st;
+                loop {
+                    match cache_rx.blocking_recv() {
+                        Ok(st) => {
+                            if let Ok(mut lock) = srv_latest_writer.write() {
+                                *lock = st;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
             })
@@ -138,26 +152,28 @@ impl ConnectServer {
                 };
 
                 rt.block_on(async move {
-                    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-                    let listener = match TcpListener::bind(addr).await {
+                    let listener = match TcpListener::from_std(std_listener) {
                         Ok(l) => l,
                         Err(e) => {
-                            log::error!("failed to bind BitChord Connect on port {port}: {e}");
+                            log::error!("failed to convert std listener for BitChord Connect: {e}");
                             return;
                         }
                     };
                     log::info!("BitChord Connect running at {log_url}");
 
                     while srv_running.load(Ordering::Relaxed) {
-                        let (stream, peer) = match listener.accept().await {
-                            Ok(res) => res,
-                            Err(e) => {
-                                if !srv_running.load(Ordering::Relaxed) {
-                                    break;
+                        let (stream, peer) = tokio::select! {
+                            _ = shutdown_rx.changed() => break,
+                            res = listener.accept() => match res {
+                                Ok(res) => res,
+                                Err(e) => {
+                                    if !srv_running.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    log::debug!("accept error in connect: {e}");
+                                    tokio::time::sleep(Duration::from_millis(50)).await;
+                                    continue;
                                 }
-                                log::debug!("accept error in connect: {e}");
-                                tokio::time::sleep(Duration::from_millis(50)).await;
-                                continue;
                             }
                         };
 
@@ -165,7 +181,7 @@ impl ConnectServer {
                         let cmd_tx_conn = cmd_tx.clone();
                         let state_tx_conn = srv_state_tx.clone();
                         let client_count_conn = Arc::clone(&srv_clients);
-                        let latest_state_conn = Arc::clone(&srv_latest_state);
+                        let latest_state_conn = Arc::clone(&srv_latest_for_thread);
 
                         tokio::spawn(async move {
                             handle_connection(
@@ -188,7 +204,9 @@ impl ConnectServer {
             cmd_rx,
             state_tx,
             running,
+            shutdown_tx,
             client_count,
+            latest_state: srv_latest_state,
             lan_ip,
             port,
             url,
@@ -200,6 +218,9 @@ impl ConnectServer {
     }
 
     pub fn send_state(&self, state: ConnectPlayerState) {
+        if let Ok(mut lock) = self.latest_state.write() {
+            *lock = state.clone();
+        }
         let _ = self.state_tx.send(state);
     }
 
@@ -227,6 +248,7 @@ impl ConnectServer {
 
 impl Drop for ConnectServer {
     fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
         self.running.store(false, Ordering::Relaxed);
     }
 }
@@ -263,13 +285,25 @@ async fn handle_connection(
     client_count: Arc<AtomicUsize>,
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
 ) {
-    // Peek at the request without consuming the TCP buffer, which is required
-    // if this is a WebSocket upgrade (tokio_tungstenite needs full request headers).
-    let mut peek_buf = [0u8; 1024];
-    let n = match stream.peek(&mut peek_buf).await {
-        Ok(n) if n > 0 => n,
-        _ => return,
-    };
+    let mut peek_buf = [0u8; 2048];
+    let mut n = 0;
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        match stream.peek(&mut peek_buf).await {
+            Ok(bytes) if bytes > 0 => {
+                n = bytes;
+                let s = String::from_utf8_lossy(&peek_buf[..n]);
+                if s.contains("\r\n\r\n") || s.contains("\n\n") {
+                    break;
+                }
+            }
+            _ => break,
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    if n == 0 {
+        return;
+    }
     let peek_str = String::from_utf8_lossy(&peek_buf[..n]);
 
     let is_ws = peek_str.contains("Upgrade: websocket")
@@ -387,26 +421,75 @@ async fn handle_http_client(
             )
         }
         ("POST", p) if p.starts_with("/api/cmd") => {
-            // Check query or body.
-            if p.contains("action=toggle") {
-                let _ = cmd_tx.send(ConnectCmd::TogglePlay);
-            } else if p.contains("action=next") {
-                let _ = cmd_tx.send(ConnectCmd::Next);
-            } else if p.contains("action=prev") {
-                let _ = cmd_tx.send(ConnectCmd::Prev);
-            } else if p.contains("action=like") {
-                let _ = cmd_tx.send(ConnectCmd::ToggleLike);
-            } else if p.contains("action=shuffle") {
-                let _ = cmd_tx.send(ConnectCmd::ToggleShuffle);
-            } else if p.contains("action=repeat") {
-                let _ = cmd_tx.send(ConnectCmd::ToggleRepeat);
+            let query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let params: std::collections::HashMap<_, _> = query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect();
+
+            let action = params.get("action").copied().unwrap_or("");
+            let handled = match action {
+                "toggle" | "toggle_play" => {
+                    let _ = cmd_tx.send(ConnectCmd::TogglePlay);
+                    true
+                }
+                "next" => {
+                    let _ = cmd_tx.send(ConnectCmd::Next);
+                    true
+                }
+                "prev" => {
+                    let _ = cmd_tx.send(ConnectCmd::Prev);
+                    true
+                }
+                "seek" => {
+                    let pos_str = params.get("pos").or_else(|| params.get("position_secs"));
+                    if let Some(pos) = pos_str.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
+                        let _ = cmd_tx.send(ConnectCmd::Seek { position_secs: pos });
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "volume" | "set_volume" => {
+                    let vol_str = params.get("val").or_else(|| params.get("volume"));
+                    if let Some(vol) = vol_str.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
+                        let _ = cmd_tx.send(ConnectCmd::SetVolume { volume: vol });
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "like" | "toggle_like" => {
+                    let _ = cmd_tx.send(ConnectCmd::ToggleLike);
+                    true
+                }
+                "shuffle" | "toggle_shuffle" => {
+                    let _ = cmd_tx.send(ConnectCmd::ToggleShuffle);
+                    true
+                }
+                "repeat" | "toggle_repeat" => {
+                    let _ = cmd_tx.send(ConnectCmd::ToggleRepeat);
+                    true
+                }
+                _ => false,
+            };
+
+            if handled {
+                let resp = "{\"ok\":true}";
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                )
+            } else {
+                let resp = "{\"error\":\"unsupported action\"}";
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                )
             }
-            let resp = "{\"ok\":true}";
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
-                resp.len(),
-                resp
-            )
         }
         _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
     };

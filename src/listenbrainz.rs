@@ -162,19 +162,27 @@ pub async fn now_playing(http: &reqwest::Client, s: &Scrobble) {
 
 /// Scrobble `s`, flushing any earlier queued listens from disk.
 pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
+    let initial_gen = STATE.lock().unwrap().session_gen;
     let _sending = SENDING.lock().await;
-    let Some(token) = token() else { return };
 
-    {
+    let (token, cur_gen) = {
         let mut st = STATE.lock().unwrap();
+        if st.session_gen != initial_gen {
+            return;
+        }
+        let Some(t) = st.session.as_ref().map(|s| s.token.clone()) else { return };
         st.queue.push(s);
         save_queue(&st);
-    }
+        (t, st.session_gen)
+    };
 
     loop {
-        let (batch, cur_gen): (Vec<Scrobble>, u64) = {
+        let batch: Vec<Scrobble> = {
             let st = STATE.lock().unwrap();
-            (st.queue.iter().take(BATCH).cloned().collect(), st.session_gen)
+            if st.session_gen != cur_gen {
+                break;
+            }
+            st.queue.iter().take(BATCH).cloned().collect()
         };
         if batch.is_empty() {
             break;
@@ -227,7 +235,16 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             }
             Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 log::warn!("listenbrainz: unauthorized token; signing out");
-                sign_out();
+                {
+                    let mut st = STATE.lock().unwrap();
+                    if st.session_gen == cur_gen {
+                        st.session = None;
+                        st.queue.clear();
+                        save_queue(&st);
+                        let _ = crate::vault::delete(VAULT, &st.data_dir);
+                        st.session_gen = st.session_gen.wrapping_add(1);
+                    }
+                }
                 break;
             }
             Ok(r) => {

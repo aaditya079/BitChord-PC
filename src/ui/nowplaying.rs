@@ -908,7 +908,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
     }
     // Floating "Best Part" button on artwork (Mobile v1.10 parity)
-    if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0 && hold.is_none()) {
+    if let Some(best_sec) = app.most_replayed.filter(|&s| s >= 0.0 && hold.is_none()) {
         let chip_w = 98.0;
         let chip_h = 24.0;
         let chip_r = Rect::from_min_size(pos2(art.right() - chip_w - 12.0, art.bottom() - chip_h - 12.0), vec2(chip_w, chip_h));
@@ -1044,7 +1044,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let fill = theme::lerp_color(Color32::from_white_alpha(163), Color32::from_white_alpha(240), focus);
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, thick)), thick / 2.0, fill);
     }
-    if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0 && total > s) {
+    if let Some(best_sec) = app.most_replayed.filter(|&s| s >= 0.0 && total > s) {
         let best_frac = (best_sec / total).clamp(0.0, 1.0);
         let bx = x0 + w * best_frac;
         let tick = Rect::from_min_size(pos2(bx - 2.0, bar.top() - 2.0), vec2(4.0, thick + 4.0));
@@ -1739,7 +1739,7 @@ pub(super) fn active_audio_info(app: &App) -> Option<crate::hires::Info> {
 
 /// How wide the quality mark is, so a line can leave room for it.
 pub(super) fn audio_badge_width(ui: &Ui, app: &App, small: bool) -> f32 {
-    if app.upgrading_quality {
+    if app.audio_info.is_none() && app.upgrading_quality {
         let label = "Upgrading quality";
         let text = widgets::galley(ui, label, badge_font(small), Color32::WHITE, 200.0).size().x;
         return text + glyph_side(small) + 5.0;

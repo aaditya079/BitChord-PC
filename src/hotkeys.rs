@@ -17,6 +17,8 @@ pub struct HotkeysManager {
     rx: Receiver<GlobalKey>,
     #[cfg(target_os = "windows")]
     thread_id: u32,
+    #[cfg(target_os = "windows")]
+    join_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HotkeysManager {
@@ -29,22 +31,10 @@ impl HotkeysManager {
         let (tx, rx) = crossbeam_channel::unbounded();
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
 
-        std::thread::Builder::new()
+        let join_handle = std::thread::Builder::new()
             .name("global-hotkeys".into())
             .spawn(move || {
                 let tid = unsafe { win::GetCurrentThreadId() };
-                ready_tx.send(tid).ok();
-
-                let mods = win::MOD_CONTROL | win::MOD_ALT | win::MOD_NOREPEAT;
-                unsafe {
-                    win::RegisterHotKey(std::ptr::null_mut(), 1, mods, win::VK_SPACE);
-                    win::RegisterHotKey(std::ptr::null_mut(), 2, mods, win::VK_RIGHT);
-                    win::RegisterHotKey(std::ptr::null_mut(), 3, mods, win::VK_LEFT);
-                    win::RegisterHotKey(std::ptr::null_mut(), 4, mods, win::VK_UP);
-                    win::RegisterHotKey(std::ptr::null_mut(), 5, mods, win::VK_DOWN);
-                    win::RegisterHotKey(std::ptr::null_mut(), 6, mods, win::VK_L);
-                }
-
                 let mut msg = win::MSG {
                     hwnd: std::ptr::null_mut(),
                     message: 0,
@@ -53,6 +43,21 @@ impl HotkeysManager {
                     time: 0,
                     pt: win::POINT { x: 0, y: 0 },
                 };
+                // Force creation of the thread message queue before signaling readiness.
+                unsafe {
+                    win::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, win::PM_NOREMOVE);
+                }
+                ready_tx.send(tid).ok();
+
+                let mods = win::MOD_CONTROL | win::MOD_ALT | win::MOD_NOREPEAT;
+                unsafe {
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 1, mods, win::VK_SPACE);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 2, mods, win::VK_RIGHT);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 3, mods, win::VK_LEFT);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 4, mods, win::VK_UP);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 5, mods, win::VK_DOWN);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 6, mods, win::VK_L);
+                }
 
                 while unsafe { win::GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
                     if msg.message == win::WM_HOTKEY {
@@ -82,7 +87,11 @@ impl HotkeysManager {
             .ok()?;
 
         let thread_id = ready_rx.recv().ok()?;
-        Some(Self { rx, thread_id })
+        Some(Self {
+            rx,
+            thread_id,
+            join_handle: Some(join_handle),
+        })
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -98,6 +107,9 @@ impl Drop for HotkeysManager {
         unsafe {
             win::PostThreadMessageW(self.thread_id, win::WM_QUIT, 0, 0);
         }
+        if let Some(h) = self.join_handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -110,6 +122,7 @@ mod win {
     pub const MOD_NOREPEAT: u32 = 0x4000;
     pub const WM_HOTKEY: u32 = 0x0312;
     pub const WM_QUIT: u32 = 0x0012;
+    pub const PM_NOREMOVE: u32 = 0x0000;
 
     pub const VK_SPACE: u32 = 0x20;
     pub const VK_LEFT: u32 = 0x25;
@@ -139,6 +152,7 @@ mod win {
     unsafe extern "system" {
         pub fn RegisterHotKey(hWnd: *mut c_void, id: i32, fsModifiers: u32, vk: u32) -> i32;
         pub fn UnregisterHotKey(hWnd: *mut c_void, id: i32) -> i32;
+        pub fn PeekMessageW(lpMsg: *mut MSG, hWnd: *mut c_void, wMsgFilterMin: u32, wMsgFilterMax: u32, wRemoveMsg: u32) -> i32;
         pub fn GetMessageW(lpMsg: *mut MSG, hWnd: *mut c_void, wMsgFilterMin: u32, wMsgFilterMax: u32) -> i32;
         pub fn PostThreadMessageW(idThread: u32, Msg: u32, wParam: usize, lParam: isize) -> i32;
         pub fn GetCurrentThreadId() -> u32;

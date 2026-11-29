@@ -251,7 +251,7 @@ impl App {
         let dt = (now - self.watched_frame).max(0.0) as f32;
         self.watched_frame = now;
         let current = self.current().cloned();
-        let same = self.watched.as_ref().is_some_and(|w| current.as_ref().is_some_and(|c| c.id == w.track.id));
+        let same = self.watched.as_ref().is_some_and(|w| w.generation == self.generation && current.as_ref().is_some_and(|c| c.id == w.track.id));
         if same {
             if self.playing() {
                 let w = self.watched.as_mut().unwrap();
@@ -267,7 +267,7 @@ impl App {
             self.save_listening();
         }
         if let Some(c) = current {
-            self.watched = Some(Watched { track: c, started: None, played: 0.0 });
+            self.watched = Some(Watched { track: c, started: None, played: 0.0, generation: self.generation });
         }
     }
 

@@ -173,7 +173,9 @@ impl App {
                 }
             }
             Action::Seek(secs) => {
-                self.seek_to(Duration::from_secs_f32(secs.max(0.0)));
+                if let Ok(at) = Duration::try_from_secs_f32(secs.max(0.0)) {
+                    self.seek_to(at);
+                }
                 self.lyric_view.resume();
             }
             Action::Like(t, like) => {
@@ -363,20 +365,21 @@ impl App {
                 self.dialog = Some(Dialog::SongCredits(track));
             }
             Action::ExportM3u8 => {
-                if let Some(c) = self.current_collection() {
-                    let title = c.title.clone();
-                    let tracks = c.tracks.clone();
-                    std::thread::Builder::new().name("m3u8-export".into()).spawn(move || {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("M3U8 Playlist", &["m3u8", "m3u"])
-                            .set_file_name(&format!("{title}.m3u8"))
-                            .save_file()
-                        {
-                            let _ = crate::m3u::export(path, &title, &tracks);
-                        }
-                    }).ok();
-                    self.toast("Exporting playlist to M3U8…");
+                let Some((id, title, tracks)) = self.current_collection().map(|c| (c.id.clone(), c.title.clone(), c.tracks.clone())) else { return };
+                if self.lists.loading(&id) {
+                    self.toast("Wait for playlist to finish loading before exporting");
+                    return;
                 }
+                std::thread::Builder::new().name("m3u8-export".into()).spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("M3U8 Playlist", &["m3u8", "m3u"])
+                        .set_file_name(&format!("{title}.m3u8"))
+                        .save_file()
+                    {
+                        let _ = crate::m3u::export(path, &title, &tracks);
+                    }
+                }).ok();
+                self.toast("Exporting playlist to M3U8…");
             }
         }
     }

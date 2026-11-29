@@ -914,11 +914,19 @@ impl Stats {
             || matches!(codec.to_ascii_lowercase().as_str(), "flac" | "alac" | "wav" | "pcm");
         let bit_depth = info.and_then(|i| i.bit_depth);
         let measured = (duration_ms > 0 && size != crate::hires::UNKNOWN_SIZE).then(|| (size * 8 / duration_ms) as u32);
-        let pcm_rate = (sample_rate * bit_depth.unwrap_or(16) * channels as u32) / 1000;
-        let bitrate_kbps = match (info.and_then(|i| i.bitrate_kbps), measured) {
-            (Some(kbps), _) if kbps > 0 => Some(kbps),
-            _ if is_lossless => Some(pcm_rate),
-            (_, Some(m)) if m > 0 => Some(m),
+        let pcm_rate = if is_lossless {
+            sample_rate
+                .checked_mul(bit_depth.unwrap_or(16))
+                .and_then(|r| r.checked_mul(channels as u32))
+                .map(|r| r / 1000)
+        } else {
+            None
+        };
+        let bitrate_kbps = match (info.and_then(|i| i.bitrate_kbps), measured, pcm_rate) {
+            (Some(kbps), _, _) if kbps > 0 => Some(kbps),
+            (_, _, Some(pcm)) if bit_depth.is_some() => Some(pcm),
+            (_, Some(m), _) if m > 0 => Some(m),
+            (_, _, Some(pcm)) => Some(pcm),
             _ => None,
         };
         Self { codec, bit_depth, sample_rate, channels, bitrate_kbps: bitrate_kbps.filter(|k| *k > 0) }

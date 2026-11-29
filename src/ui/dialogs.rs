@@ -345,8 +345,8 @@ impl App {
         }
 
         ui.add_space(18.0);
-        let (_, cancel) = dialog_buttons(ui, "Close", true, accent);
-        if cancel {
+        let (ok, cancel) = dialog_buttons(ui, "Close", true, accent);
+        if ok || cancel {
             done = true;
         }
         done

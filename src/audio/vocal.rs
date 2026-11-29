@@ -69,9 +69,10 @@ impl VocalFilter {
         let mid = 0.5 * (l + r);
         let mid_vocal = self.filter.process(mid);
 
-        // Attenuation factor: 85% cancellation of mid-frequency vocal formants
-        let out_l = (l - 0.85 * mid_vocal) * 1.15;
-        let out_r = (r - 0.85 * mid_vocal) * 1.15;
+        // Attenuation factor: 85% cancellation of mid-frequency vocal formants,
+        // clamped safely within audio headroom bounds.
+        let out_l = (l - 0.85 * mid_vocal).clamp(-1.0, 1.0);
+        let out_r = (r - 0.85 * mid_vocal).clamp(-1.0, 1.0);
         (out_l as f32, out_r as f32)
     }
 

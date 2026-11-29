@@ -2921,6 +2921,7 @@ struct Watched {
     /// Unix seconds once it actually began playing, which is the event's timestamp.
     started: Option<u64>,
     played: f32,
+    generation: u64,
 }
 
 /// The song version playing in place of the music video `listed`, in play `generation`.

@@ -992,7 +992,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         ui.painter().rect_filled(Rect::from_min_size(line_r.min, vec2(line_r.width() * frac, thick)), thick / 2.0, accent);
     }
     // Peak replay ("Best Part") marker on player bar
-    if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0 && total > s && !held) {
+    if let Some(best_sec) = app.most_replayed.filter(|&s| s >= 0.0 && total > s && !held) {
         let best_frac = (best_sec / total).clamp(0.0, 1.0);
         let bx = sx0 + (sx1 - sx0) * best_frac;
         let tick = Rect::from_min_size(pos2(bx - 1.0, line_r.top() - 1.0), vec2(2.5, thick + 2.0));

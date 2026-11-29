@@ -82,7 +82,19 @@ pub fn parse<P: AsRef<Path>>(path: P) -> anyhow::Result<M3uPlaylist> {
             continue;
         }
 
-        let uri = line.to_owned();
+        let parent = path.as_ref().parent();
+        let uri = if line.starts_with("http://") || line.starts_with("https://") || line.starts_with("local:") {
+            line.to_owned()
+        } else if let Some(p) = parent {
+            let resolved = p.join(line);
+            if resolved.exists() {
+                resolved.to_string_lossy().into_owned()
+            } else {
+                line.to_owned()
+            }
+        } else {
+            line.to_owned()
+        };
         let (art, tit) = match (pending_artist.take(), pending_title.take()) {
             (Some(a), Some(t)) => (a, t),
             (None, Some(t)) => ("Unknown Artist".to_owned(), t),
@@ -109,7 +121,8 @@ pub fn parse<P: AsRef<Path>>(path: P) -> anyhow::Result<M3uPlaylist> {
 
 /// Convert an M3U entry into a BitChord `Track`.
 pub fn entry_to_track(entry: &M3uEntry) -> Track {
-    let id = if let Some(pos) = entry.uri.find("v=") {
+    let id = if (entry.uri.contains("youtube.com") || entry.uri.contains("music.youtube.com")) && entry.uri.contains("v=") {
+        let pos = entry.uri.find("v=").unwrap();
         let after = &entry.uri[pos + 2..];
         after.split('&').next().unwrap_or(after).to_owned()
     } else if let Some(last) = entry.uri.strip_prefix("https://youtu.be/") {

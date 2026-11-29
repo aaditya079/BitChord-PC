@@ -225,14 +225,21 @@ pub(crate) fn probe_info(path: &std::path::Path, ext: &str, source: &str, size: 
     }
 }
 
-/// Recursively scan a directory for supported audio files.
+/// Recursively scan a directory for supported audio files, skipping symbolic links.
 pub fn scan_dir_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        log::warn!("local music: cannot read directory {}", dir.display());
+        return;
+    };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if ft.is_dir() {
             scan_dir_recursive(&path, out);
-        } else if path.is_file() {
+        } else if ft.is_file() {
             let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
             if EXTS.contains(&ext.as_str()) {
                 out.push(path);

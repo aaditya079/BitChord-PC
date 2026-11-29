@@ -3301,7 +3301,7 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         setting_row(ui, "Keep Liked Songs downloaded", Some("Automatically download newly liked tracks to offline storage."), |ui| {
             if toggle(ui, &mut app.auto_download_liked, "Keep Liked Songs downloaded").changed() && app.auto_download_liked {
                 if let Some(opened) = app.opened(crate::ui::lists::LIKED_MUSIC) {
-                    let missing: Vec<_> = opened.c.tracks.iter().filter(|t| crate::downloads::path(&t.id).is_none()).cloned().collect();
+                    let missing: Vec<_> = opened.c.tracks.iter().filter(|t| !crate::local::is_local(&t.id) && crate::downloads::path(&t.id).is_none()).cloned().collect();
                     if !missing.is_empty() {
                         let count = missing.len();
                         app.actions.push(Action::DownloadMany(
