@@ -3,7 +3,7 @@ name = "bitchord"
 version = "2.2.2"
 edition = "2024"
 license = "GPL-3.0-only"
-authors = ["grapedjuice", "Kushagra Singh", "Aaditya Srinivasan"]
+authors = ["grapedjuice", "Kushagra Singh", "BitChord Contributors"]
 repository = "https://github.com/aaditya079/BitChord-PC"
 description = "Native BitChord desktop client — Community Continued"
 
