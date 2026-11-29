@@ -2,6 +2,28 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.2.2] - 2026-11-29
+
+### Added
+- **Song Credits dialog** (`src/ui/dialogs.rs`): View per-track artist, songwriter, and producer credits pulled from the YouTube Music API.
+- **Sleep timer fade** (`src/ui/shell.rs`): Audio fades out gracefully over 5 seconds when the sleep timer expires instead of hard-cutting.
+- **Auto-sync playlists** (`src/collections.rs`): Playlists refresh their track list in the background on open, keeping local caches up to date.
+- **WASAPI exclusive mode toggle** (`src/audio.rs`, `src/ui/pages.rs`): Opt-in to low-latency exclusive WASAPI output from Settings › Audio.
+- **Heatmap seek** (`src/ui/nowplaying.rs`): Click any region of the waveform heatmap bar to jump directly to that position.
+- **Listening Recap per account** (`src/listening.rs`): Listening history is now isolated per account (keyed by SAPISID hash), so multi-account recap data never cross-pollutes.
+- **In-library search filter** (`src/ui/pages.rs`): Filter your Library tracks and playlists by keyword without leaving the page.
+- **Track number sort** (`src/ui/pages.rs`): Sort album/playlist views by track number in addition to title and artist.
+- **Lossless/lossy quality badge** (`src/ui/pages.rs`): Downloaded and locally-cached tracks show a lossless or lossy badge in the track list.
+- **Playlist download deduplication** (`src/collections.rs`, `src/backend.rs`): Opening a playlist with already-downloaded tracks plays the local version automatically; re-downloading a track that exists locally is skipped.
+
+### Fixed
+- **ATKACPI `DeviceIoControl` buffer** (`src/lighting.rs`): Provided a 16-byte output buffer required by the ASUS ATK ACPI driver, eliminating `0x8007007A` errors; repeated warnings are now logged only once.
+- **429 backoff for concurrent range fetchers** (`src/stream.rs`): Raw `reqwest` 429 errors from HLS range requests now back off with a 10-second delay, not just responses carrying a `Retry-After` header.
+- **Player de-obfuscation** (`src/jsc.rs`): Ported fixes for newer YouTube player revisions that were crashing EJS 0.8.0 with `not a function`.
+- **QuickJS 60-second timeout guard** (`src/jsc.rs`): Player JavaScript execution is now interrupted after 60 seconds, preventing adversarial or looping scripts from hanging the worker thread.
+- **Linux CJK glyph discovery** (`src/theme.rs`): Font selection now checks dynamic glyph coverage instead of fragile keyword matching, fixing broken CJK characters on Linux.
+- **Android-parity addon transport** (`src/hires.rs`, `src/dash.rs`, `src/stream.rs`): Strict back-off, `Retry-After` adherence, 5-minute stream TTL caching, and sequential candidate probing replace burst-concurrent requests that triggered 429/503 on hi-res addon servers.
+
 ## [2.2.1] - 2026-11-27
 
 ### Performance
