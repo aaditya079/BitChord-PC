@@ -1127,7 +1127,7 @@ impl rodio::Source for Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         if let Some(mut source) = self.inner.take() {
-            while !self.n.is_multiple_of(self.channels.max(1) as u64) {
+            while !self.buf_valid && !self.n.is_multiple_of(self.channels.max(1) as u64) {
                 source.next();
                 self.n += 1;
             }

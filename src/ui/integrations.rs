@@ -368,6 +368,11 @@ impl App {
                 Err(e) => self.toast(format!("ListenBrainz connection failed: {e}")),
             }
         }
+        if crate::listenbrainz::user().is_none() && self.listenbrainz_user.is_some() {
+            self.listenbrainz_user = None;
+            self.lb_scrobble = None;
+            self.toast("ListenBrainz session expired; please reconnect");
+        }
         if self.listenbrainz_user.is_none() {
             return;
         }
@@ -375,12 +380,19 @@ impl App {
         let pos = self.audio.status.position();
         let dur = Duration::from_millis(self.audio.status.duration_ms.load(Ordering::Relaxed));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let (played_secs, started_at) = match &self.watched {
+            Some(w) if w.track.id == t.id => (
+                w.played,
+                w.started.map(|s| s as i64).unwrap_or(now),
+            ),
+            _ => (pos.as_secs_f32(), now - (pos.as_secs_f64() / self.audio.status.speed() as f64) as i64),
+        };
         let play = crate::listenbrainz::Scrobble {
             artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
             track: t.title.clone(),
             album: t.album.as_ref().map(|a| a.name.clone()),
             duration: (!dur.is_zero()).then_some(dur.as_secs() as u32),
-            timestamp: now - (pos.as_secs_f64() / self.audio.status.speed() as f64) as i64,
+            timestamp: started_at,
         };
         if play.artist.is_empty() {
             return;
@@ -392,7 +404,10 @@ impl App {
             self.backend.spawn(async move { crate::listenbrainz::now_playing(&http, &p).await });
             return;
         }
-        if dur >= Duration::from_secs(30) && pos >= (dur / 2).min(Duration::from_secs(240)) && self.lb_scrobble.is_some_and(|(_, done)| !done) {
+        if dur >= Duration::from_secs(30)
+            && Duration::from_secs_f32(played_secs) >= (dur / 2).min(Duration::from_secs(240))
+            && self.lb_scrobble.is_some_and(|(_, done)| !done)
+        {
             self.lb_scrobble = Some((self.generation, true));
             self.backend.spawn(async move { crate::listenbrainz::scrobble(&http, play).await });
         }

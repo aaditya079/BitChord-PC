@@ -23,6 +23,7 @@ struct State {
     session: Option<Session>,
     data_dir: PathBuf,
     queue: Vec<Scrobble>,
+    session_gen: u64,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
@@ -30,6 +31,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         session: None,
         data_dir: PathBuf::new(),
         queue: Vec::new(),
+        session_gen: 0,
     })
 });
 
@@ -53,6 +55,7 @@ pub fn init(data_dir: &Path) {
         session,
         data_dir: data_dir.to_owned(),
         queue,
+        session_gen: 0,
     };
 }
 
@@ -66,6 +69,7 @@ pub fn sign_out() {
     let mut st = STATE.lock().unwrap();
     st.session = None;
     st.queue.clear();
+    st.session_gen = st.session_gen.wrapping_add(1);
     save_queue(&st);
     crate::vault::delete(VAULT, &st.data_dir);
 }
@@ -161,10 +165,17 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
     let _sending = SENDING.lock().await;
     let Some(token) = token() else { return };
 
-    STATE.lock().unwrap().queue.push(s);
+    {
+        let mut st = STATE.lock().unwrap();
+        st.queue.push(s);
+        save_queue(&st);
+    }
 
     loop {
-        let batch: Vec<Scrobble> = STATE.lock().unwrap().queue.iter().take(BATCH).cloned().collect();
+        let (batch, cur_gen): (Vec<Scrobble>, u64) = {
+            let st = STATE.lock().unwrap();
+            (st.queue.iter().take(BATCH).cloned().collect(), st.session_gen)
+        };
         if batch.is_empty() {
             break;
         }
@@ -195,7 +206,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             .collect();
 
         let body = json!({
-            "listen_type": "single",
+            "listen_type": if batch.len() == 1 { "single" } else { "import" },
             "payload": payload
         });
 
@@ -209,8 +220,10 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             Ok(r) if r.status().is_success() => {
                 log::info!("listenbrainz: scrobbled {} listens", batch.len());
                 let mut st = STATE.lock().unwrap();
-                st.queue.drain(..batch.len());
-                save_queue(&st);
+                if st.session_gen == cur_gen && st.queue.len() >= batch.len() {
+                    st.queue.drain(..batch.len());
+                    save_queue(&st);
+                }
             }
             Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 log::warn!("listenbrainz: unauthorized token; signing out");

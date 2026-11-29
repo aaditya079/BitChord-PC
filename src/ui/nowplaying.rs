@@ -908,7 +908,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
     }
     // Floating "Best Part" button on artwork (Mobile v1.10 parity)
-    if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0) {
+    if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0 && hold.is_none()) {
         let chip_w = 98.0;
         let chip_h = 24.0;
         let chip_r = Rect::from_min_size(pos2(art.right() - chip_w - 12.0, art.bottom() - chip_h - 12.0), vec2(chip_w, chip_h));
@@ -1739,12 +1739,12 @@ pub(super) fn active_audio_info(app: &App) -> Option<crate::hires::Info> {
 
 /// How wide the quality mark is, so a line can leave room for it.
 pub(super) fn audio_badge_width(ui: &Ui, app: &App, small: bool) -> f32 {
+    if app.upgrading_quality {
+        let label = "Upgrading quality";
+        let text = widgets::galley(ui, label, badge_font(small), Color32::WHITE, 200.0).size().x;
+        return text + glyph_side(small) + 5.0;
+    }
     let Some(info) = active_audio_info(app) else {
-        if app.upgrading_quality {
-            let label = "Upgrading quality";
-            let text = widgets::galley(ui, label, badge_font(small), Color32::WHITE, 200.0).size().x;
-            return text + glyph_side(small) + 5.0;
-        }
         return 0.0;
     };
     let gh = glyph_side(small);

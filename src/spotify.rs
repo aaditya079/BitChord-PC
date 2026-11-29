@@ -43,8 +43,11 @@ pub fn parse_spotify_link(input: &str) -> Option<SpotifyLink> {
 
     if s.contains("open.spotify.com/") {
         let path = s.split("open.spotify.com/").nth(1)?;
-        let mut segments = path.split('/');
-        let kind_str = segments.next()?;
+        let mut segments = path.split('/').filter(|seg| !seg.is_empty());
+        let mut kind_str = segments.next()?;
+        if kind_str.starts_with("intl-") {
+            kind_str = segments.next()?;
+        }
         let id_part = segments.next()?;
         let id = id_part.split('?').next().unwrap_or(id_part).trim().to_owned();
         if id.is_empty() {
@@ -174,6 +177,10 @@ mod tests {
         let album = parse_spotify_link("https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3").unwrap();
         assert_eq!(album.kind, SpotifyKind::Album);
         assert_eq!(album.id, "1DFixLWuPkv3KT3TnV35m3");
+
+        let pl_intl = parse_spotify_link("https://open.spotify.com/intl-de/playlist/37i9dQZF1DXcBWIGoYBM5M").unwrap();
+        assert_eq!(pl_intl.kind, SpotifyKind::Playlist);
+        assert_eq!(pl_intl.id, "37i9dQZF1DXcBWIGoYBM5M");
 
         assert!(parse_spotify_link("https://youtube.com/watch?v=123").is_none());
     }

@@ -3242,8 +3242,23 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Keep Liked Songs downloaded", Some("Automatically download newly liked tracks to offline storage."), |ui| {
             if toggle(ui, &mut app.auto_download_liked, "Keep Liked Songs downloaded").changed() && app.auto_download_liked {
-                app.toast("Syncing liked songs to downloads...");
-                app.actions.push(Action::Open(Target::Playlist(crate::ui::lists::LIKED_MUSIC.into())));
+                if let Some(opened) = app.opened(crate::ui::lists::LIKED_MUSIC) {
+                    let missing: Vec<_> = opened.c.tracks.iter().filter(|t| crate::downloads::path(&t.id).is_none()).cloned().collect();
+                    if !missing.is_empty() {
+                        let count = missing.len();
+                        app.actions.push(Action::DownloadMany(
+                            Some(crate::model::Target::Playlist(crate::ui::lists::LIKED_MUSIC.into())),
+                            "Liked Songs".into(),
+                            Some(missing),
+                        ));
+                        app.toast(format!("Enqueued {count} liked songs for download"));
+                    } else {
+                        app.toast("All liked songs are already downloaded");
+                    }
+                } else {
+                    app.toast("Syncing liked songs to downloads...");
+                    app.request_liked(true);
+                }
             }
         });
         divider(ui);
