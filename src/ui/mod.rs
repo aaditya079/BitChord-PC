@@ -230,6 +230,8 @@ enum Dialog {
     Collaborate { id: String, info: Option<crate::ytm::Collaboration>, busy: bool, confirm_off: bool },
     /// Song metadata, contributors, and audio specs.
     SongCredits(Track),
+    /// BitChord Connect wireless web remote pairing dialog.
+    Connect,
 }
 
 /// Songs picked in a list for a batch action: Ctrl-click toggles one, Shift-click a range,
@@ -870,6 +872,10 @@ pub struct App {
     pub global_hotkeys: bool,
     pub hotkeys: Option<crate::hotkeys::HotkeysManager>,
     pub local_music_dir: Option<std::path::PathBuf>,
+    pub connect_enabled: bool,
+    pub connect: Option<crate::connect::ConnectServer>,
+    connect_last_state: Option<crate::connect::ConnectPlayerState>,
+    connect_last_push: f64,
     queue_open: bool,
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
@@ -1473,6 +1479,10 @@ impl App {
             global_hotkeys: get("global_hotkeys").is_none_or(|v| v == "1"),
             hotkeys: None,
             local_music_dir: get("local_music_dir").map(std::path::PathBuf::from).filter(|p| p.is_dir()),
+            connect_enabled: get("connect_enabled").is_some_and(|v| v == "1"),
+            connect: None,
+            connect_last_state: None,
+            connect_last_push: 0.0,
             queue_open: false,
             fullscreen: false,
             video_full: false,
@@ -1622,6 +1632,9 @@ impl App {
         app.set_eq();
         if app.global_hotkeys {
             app.hotkeys = crate::hotkeys::HotkeysManager::new();
+        }
+        if app.connect_enabled {
+            app.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
         }
         if let Some(dir) = app.local_music_dir.clone() {
             std::thread::Builder::new().name("local-sync".into()).spawn(move || {
@@ -2744,6 +2757,7 @@ impl eframe::App for App {
         storage.set_string("lyric_fx", b(self.lyric_fx));
         storage.set_string("lyric_light", b(self.lyric_light));
         storage.set_string("global_hotkeys", b(self.global_hotkeys));
+        storage.set_string("connect_enabled", b(self.connect_enabled));
         if let Some(dir) = &self.local_music_dir {
             storage.set_string("local_music_dir", dir.to_string_lossy().to_string());
         }

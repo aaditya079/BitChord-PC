@@ -1,0 +1,1064 @@
+//! BitChord Connect: Local wireless web remote controller.
+//!
+//! Starts a background HTTP and WebSocket server on the local LAN (default port 7474).
+//! Mobile devices on the same Wi-Fi can scan a QR code or visit `http://<ip>:7474` to
+//! control playback, track scrubbing, volume, queue navigation, and track liking in real time.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::Message;
+
+/// Default port for BitChord Connect.
+pub const DEFAULT_PORT: u16 = 7474;
+
+/// Commands dispatched from mobile web remotes to BitChord PC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum ConnectCmd {
+    TogglePlay,
+    Next,
+    Prev,
+    Seek { position_secs: f32 },
+    SetVolume { volume: f32 },
+    ToggleLike,
+    ToggleShuffle,
+    ToggleRepeat,
+}
+
+/// Real-time player state broadcast to connected mobile clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectPlayerState {
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub cover_url: Option<String>,
+    pub position_secs: f32,
+    pub duration_secs: f32,
+    pub volume: f32,
+    pub liked: bool,
+    pub shuffle: bool,
+    pub repeat: bool,
+}
+
+impl Default for ConnectPlayerState {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            title: "Nothing playing".into(),
+            artist: "BitChord".into(),
+            album: None,
+            cover_url: None,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            volume: 1.0,
+            liked: false,
+            shuffle: false,
+            repeat: false,
+        }
+    }
+}
+
+/// BitChord Connect background server handle.
+pub struct ConnectServer {
+    cmd_rx: Receiver<ConnectCmd>,
+    state_tx: broadcast::Sender<ConnectPlayerState>,
+    running: Arc<AtomicBool>,
+    client_count: Arc<AtomicUsize>,
+    lan_ip: IpAddr,
+    port: u16,
+    url: String,
+}
+
+impl ConnectServer {
+    /// Attempt to determine the machine's primary LAN IP.
+    pub fn get_local_ip() -> Option<IpAddr> {
+        let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("8.8.8.8:80").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        if ip.is_loopback() || ip.is_unspecified() {
+            None
+        } else {
+            Some(ip)
+        }
+    }
+
+    /// Start the BitChord Connect server on the specified port.
+    pub fn start(port: u16) -> Option<Self> {
+        let lan_ip = Self::get_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
+        let url = format!("http://{lan_ip}:{port}");
+
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (state_tx, _) = broadcast::channel(32);
+        let running = Arc::new(AtomicBool::new(true));
+        let client_count = Arc::new(AtomicUsize::new(0));
+
+        let srv_running = Arc::clone(&running);
+        let srv_clients = Arc::clone(&client_count);
+        let srv_state_tx = state_tx.clone();
+        let srv_latest_state = Arc::new(std::sync::RwLock::new(ConnectPlayerState::default()));
+        let srv_latest_writer = Arc::clone(&srv_latest_state);
+
+        // Keep latest state cached for immediate delivery to freshly connected clients.
+        let mut cache_rx = state_tx.subscribe();
+        std::thread::Builder::new()
+            .name("connect-cache".into())
+            .spawn(move || {
+                while let Ok(st) = cache_rx.blocking_recv() {
+                    if let Ok(mut lock) = srv_latest_writer.write() {
+                        *lock = st;
+                    }
+                }
+            })
+            .ok();
+
+        let log_url = url.clone();
+        std::thread::Builder::new()
+            .name("bitchord-connect".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        log::error!("failed to create tokio runtime for BitChord Connect: {e}");
+                        return;
+                    }
+                };
+
+                rt.block_on(async move {
+                    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+                    let listener = match TcpListener::bind(addr).await {
+                        Ok(l) => l,
+                        Err(e) => {
+                            log::error!("failed to bind BitChord Connect on port {port}: {e}");
+                            return;
+                        }
+                    };
+                    log::info!("BitChord Connect running at {log_url}");
+
+                    while srv_running.load(Ordering::Relaxed) {
+                        let (stream, peer) = match listener.accept().await {
+                            Ok(res) => res,
+                            Err(e) => {
+                                if !srv_running.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                log::debug!("accept error in connect: {e}");
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                continue;
+                            }
+                        };
+
+                        let srv_running_conn = Arc::clone(&srv_running);
+                        let cmd_tx_conn = cmd_tx.clone();
+                        let state_tx_conn = srv_state_tx.clone();
+                        let client_count_conn = Arc::clone(&srv_clients);
+                        let latest_state_conn = Arc::clone(&srv_latest_state);
+
+                        tokio::spawn(async move {
+                            handle_connection(
+                                stream,
+                                peer,
+                                srv_running_conn,
+                                cmd_tx_conn,
+                                state_tx_conn,
+                                client_count_conn,
+                                latest_state_conn,
+                            )
+                            .await;
+                        });
+                    }
+                });
+            })
+            .ok()?;
+
+        Some(Self {
+            cmd_rx,
+            state_tx,
+            running,
+            client_count,
+            lan_ip,
+            port,
+            url,
+        })
+    }
+
+    pub fn cmd_rx(&self) -> &Receiver<ConnectCmd> {
+        &self.cmd_rx
+    }
+
+    pub fn send_state(&self, state: ConnectPlayerState) {
+        let _ = self.state_tx.send(state);
+    }
+
+    pub fn client_count(&self) -> usize {
+        self.client_count.load(Ordering::Relaxed)
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn lan_ip(&self) -> IpAddr {
+        self.lan_ip
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Generate an egui-compatible ColorImage texture representing the QR code for pairing.
+    pub fn qr_image(&self) -> Option<egui::ColorImage> {
+        generate_qr_image(&self.url)
+    }
+}
+
+impl Drop for ConnectServer {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Generates an egui::ColorImage QR code for a given URL string.
+pub fn generate_qr_image(url: &str) -> Option<egui::ColorImage> {
+    use qrcode::{Color, QrCode};
+    let code = QrCode::new(url.as_bytes()).ok()?;
+    let width = code.width();
+    let border = 2; // quiet zone in pixels
+    let total_size = width + border * 2;
+    let mut pixels = vec![egui::Color32::WHITE; total_size * total_size];
+
+    let colors = code.to_colors();
+    for y in 0..width {
+        for x in 0..width {
+            let color = match colors[y * width + x] {
+                Color::Dark => egui::Color32::from_rgb(18, 18, 24),
+                Color::Light => egui::Color32::WHITE,
+            };
+            pixels[(y + border) * total_size + (x + border)] = color;
+        }
+    }
+
+    Some(egui::ColorImage::new([total_size, total_size], pixels))
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    running: Arc<AtomicBool>,
+    cmd_tx: Sender<ConnectCmd>,
+    state_tx: broadcast::Sender<ConnectPlayerState>,
+    client_count: Arc<AtomicUsize>,
+    latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
+) {
+    // Peek at the request without consuming the TCP buffer, which is required
+    // if this is a WebSocket upgrade (tokio_tungstenite needs full request headers).
+    let mut peek_buf = [0u8; 1024];
+    let n = match stream.peek(&mut peek_buf).await {
+        Ok(n) if n > 0 => n,
+        _ => return,
+    };
+    let peek_str = String::from_utf8_lossy(&peek_buf[..n]);
+
+    let is_ws = peek_str.contains("Upgrade: websocket")
+        || peek_str.contains("upgrade: websocket")
+        || peek_str.contains("Upgrade: WebSocket");
+
+    if is_ws {
+        match tokio_tungstenite::accept_async(stream).await {
+            Ok(ws_stream) => {
+                client_count.fetch_add(1, Ordering::Relaxed);
+                log::debug!("BitChord Connect: mobile peer {peer} connected via WS");
+                handle_ws_client(ws_stream, running, cmd_tx, state_tx, latest_state).await;
+                client_count.fetch_sub(1, Ordering::Relaxed);
+                log::debug!("BitChord Connect: mobile peer {peer} disconnected");
+            }
+            Err(e) => {
+                log::debug!("WebSocket handshake failed with {peer}: {e}");
+            }
+        }
+    } else {
+        // Handle regular HTTP GET/POST requests.
+        handle_http_client(&mut stream, &peek_str, cmd_tx, latest_state).await;
+    }
+}
+
+async fn handle_ws_client(
+    ws_stream: tokio_tungstenite::WebSocketStream<TcpStream>,
+    running: Arc<AtomicBool>,
+    cmd_tx: Sender<ConnectCmd>,
+    state_tx: broadcast::Sender<ConnectPlayerState>,
+    latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
+) {
+    let (mut ws_sink, mut ws_source) = ws_stream.split();
+    let mut state_rx = state_tx.subscribe();
+
+    // Send initial state immediately.
+    let init_state = latest_state.read().map(|l| l.clone()).unwrap_or_default();
+    if let Ok(json) = serde_json::to_string(&init_state) {
+        let _ = ws_sink.send(Message::Text(json.into())).await;
+    }
+
+    loop {
+        if !running.load(Ordering::Relaxed) {
+            break;
+        }
+
+        tokio::select! {
+            msg = ws_source.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(cmd) = serde_json::from_str::<ConnectCmd>(&text) {
+                            let _ = cmd_tx.send(cmd);
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        let _ = ws_sink.send(Message::Pong(payload)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+            res = state_rx.recv() => {
+                match res {
+                    Ok(state) => {
+                        if let Ok(json) = serde_json::to_string(&state) {
+                            if ws_sink.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+}
+
+async fn handle_http_client(
+    stream: &mut TcpStream,
+    peek_str: &str,
+    cmd_tx: Sender<ConnectCmd>,
+    latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
+) {
+    let mut lines = peek_str.lines();
+    let first_line = lines.next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+
+    let response = match (method, path) {
+        ("GET", "/") | ("GET", "/index.html") => {
+            let html = INDEX_HTML;
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                html.len(),
+                html
+            )
+        }
+        ("GET", "/manifest.json") => {
+            let manifest = MANIFEST_JSON;
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/manifest+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                manifest.len(),
+                manifest
+            )
+        }
+        ("GET", "/api/state") => {
+            let state = latest_state.read().map(|l| l.clone()).unwrap_or_default();
+            let json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                json.len(),
+                json
+            )
+        }
+        ("POST", p) if p.starts_with("/api/cmd") => {
+            // Check query or body.
+            if p.contains("action=toggle") {
+                let _ = cmd_tx.send(ConnectCmd::TogglePlay);
+            } else if p.contains("action=next") {
+                let _ = cmd_tx.send(ConnectCmd::Next);
+            } else if p.contains("action=prev") {
+                let _ = cmd_tx.send(ConnectCmd::Prev);
+            } else if p.contains("action=like") {
+                let _ = cmd_tx.send(ConnectCmd::ToggleLike);
+            } else if p.contains("action=shuffle") {
+                let _ = cmd_tx.send(ConnectCmd::ToggleShuffle);
+            } else if p.contains("action=repeat") {
+                let _ = cmd_tx.send(ConnectCmd::ToggleRepeat);
+            }
+            let resp = "{\"ok\":true}";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                resp.len(),
+                resp
+            )
+        }
+        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+    };
+
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+const MANIFEST_JSON: &str = r###"{
+  "name": "BitChord Connect",
+  "short_name": "BitChord",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#9333ea"
+}"###;
+
+const INDEX_HTML: &str = r###"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#09090b">
+  <title>BitChord Connect</title>
+  <link rel="manifest" href="/manifest.json">
+  <style>
+    :root {
+      --bg: #09090b;
+      --card-bg: rgba(24, 24, 27, 0.75);
+      --card-border: rgba(255, 255, 255, 0.1);
+      --accent: #a855f7;
+      --accent-glow: rgba(168, 85, 247, 0.35);
+      --text: #f4f4f5;
+      --text-dim: #a1a1aa;
+      --text-faint: #71717a;
+      --liked: #f43f5e;
+      --liked-glow: rgba(244, 63, 94, 0.4);
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: env(safe-area-inset-top, 16px) 20px env(safe-area-inset-bottom, 24px) 20px;
+      overflow-x: hidden;
+    }
+    .header {
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 4px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 1.1rem;
+      letter-spacing: -0.3px;
+    }
+    .brand svg {
+      width: 22px;
+      height: 22px;
+      fill: var(--accent);
+    }
+    .badge {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--card-border);
+      color: var(--text-dim);
+    }
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+    }
+    .badge.offline .badge-dot {
+      background: #f59e0b;
+      box-shadow: 0 0 8px #f59e0b;
+    }
+    .player-card {
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+      padding: 10px 0;
+    }
+    .art-container {
+      position: relative;
+      width: 280px;
+      height: 280px;
+      max-width: 75vw;
+      max-height: 75vw;
+      border-radius: 20px;
+      overflow: hidden;
+      background: #18181b;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5), 0 0 30px var(--accent-glow);
+      transition: box-shadow 0.3s ease, transform 0.2s ease;
+    }
+    .art-container img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .art-fallback {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #18181b 0%, #27272a 100%);
+    }
+    .art-fallback svg {
+      width: 64px;
+      height: 64px;
+      fill: #52525b;
+    }
+    .track-meta {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 4px;
+    }
+    .track-titles {
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .track-title {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .track-artist {
+      font-size: 1rem;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .like-btn {
+      background: transparent;
+      border: none;
+      outline: none;
+      cursor: pointer;
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-dim);
+      transition: transform 0.15s cubic-bezier(0.175, 0.885, 0.32, 1.275), color 0.2s ease;
+    }
+    .like-btn:active {
+      transform: scale(0.85);
+    }
+    .like-btn svg {
+      width: 28px;
+      height: 28px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.2;
+      transition: all 0.2s ease;
+    }
+    .like-btn.liked {
+      color: var(--liked);
+    }
+    .like-btn.liked svg {
+      fill: var(--liked);
+      filter: drop-shadow(0 0 10px var(--liked-glow));
+    }
+    .scrub-container {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .scrub-bar {
+      position: relative;
+      width: 100%;
+      height: 16px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .scrub-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+    .scrub-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), #d946ef);
+      border-radius: 999px;
+    }
+    .scrub-thumb {
+      position: absolute;
+      top: 50%;
+      left: 0%;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ffffff;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 10px rgba(0, 0, 0, 0.6);
+      transition: transform 0.1s ease;
+    }
+    .scrub-bar:active .scrub-thumb {
+      transform: translate(-50%, -50%) scale(1.3);
+    }
+    .time-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      color: var(--text-faint);
+      font-variant-numeric: tabular-nums;
+    }
+    .controls-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 0;
+    }
+    .ctrl-btn {
+      background: transparent;
+      border: none;
+      outline: none;
+      cursor: pointer;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      transition: transform 0.1s ease, color 0.15s ease, background 0.15s ease;
+    }
+    .ctrl-btn:active {
+      transform: scale(0.88);
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .ctrl-btn svg {
+      width: 24px;
+      height: 24px;
+      fill: currentColor;
+    }
+    .ctrl-btn.active {
+      color: var(--accent);
+    }
+    .play-btn {
+      width: 68px;
+      height: 68px;
+      background: linear-gradient(135deg, #a855f7 0%, #ec4899 100%);
+      color: #ffffff;
+      box-shadow: 0 8px 24px var(--accent-glow);
+    }
+    .play-btn:active {
+      transform: scale(0.92);
+      box-shadow: 0 4px 12px var(--accent-glow);
+    }
+    .play-btn svg {
+      width: 30px;
+      height: 30px;
+    }
+    .volume-container {
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .vol-icon {
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+    .vol-icon svg {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+    }
+    .vol-slider {
+      flex: 1;
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      outline: none;
+    }
+    .vol-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      cursor: pointer;
+      box-shadow: 0 0 6px rgba(0,0,0,0.5);
+    }
+    .vol-slider::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      cursor: pointer;
+      border: none;
+    }
+  </style>
+</head>
+<body>
+
+  <header class="header">
+    <div class="brand">
+      <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+      <span>BitChord</span>
+    </div>
+    <div id="conn-badge" class="badge">
+      <div class="badge-dot"></div>
+      <span id="conn-text">Connected</span>
+    </div>
+  </header>
+
+  <main class="player-card">
+    <div class="art-container">
+      <img id="cover-img" src="" alt="Album Art" style="display: none;">
+      <div id="cover-fallback" class="art-fallback">
+        <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+      </div>
+    </div>
+
+    <div class="track-meta">
+      <div class="track-titles">
+        <div id="track-title" class="track-title">BitChord Connect</div>
+        <div id="track-artist" class="track-artist">Ready to play</div>
+      </div>
+      <button id="like-btn" class="like-btn" aria-label="Like song">
+        <svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+      </button>
+    </div>
+
+    <div class="scrub-container">
+      <div id="scrub-bar" class="scrub-bar">
+        <div class="scrub-track">
+          <div id="scrub-fill" class="scrub-fill"></div>
+        </div>
+        <div id="scrub-thumb" class="scrub-thumb"></div>
+      </div>
+      <div class="time-row">
+        <span id="time-cur">0:00</span>
+        <span id="time-dur">0:00</span>
+      </div>
+    </div>
+
+    <div class="controls-row">
+      <button id="shuffle-btn" class="ctrl-btn" aria-label="Shuffle">
+        <svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+      </button>
+
+      <button id="prev-btn" class="ctrl-btn" aria-label="Previous">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+      </button>
+
+      <button id="play-btn" class="ctrl-btn play-btn" aria-label="Play or Pause">
+        <svg id="play-icon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        <svg id="pause-icon" viewBox="0 0 24 24" style="display: none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+
+      <button id="next-btn" class="ctrl-btn" aria-label="Next">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+
+      <button id="repeat-btn" class="ctrl-btn" aria-label="Repeat">
+        <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
+      </button>
+    </div>
+  </main>
+
+  <footer class="volume-container">
+    <div id="mute-btn" class="vol-icon">
+      <svg id="vol-high" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+    </div>
+    <input id="vol-slider" class="vol-slider" type="range" min="0" max="1" step="0.01" value="1">
+  </footer>
+
+  <script>
+    let ws = null;
+    let state = {
+      playing: false,
+      title: "BitChord Connect",
+      artist: "Ready to play",
+      album: null,
+      cover_url: null,
+      position_secs: 0,
+      duration_secs: 0,
+      volume: 1.0,
+      liked: false,
+      shuffle: false,
+      repeat: false
+    };
+    let lastStateTime = performance.now();
+    let isScrubbing = false;
+    let scrubFraction = 0;
+
+    const haptic = () => { if (window.navigator?.vibrate) window.navigator.vibrate(10); };
+
+    function formatTime(secs) {
+      if (!secs || isNaN(secs) || secs < 0) return "0:00";
+      const m = Math.floor(secs / 60);
+      const s = Math.floor(secs % 60);
+      return `${m}:${s < 10 ? '0' : ''}${s}`;
+    }
+
+    function renderState() {
+      document.getElementById('track-title').textContent = state.title || "Nothing playing";
+      document.getElementById('track-artist').textContent = state.artist || "BitChord";
+
+      const coverImg = document.getElementById('cover-img');
+      const coverFallback = document.getElementById('cover-fallback');
+      if (state.cover_url) {
+        coverImg.src = state.cover_url;
+        coverImg.style.display = 'block';
+        coverFallback.style.display = 'none';
+      } else {
+        coverImg.style.display = 'none';
+        coverFallback.style.display = 'flex';
+      }
+
+      document.getElementById('play-icon').style.display = state.playing ? 'none' : 'block';
+      document.getElementById('pause-icon').style.display = state.playing ? 'block' : 'none';
+
+      const likeBtn = document.getElementById('like-btn');
+      if (state.liked) likeBtn.classList.add('liked');
+      else likeBtn.classList.remove('liked');
+
+      const shuffleBtn = document.getElementById('shuffle-btn');
+      if (state.shuffle) shuffleBtn.classList.add('active');
+      else shuffleBtn.classList.remove('active');
+
+      const repeatBtn = document.getElementById('repeat-btn');
+      if (state.repeat) repeatBtn.classList.add('active');
+      else repeatBtn.classList.remove('active');
+
+      if (!isScrubbing) {
+        updateProgressUI(state.position_secs, state.duration_secs);
+      }
+
+      document.getElementById('vol-slider').value = state.volume;
+    }
+
+    function updateProgressUI(pos, dur) {
+      document.getElementById('time-cur').textContent = formatTime(pos);
+      document.getElementById('time-dur').textContent = formatTime(dur);
+      const pct = (dur > 0) ? Math.min(100, Math.max(0, (pos / dur) * 100)) : 0;
+      document.getElementById('scrub-fill').style.width = pct + '%';
+      document.getElementById('scrub-thumb').style.left = pct + '%';
+    }
+
+    function smoothProgressLoop() {
+      if (state.playing && !isScrubbing && state.duration_secs > 0) {
+        const now = performance.now();
+        const delta = (now - lastStateTime) / 1000;
+        const interpPos = Math.min(state.duration_secs, state.position_secs + delta);
+        updateProgressUI(interpPos, state.duration_secs);
+      }
+      requestAnimationFrame(smoothProgressLoop);
+    }
+    requestAnimationFrame(smoothProgressLoop);
+
+    function sendCmd(cmdObj) {
+      haptic();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(cmdObj));
+      } else {
+        // Fallback to HTTP
+        const act = cmdObj.cmd;
+        let url = `/api/cmd?action=${act}`;
+        if (cmdObj.position_secs !== undefined) url += `&pos=${cmdObj.position_secs}`;
+        if (cmdObj.volume !== undefined) url += `&val=${cmdObj.volume}`;
+        fetch(url, { method: 'POST' }).catch(() => {});
+      }
+    }
+
+    function connectWs() {
+      const badge = document.getElementById('conn-badge');
+      const badgeText = document.getElementById('conn-text');
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+      ws.onopen = () => {
+        badge.classList.remove('offline');
+        badgeText.textContent = 'Connected';
+      };
+
+      ws.onmessage = (e) => {
+        try {
+          const newState = JSON.parse(e.data);
+          state = { ...state, ...newState };
+          lastStateTime = performance.now();
+          renderState();
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        badge.classList.add('offline');
+        badgeText.textContent = 'Reconnecting...';
+        setTimeout(connectWs, 2000);
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+    }
+
+    // Touch & scrub bar handlers
+    const scrubBar = document.getElementById('scrub-bar');
+    function handleScrub(e) {
+      const rect = scrubBar.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      scrubFraction = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const pos = scrubFraction * (state.duration_secs || 0);
+      updateProgressUI(pos, state.duration_secs);
+    }
+
+    scrubBar.addEventListener('mousedown', (e) => {
+      isScrubbing = true;
+      handleScrub(e);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (isScrubbing) handleScrub(e);
+    });
+    window.addEventListener('mouseup', () => {
+      if (isScrubbing) {
+        isScrubbing = false;
+        const targetPos = scrubFraction * (state.duration_secs || 0);
+        state.position_secs = targetPos;
+        lastStateTime = performance.now();
+        sendCmd({ cmd: 'seek', position_secs: targetPos });
+      }
+    });
+
+    scrubBar.addEventListener('touchstart', (e) => {
+      isScrubbing = true;
+      handleScrub(e);
+    }, { passive: true });
+    window.addEventListener('touchmove', (e) => {
+      if (isScrubbing) handleScrub(e);
+    }, { passive: true });
+    window.addEventListener('touchend', () => {
+      if (isScrubbing) {
+        isScrubbing = false;
+        const targetPos = scrubFraction * (state.duration_secs || 0);
+        state.position_secs = targetPos;
+        lastStateTime = performance.now();
+        sendCmd({ cmd: 'seek', position_secs: targetPos });
+      }
+    });
+
+    // Control buttons
+    document.getElementById('play-btn').onclick = () => sendCmd({ cmd: 'toggle_play' });
+    document.getElementById('next-btn').onclick = () => sendCmd({ cmd: 'next' });
+    document.getElementById('prev-btn').onclick = () => sendCmd({ cmd: 'prev' });
+    document.getElementById('like-btn').onclick = () => sendCmd({ cmd: 'toggle_like' });
+    document.getElementById('shuffle-btn').onclick = () => sendCmd({ cmd: 'toggle_shuffle' });
+    document.getElementById('repeat-btn').onclick = () => sendCmd({ cmd: 'toggle_repeat' });
+
+    // Volume
+    const volSlider = document.getElementById('vol-slider');
+    volSlider.oninput = (e) => {
+      const val = parseFloat(e.target.value);
+      state.volume = val;
+      sendCmd({ cmd: 'set_volume', volume: val });
+    };
+
+    connectWs();
+    renderState();
+  </script>
+</body>
+</html>
+"###;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_qr_code_generation() {
+        let qr = generate_qr_image("http://192.168.1.100:7474");
+        assert!(qr.is_some());
+        let img = qr.unwrap();
+        assert!(img.size[0] > 0);
+        assert_eq!(img.size[0], img.size[1]);
+        assert_eq!(img.pixels.len(), img.size[0] * img.size[1]);
+    }
+
+    #[test]
+    fn test_command_serialization() {
+        let cmd = ConnectCmd::Seek {
+            position_secs: 42.5,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("seek"));
+        assert!(json.contains("42.5"));
+
+        let parsed: ConnectCmd = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, cmd);
+    }
+}

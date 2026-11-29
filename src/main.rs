@@ -19,6 +19,7 @@ mod audio;
 mod backend;
 mod bidi;
 mod cache;
+pub mod connect;
 mod deeplink;
 mod discord;
 mod discord_artwork;

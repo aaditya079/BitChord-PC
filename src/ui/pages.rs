@@ -2486,6 +2486,31 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+        divider(ui);
+        setting_row(ui, "BitChord Connect (Phone Remote)", Some("Start a local web server (http://<your-pc-ip>:7474) to control playback, volume, scrub tracks, and like songs from your mobile browser on the same Wi-Fi."), |ui| {
+            if toggle(ui, &mut app.connect_enabled, "BitChord Connect").changed() {
+                if app.connect_enabled {
+                    app.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
+                    app.toast("BitChord Connect started");
+                } else {
+                    app.connect = None;
+                    app.toast("BitChord Connect stopped");
+                }
+            }
+        });
+        if app.connect_enabled {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if let Some(srv) = &app.connect {
+                    let count = srv.client_count();
+                    let status = if count > 0 { format!("{count} device(s) connected") } else { "Running".to_owned() };
+                    ui.label(egui::RichText::new(format!("{} • {}", srv.url(), status)).font(theme::regular(12.5)).color(theme::text_dim()));
+                }
+                if ui.button(egui::RichText::new("Pair Phone (QR Code)").font(theme::semibold(12.0))).clicked() {
+                    app.dialog = Some(super::Dialog::Connect);
+                }
+            });
+        }
     });
     settings_equalizer(app, ui);
     settings_tempo(app, ui);
