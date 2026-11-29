@@ -6,7 +6,7 @@
 ;   iscc /DArm64 installer\bitchord.iss  ->  bitchord-setup-<version>-arm64.exe
 
 #define AppName "BitChord"
-#define AppVersion "2.2.1"
+#define AppVersion "2.2.2"
 #define AppExe "bitchord.exe"
 #ifdef Arm64
   #define Arch "arm64"
@@ -70,3 +70,4 @@ Type: filesandordirs; Name: "{userappdata}\ytm-rs\data\updates"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+

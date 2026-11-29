@@ -1,6 +1,6 @@
 # Maintainer: Aaditya Srinivasan <aadityasrinivasan079@gmail.com>
 pkgname=bitchord-pc
-pkgver=2.2.1
+pkgver=2.2.2
 pkgrel=1
 pkgdesc="Native YouTube Music desktop client in Rust"
 arch=('x86_64')
@@ -23,3 +23,4 @@ package() {
   install -Dm755 "target/release/bitchord" "$pkgdir/usr/bin/bitchord"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
+
