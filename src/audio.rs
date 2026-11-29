@@ -20,6 +20,7 @@ pub mod eq;
 pub mod limiter;
 pub mod spectrum;
 pub mod tempo;
+pub mod vocal;
 
 pub enum AudioCmd {
     /// A decoder is ready for playback generation `generation`; stale generations are dropped.
@@ -119,6 +120,7 @@ pub struct AudioStatus {
     outgoing_sampled_at: AtomicU64,
     outgoing_playing: AtomicBool,
     pub exclusive: AtomicBool,
+    pub karaoke: Arc<AtomicBool>,
 }
 
 impl AudioStatus {
@@ -641,6 +643,14 @@ impl AudioHandle {
         Some(f32::from_bits(self.status.norm_db.load(Ordering::Relaxed))).filter(|d| !d.is_nan())
     }
 
+    pub fn set_karaoke(&self, on: bool) {
+        self.status.karaoke.store(on, Ordering::Relaxed);
+    }
+
+    pub fn karaoke(&self) -> bool {
+        self.status.karaoke.load(Ordering::Relaxed)
+    }
+
     /// Switches the slider's curve, moving it so the music stays as loud as it was.
     pub fn set_log_volume(&self, on: bool) {
         if self.status.log_volume.swap(on, Ordering::Relaxed) != on {
@@ -971,7 +981,19 @@ impl Output {
         // a new song or a seek doesn't restart it.
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
-        sink.mixer().add(Bridge { inner: Some(source), slot: self.slot.clone(), channels, n: 0, eq, limiter });
+        let vocal = vocal::VocalFilter::new(rate);
+        sink.mixer().add(Bridge {
+            inner: Some(source),
+            slot: self.slot.clone(),
+            channels,
+            n: 0,
+            vocal,
+            karaoke: status.karaoke.clone(),
+            buf_r: 0.0,
+            buf_valid: false,
+            eq,
+            limiter,
+        });
         // The position counts samples handed to the device; it plays them a buffer later
         // (rodio asks for ~50 ms), plus the shared-mode device period (~10 ms) and the
         // limiter's lookahead.
@@ -1052,6 +1074,10 @@ struct Bridge {
     /// Samples handed out, to give the mixer back on a frame boundary (else the next
     /// device would get the channels swapped).
     n: u64,
+    vocal: vocal::VocalFilter,
+    karaoke: Arc<AtomicBool>,
+    buf_r: f32,
+    buf_valid: bool,
     /// The equalizer, shaping every sample on its way to the device.
     eq: eq::Eq,
     /// Last, after the volume, so it only acts on what would really clip.
@@ -1063,6 +1089,21 @@ impl Iterator for Bridge {
     fn next(&mut self) -> Option<Self::Item> {
         let channel = (self.n % self.channels.max(1) as u64) as usize;
         self.n += 1;
+        if self.channels == 2 {
+            if self.buf_valid {
+                self.buf_valid = false;
+                let s = self.buf_r;
+                return Some(self.limiter.process(self.eq.process(s, 1), 1));
+            }
+            let mut l = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
+            let mut r = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
+            if self.karaoke.load(Ordering::Relaxed) {
+                (l, r) = self.vocal.process(l, r);
+            }
+            self.buf_r = r;
+            self.buf_valid = true;
+            return Some(self.limiter.process(self.eq.process(l, 0), 0));
+        }
         let s = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
         Some(self.limiter.process(self.eq.process(s, channel), channel))
     }

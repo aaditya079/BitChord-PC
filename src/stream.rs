@@ -910,11 +910,16 @@ impl Stats {
                 Format::Pcm { .. } => "PCM".to_owned(),
             },
         };
-        let bit_depth = info.and_then(|i| i.bit_depth);
+        let is_lossless = info.is_some_and(|i| i.lossless())
+            || matches!(codec.to_ascii_lowercase().as_str(), "flac" | "alac" | "wav" | "pcm");
+        let bit_depth = info.and_then(|i| i.bit_depth).or_else(|| if is_lossless { Some(16) } else { None });
         let measured = (duration_ms > 0 && size != crate::hires::UNKNOWN_SIZE).then(|| (size * 8 / duration_ms) as u32);
-        let bitrate_kbps = match bit_depth {
-            Some(bits) if info.is_some_and(|i| i.lossless()) => Some(sample_rate * bits * channels as u32 / 1000),
-            _ => info.and_then(|i| i.bitrate_kbps).or(measured),
+        let pcm_rate = (sample_rate * bit_depth.unwrap_or(16) * channels as u32) / 1000;
+        let bitrate_kbps = match (info.and_then(|i| i.bitrate_kbps), measured) {
+            (Some(kbps), _) if kbps > 0 => Some(kbps),
+            (_, Some(m)) if m > 0 => Some(m),
+            _ if is_lossless => Some(pcm_rate),
+            _ => None,
         };
         Self { codec, bit_depth, sample_rate, channels, bitrate_kbps: bitrate_kbps.filter(|k| *k > 0) }
     }

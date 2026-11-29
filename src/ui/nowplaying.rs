@@ -317,6 +317,16 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
         named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
     };
+    let r = corner(ui, pos2(area.right() - 108.0, area.bottom() - 20.0), "sing", "Sing (Karaoke mode)");
+    let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
+    let sing_on = app.audio.karaoke();
+    ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(if sing_on { 0.22 } else { 0.09 + 0.07 * h }));
+    widgets::icon_at(ui, r.rect.center(), theme::icon::MIC_VOCAL, 18.0, if sing_on { accent } else { ink(h) });
+    if r.clicked() {
+        let now_on = !sing_on;
+        app.audio.set_karaoke(now_on);
+        app.toast(if now_on { "Karaoke mode: lead vocals attenuated" } else { "Karaoke mode off" });
+    }
     let r = corner(ui, pos2(area.right() - 64.0, area.bottom() - 20.0), "lyrics", "Lyrics");
     let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
     let on = app.np_tab == NpTab::Lyrics && !no_lyrics;
@@ -895,6 +905,25 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
         if cs.brightness < 0.99 {
             ui.painter().rect_filled(art, cr, theme::shade(1.0 - cs.brightness));
+        }
+    }
+    // Floating "Best Part" button on artwork (Mobile v1.10 parity)
+    if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0) {
+        let chip_w = 98.0;
+        let chip_h = 24.0;
+        let chip_r = Rect::from_min_size(pos2(art.right() - chip_w - 12.0, art.bottom() - chip_h - 12.0), vec2(chip_w, chip_h));
+        let cresp = ui.interact(chip_r, ui.id().with("np_art_best_part"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("Jump to Best Part ({})", super::fmt_time(best_sec as u32)));
+        let ch = theme::anim_bool(ui.ctx(), cresp.id.with("ch"), cresp.hovered(), 0.15);
+        ui.painter().rect_filled(chip_r, 12.0, Color32::from_black_alpha((180.0 + 40.0 * ch) as u8));
+        ui.painter().rect_stroke(chip_r, 12.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::from_rgb(255, 215, 60), 0.4 + 0.4 * ch)), egui::StrokeKind::Inside);
+        let label = format!("⚡ {}", super::fmt_time(best_sec as u32));
+        let g = widgets::galley(ui, &label, theme::semibold(11.0), Color32::from_rgb(255, 220, 80), chip_w);
+        ui.painter().galley(pos2(chip_r.center().x - g.size().x * 0.5, chip_r.center().y - g.size().y * 0.5), g, Color32::from_rgb(255, 220, 80));
+        if cresp.clicked() {
+            app.actions.push(Action::Seek(best_sec));
+            app.toast(format!("Jumped to best part ({})", super::fmt_time(best_sec as u32)));
         }
     }
     // Stats for nerds, on the foot of the sleeve: what the decoder is being fed.
@@ -1676,9 +1705,41 @@ fn paint_quality_icon(ui: &Ui, center: egui::Pos2, height: f32, atmos: bool, tin
     ui.painter().image(quality_icon_texture(ui, atmos, mark).id(), rect, uv, tint);
 }
 
+pub(super) fn active_audio_info(app: &App) -> Option<crate::hires::Info> {
+    if let Some((_, info)) = &app.audio_info {
+        return Some(info.clone());
+    }
+    let (_, stats) = app.stream_stats.as_ref()?;
+    let is_lossless = matches!(stats.codec.to_ascii_lowercase().as_str(), "flac" | "alac" | "wav" | "pcm");
+    let source = if let Some(t) = app.current() {
+        if crate::local::is_local(&t.id) {
+            "Local file".to_owned()
+        } else if crate::backend::is_downloaded(t) {
+            "Downloaded".to_owned()
+        } else {
+            "YouTube Music".to_owned()
+        }
+    } else {
+        "Stream".to_owned()
+    };
+    Some(crate::hires::Info {
+        source,
+        host: String::new(),
+        codec: stats.codec.clone(),
+        quality: if is_lossless { "Lossless".to_owned() } else { "Standard".to_owned() },
+        bitrate_kbps: stats.bitrate_kbps,
+        sample_rate: Some(stats.sample_rate),
+        bit_depth: stats.bit_depth,
+        channels: Some(stats.channels as u8),
+        atmos: false,
+        size: 0,
+        duration_ms: 0,
+    })
+}
+
 /// How wide the quality mark is, so a line can leave room for it.
 pub(super) fn audio_badge_width(ui: &Ui, app: &App, small: bool) -> f32 {
-    let Some((_, info)) = app.audio_info.as_ref() else {
+    let Some(info) = active_audio_info(app) else {
         if app.upgrading_quality {
             let label = "Upgrading quality";
             let text = widgets::galley(ui, label, badge_font(small), Color32::WHITE, 200.0).size().x;
@@ -1692,7 +1753,7 @@ pub(super) fn audio_badge_width(ui: &Ui, app: &App, small: bool) -> f32 {
     }
     let label = if app.mixing() { "Mixing" } else { info.badge() };
     let text = widgets::galley(ui, label, badge_font(small), Color32::WHITE, 200.0).size().x;
-    if has_quality_glyph(info) { text + gh * quality_mark_aspect(info.atmos) + 5.0 } else { text }
+    if has_quality_glyph(&info) { text + gh * quality_mark_aspect(info.atmos) + 5.0 } else { text }
 }
 
 /// The quality mark — a glyph and the stream's name, tinted with the theme — drawn at
@@ -1721,14 +1782,14 @@ pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -
         ui.painter().galley(pos2(x, at.y + (h - g.size().y) / 2.0), g, ink);
         return w;
     }
-    let Some((_, info)) = app.audio_info.as_ref() else { return 0.0 };
+    let Some(info) = active_audio_info(app) else { return 0.0 };
     let font = badge_font(small);
     // A mix in progress wears its own name over the quality mark; the details keep the truth.
     let g = widgets::galley(ui, if app.mixing() { "Mixing" } else { info.badge() }, font, Color32::WHITE, 200.0);
     let gh = glyph_side(small);
     // Dolby's lockup carries its own words, so it stands alone instead of beside them.
     let lockup = info.atmos && !app.mixing();
-    let glyph = has_quality_glyph(info) && !lockup;
+    let glyph = has_quality_glyph(&info) && !lockup;
     let w = audio_badge_width(ui, app, small);
     let h = if lockup { gh } else { g.size().y.max(if glyph { gh } else { 0.0 }) };
     let rect = Rect::from_min_size(at, vec2(w, h));
@@ -1754,7 +1815,7 @@ pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -
         }
         ui.painter().galley(pos2(x, at.y + (h - g.size().y) / 2.0), g, ink);
     }
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, &info));
     w
 }
 
@@ -1763,7 +1824,7 @@ pub(super) fn audio_badge_icon_width(app: &App, small: bool) -> f32 {
     if app.audio_info.is_none() && app.upgrading_quality {
         return glyph_side(small);
     }
-    let Some((_, info)) = app.audio_info.as_ref().filter(|(_, i)| has_quality_glyph(i)) else { return 0.0 };
+    let Some(info) = active_audio_info(app).filter(|i| has_quality_glyph(i)) else { return 0.0 };
     glyph_side(small) * quality_mark_aspect(info.atmos)
 }
 
@@ -1779,7 +1840,7 @@ pub(super) fn audio_badge_icon(app: &App, ui: &mut Ui, center: egui::Pos2, small
         super::glyphs::draw(ui, center, gh, super::glyphs::WAVE, mark);
         return;
     }
-    let Some((_, info)) = app.audio_info.as_ref().filter(|(_, i)| has_quality_glyph(i)) else { return };
+    let Some(info) = active_audio_info(app).filter(|i| has_quality_glyph(i)) else { return };
     let gh = glyph_side(small);
     let rect = Rect::from_center_size(center, vec2(gh * quality_mark_aspect(info.atmos), gh));
     let resp = ui.interact(rect, ui.scope_id().with("audio-badge"), Sense::click());
@@ -1789,7 +1850,7 @@ pub(super) fn audio_badge_icon(app: &App, ui: &mut Ui, center: egui::Pos2, small
     let accent = app.accent_color();
     let tint = theme::with_alpha(accent, 0.85 + 0.15 * hover);
     paint_quality_icon(ui, center, gh, info.atmos, tint, true);
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, &info));
 }
 
 /// What the stream is: its source, format and the numbers under those.

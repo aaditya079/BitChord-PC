@@ -469,6 +469,12 @@ pub struct App {
     lastfm_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     /// The play generation Last.fm last heard about, and whether it was scrobbled.
     scrobble: Option<(u64, bool)>,
+    /// ListenBrainz scrobbling.
+    listenbrainz_user: Option<String>,
+    listenbrainz_token_draft: String,
+    listenbrainz_busy: Arc<AtomicBool>,
+    listenbrainz_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
+    lb_scrobble: Option<(u64, bool)>,
     /// Last session's song, restored paused: Play starts it from here.
     resume_at: Option<Duration>,
     /// That song came from another device's queue, so playing it here is a new play.
@@ -1082,6 +1088,7 @@ impl App {
         crate::appicon::sync_shortcuts(app_icon, backend.data_dir());
         crate::downloads::init(backend.data_dir(), &get("download_dir").unwrap_or_default());
         crate::lastfm::init(backend.data_dir());
+        crate::listenbrainz::init(backend.data_dir());
         crate::local::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
         // Before any request: a song started at launch (dev hooks) must see this setting.
@@ -1183,6 +1190,11 @@ impl App {
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
             scrobble: None,
+            listenbrainz_user: crate::listenbrainz::user(),
+            listenbrainz_token_draft: String::new(),
+            listenbrainz_busy: Default::default(),
+            listenbrainz_result: Default::default(),
+            lb_scrobble: None,
             resume_at: None,
             resume_counts: false,
             resume_as_song: false,
@@ -2232,6 +2244,7 @@ impl eframe::App for App {
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
         self.sync_lastfm();
+        self.sync_listenbrainz();
         self.sync_server_queue(ctx, now);
         self.tick_updates(ctx, now);
         let np = widgets::NowPlaying {

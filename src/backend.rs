@@ -1241,7 +1241,28 @@ impl Backend {
                 Req::Explore(preferred_artists) => self.explore(&preferred_artists, me).await?,
                 Req::Mood(params) => Resp::Mood(ytm::mood(api, &params, me).await?),
                 Req::Search(query) => self.search(query, me).await?,
-                Req::SearchIn { query, scope } => Resp::SearchIn(Self::search_in(ytm::search_in(api, &query, scope).await?, query, scope)),
+                Req::SearchIn { mut query, scope } => {
+                    if let Some(link) = crate::spotify::parse_spotify_link(&query) {
+                        let http = self.http();
+                        match link.kind {
+                            crate::spotify::SpotifyKind::Track => {
+                                if let Ok(crate::spotify::ResolvedSpotify::Track { title, artist }) =
+                                    crate::spotify::resolve(&http, &link).await
+                                {
+                                    query = format!("{title} {artist}");
+                                }
+                            }
+                            _ => {
+                                if let Ok(crate::spotify::ResolvedSpotify::Collection { title, .. }) =
+                                    crate::spotify::resolve(&http, &link).await
+                                {
+                                    query = title;
+                                }
+                            }
+                        }
+                    }
+                    Resp::SearchIn(Self::search_in(ytm::search_in(api, &query, scope).await?, query, scope))
+                }
                 Req::Suggest { query, round } => {
                     let terms = ytm::suggestions(api, &query, me).await?.into_iter().take(8).collect();
                     Resp::Suggest { query, round, terms }
@@ -1796,7 +1817,26 @@ impl Backend {
 
     /// Songs, videos, albums, artists and playlists for a search, asked at once (podcast
     /// shows and episodes too when those are shown). Only the songs must arrive.
-    async fn search(&self, query: String, me: bool) -> anyhow::Result<Resp> {
+    async fn search(&self, mut query: String, me: bool) -> anyhow::Result<Resp> {
+        if let Some(link) = crate::spotify::parse_spotify_link(&query) {
+            let http = self.http();
+            match link.kind {
+                crate::spotify::SpotifyKind::Track => {
+                    if let Ok(crate::spotify::ResolvedSpotify::Track { title, artist }) =
+                        crate::spotify::resolve(&http, &link).await
+                    {
+                        query = format!("{title} {artist}");
+                    }
+                }
+                _ => {
+                    if let Ok(crate::spotify::ResolvedSpotify::Collection { title, .. }) =
+                        crate::spotify::resolve(&http, &link).await
+                    {
+                        query = title;
+                    }
+                }
+            }
+        }
         let api = &*self.api;
         let podcasts = async {
             if !ytm::podcasts() {

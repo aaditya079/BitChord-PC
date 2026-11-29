@@ -3241,7 +3241,10 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         setting_row(ui, "Keep Liked Songs downloaded", Some("Automatically download newly liked tracks to offline storage."), |ui| {
-            toggle(ui, &mut app.auto_download_liked, "Keep Liked Songs downloaded");
+            if toggle(ui, &mut app.auto_download_liked, "Keep Liked Songs downloaded").changed() && app.auto_download_liked {
+                app.toast("Syncing liked songs to downloads...");
+                app.actions.push(Action::Open(Target::Playlist(crate::ui::lists::LIKED_MUSIC.into())));
+            }
         });
         divider(ui);
         setting_row(ui, "Keep playlists updated", Some("Automatically detect and download newly added songs when viewing downloaded playlists."), |ui| {
@@ -3732,7 +3735,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Account › Connections: Last.fm scrobbling.
+/// Settings › Account › Connections: Last.fm & ListenBrainz scrobbling.
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Connections", None, None, |ui| {
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
@@ -3756,6 +3759,38 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         }
         if lf_disconnect {
             app.lastfm_sign_out();
+        }
+
+        let lb_busy = app.listenbrainz_busy.load(Ordering::Relaxed);
+        let lb_desc = match &app.listenbrainz_user {
+            Some(name) => format!("Scrobbling what you play to {name}'s ListenBrainz profile."),
+            None if lb_busy => "Validating user token with ListenBrainz...".to_owned(),
+            None => "Scrobble what you play to open-source ListenBrainz using your user token.".to_owned(),
+        };
+        let (mut lb_connect, mut lb_disconnect) = (false, false);
+        setting_row(ui, "ListenBrainz", Some(&lb_desc), |ui| {
+            if app.listenbrainz_user.is_some() {
+                lb_disconnect = pill(ui, "Disconnect", None, false).clicked();
+            } else if lb_busy {
+                ui.spinner();
+            } else {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.listenbrainz_token_draft)
+                        .hint_text("Paste user token...")
+                        .desired_width(160.0)
+                        .password(true),
+                );
+                lb_connect = pill(ui, "Connect", None, false).clicked();
+            }
+        });
+        if lb_connect {
+            let token = app.listenbrainz_token_draft.trim().to_owned();
+            if !token.is_empty() {
+                app.listenbrainz_connect(token);
+            }
+        }
+        if lb_disconnect {
+            app.listenbrainz_sign_out();
         }
     });
 }
