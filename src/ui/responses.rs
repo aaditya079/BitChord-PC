@@ -58,6 +58,34 @@ impl App {
         while let Ok(r) = self.ch.resp_rx.try_recv() {
             self.on_resp(r, now);
         }
+        let keys: Vec<crate::hotkeys::GlobalKey> = self.hotkeys.as_ref().map_or_else(Vec::new, |h| {
+            let mut list = Vec::new();
+            while let Ok(k) = h.rx().try_recv() {
+                list.push(k);
+            }
+            list
+        });
+        for key in keys {
+            match key {
+                crate::hotkeys::GlobalKey::TogglePlay => self.toggle(),
+                crate::hotkeys::GlobalKey::Next => self.next(),
+                crate::hotkeys::GlobalKey::Prev => self.prev(),
+                crate::hotkeys::GlobalKey::VolumeUp => {
+                    let v = (self.audio.volume() + 0.05).clamp(0.0, 1.0);
+                    self.audio.set_volume(v);
+                }
+                crate::hotkeys::GlobalKey::VolumeDown => {
+                    let v = (self.audio.volume() - 0.05).clamp(0.0, 1.0);
+                    self.audio.set_volume(v);
+                }
+                crate::hotkeys::GlobalKey::Like => {
+                    if let Some(t) = self.current() {
+                        let like = !self.liked.contains(&t.id);
+                        self.apply(super::Action::Like(t.clone(), like));
+                    }
+                }
+            }
+        }
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
                 AudioEvent::Finished { generation } if generation == self.generation => {

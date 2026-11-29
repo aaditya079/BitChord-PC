@@ -522,6 +522,19 @@ pub(super) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
 /// Settings › Shortcuts: every command with its keys, a Change button each, and Reset
 /// for the ones that left their defaults. Esc keeps its own job.
 pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
+    pages::section_label(ui, "Global system hotkeys", Some("Works in background & games"));
+    pages::settings_card(ui, |ui| {
+        pages::setting_row(ui, "Background playback hotkeys", Some("Control playback while in full-screen games or when minimized:\n• Ctrl+Alt+Space: Play / Pause\n• Ctrl+Alt+→ / ←: Next / Previous song\n• Ctrl+Alt+↑ / ↓: Volume Up / Down\n• Ctrl+Alt+L: Like / Unlike current song"), |ui| {
+            if pages::toggle(ui, &mut app.global_hotkeys, "Background playback hotkeys").changed() {
+                if app.global_hotkeys {
+                    app.hotkeys = crate::hotkeys::HotkeysManager::new();
+                } else {
+                    app.hotkeys = None;
+                }
+            }
+        });
+    });
+    ui.add_space(14.0);
     pages::section_label(ui, "Keyboard shortcuts", None);
     pages::settings_card(ui, |ui| {
         let mut change = None;

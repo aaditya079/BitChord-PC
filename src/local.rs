@@ -225,6 +225,29 @@ pub(crate) fn probe_info(path: &std::path::Path, ext: &str, source: &str, size: 
     }
 }
 
+/// Recursively scan a directory for supported audio files.
+pub fn scan_dir_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_dir_recursive(&path, out);
+        } else if path.is_file() {
+            let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+            if EXTS.contains(&ext.as_str()) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// Recursively scan and add all audio files in `dir` and its subdirectories to local music.
+pub fn add_folder_recursive(dir: &Path) -> usize {
+    let mut files = Vec::new();
+    scan_dir_recursive(dir, &mut files);
+    add(files)
+}
+
 /// Take files in: each is read for its tags and duration (a header's worth of disk
 /// work, so this runs off the UI thread), skipping what isn't audio. Returns the
 /// number added; a file already in the list by the same path isn't added twice.

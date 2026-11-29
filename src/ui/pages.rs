@@ -1243,6 +1243,9 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     if app.logged_in && !auto && !owned && save_id.is_none() {
                         ui.separator();
                     }
+                    if widgets::menu_action(ui, Some(icon::DOWNLOAD), "Export M3U8") {
+                        acts.push(Action::ExportM3u8);
+                    }
                     if widgets::menu_action(ui, Some(icon::LINK), "Share") {
                         acts.push(Action::Share(target.clone()));
                     }
@@ -1708,6 +1711,14 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                         if pill(ui, "New playlist", None, false).clicked() {
                             app.actions.push(Action::NewPlaylist(Vec::new()));
                         }
+                        if pill(ui, "Import M3U8", Some(icon::FOLDER_OPEN), false).clicked() {
+                            if let Some(path) = rfd::FileDialog::new().add_filter("M3U Playlist", &["m3u8", "m3u"]).pick_file() {
+                                if let Ok(pl) = crate::m3u::parse(&path) {
+                                    let tracks: Vec<crate::model::Track> = pl.entries.iter().map(crate::m3u::entry_to_track).collect();
+                                    app.actions.push(Action::NewPlaylistNamed(pl.name, tracks));
+                                }
+                            }
+                        }
                         if pill(ui, "Import from Spotify", Some(icon::UPLOAD), false).clicked() {
                             app.actions.push(Action::Go(Page::Transfer));
                         }
@@ -1850,6 +1861,16 @@ fn uploads_tab(app: &mut App, ui: &mut Ui, now: f64, rows: &Rows) {
         }
         if pill(ui, "Add folder", Some(icon::FOLDER_OPEN), false).clicked() {
             app.pick_local_folder(ui.ctx());
+        }
+        if let Some(dir) = app.local_music_dir.clone() {
+            if pill(ui, "Sync folder", Some(icon::SPARKLES), false).clicked() {
+                let ctx = ui.ctx().clone();
+                std::thread::Builder::new().name("local-sync".into()).spawn(move || {
+                    let _ = crate::local::add_folder_recursive(&dir);
+                    ctx.request_repaint();
+                }).ok();
+                app.toast("Scanning synced music folder…");
+            }
         }
         if !empty {
             if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
@@ -2331,9 +2352,9 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         let desc = normalization_desc(app);
         setting_row(ui, "Volume normalization", Some(&desc), |ui| {
             use crate::audio::Normalize;
-            let btn = dropdown_button(ui, app.normalize.label(), 120.0, "Volume normalization");
+            let btn = dropdown_button(ui, app.normalize.label(), 140.0, "Volume normalization");
             egui::Popup::menu(&btn).show(|ui| {
-                ui.set_width(120.0);
+                ui.set_width(140.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 ui.add_space(4.0);
                 for level in Normalize::ALL {
@@ -2344,6 +2365,18 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 ui.add_space(4.0);
+            });
+        });
+        divider(ui);
+        let preamp_txt = format!("{:+.1} dB", app.preamp_db);
+        setting_row(ui, "Pre-amp gain", Some("Fine-tune global audio gain (-6.0 dB to +6.0 dB) for quiet headphones or softly mastered recordings. Peaks are protected by the lookahead limiter."), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&preamp_txt).font(theme::semibold(12.5)).color(theme::text_dim()));
+                let mut db = app.preamp_db;
+                if ui.add(egui::Slider::new(&mut db, -6.0..=6.0).step_by(0.5).show_value(false)).changed() {
+                    app.preamp_db = db;
+                    app.audio.set_preamp(db);
+                }
             });
         });
         divider(ui);
@@ -3265,6 +3298,36 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         setting_row(ui, "Keep playlists updated", Some("Automatically detect and download newly added songs when viewing downloaded playlists."), |ui| {
             toggle(ui, &mut app.auto_update_playlists, "Keep playlists updated");
         });
+        divider(ui);
+        let local_desc = app.local_music_dir.as_ref().map_or_else(
+            || "No directory set. Choose a local folder to automatically scan recursively on startup.".to_owned(),
+            |d| format!("{}\nDeep recursive scan on launch for .flac, .mp3, .wav, .m4a.", d.display())
+        );
+        setting_row(ui, "Local music folder", Some(&local_desc), |ui| {
+            if pill(ui, if app.local_music_dir.is_some() { "Change" } else { "Choose" }, None, false).clicked() {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Select Local Music Folder").pick_folder() {
+                    let d = dir.clone();
+                    app.local_music_dir = Some(dir);
+                    let ctx = ui.ctx().clone();
+                    std::thread::Builder::new().name("local-sync".into()).spawn(move || {
+                        crate::local::add_folder_recursive(&d);
+                        ctx.request_repaint();
+                    }).ok();
+                    app.toast("Scanning local music folder…");
+                }
+            }
+            if let Some(dir) = app.local_music_dir.clone() {
+                ui.add_space(6.0);
+                if pill(ui, "Sync now", Some(icon::SPARKLES), false).clicked() {
+                    let ctx = ui.ctx().clone();
+                    std::thread::Builder::new().name("local-sync".into()).spawn(move || {
+                        crate::local::add_folder_recursive(&dir);
+                        ctx.request_repaint();
+                    }).ok();
+                    app.toast("Rescanning local music folder…");
+                }
+            }
+        });
     });
 }
 
@@ -4032,9 +4095,10 @@ fn output_device_picker(app: &mut App, ui: &mut Ui) {
 fn normalization_desc(app: &App) -> String {
     use crate::audio::Normalize;
     let what = match app.normalize {
-        Normalize::Off => return "Songs play as loud as they were made. Normal brings them all to the same level, and Quiet to the same, lower one.".to_owned(),
-        Normalize::Normal => "Songs play at the same level: loud ones turned down, as on YouTube Music, and quiet ones up by as much as 6 dB.",
-        Normalize::Quiet => "Songs play at the same, lower level: loud ones turned down further, so quiet ones rarely need turning up.",
+        Normalize::Off => return "Songs play as loud as they were made. Normal brings them all to the same level, Quiet to a lower one, and Loud to a boosted target.".to_owned(),
+        Normalize::Normal => "Songs play at the same level: loud ones turned down, as on YouTube Music (-14 LUFS), and quiet ones up by as much as 6 dB.",
+        Normalize::Quiet => "Songs play at the same, lower level (-19 LUFS): loud ones turned down further, so quiet ones rarely need turning up.",
+        Normalize::Loud => "Songs play at a louder target (-11 LUFS): ideal for laptop speakers or noisy listening environments.",
     };
     match (app.current().is_some(), super::shell::normalization_note(app)) {
         (true, Some(note)) => format!("{what} This song: {note}."),
