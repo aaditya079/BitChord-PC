@@ -54,9 +54,8 @@ impl App {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
             if let Some(dir) = rfd::FileDialog::new().set_title("Add a folder of music").pick_folder() {
-                // `local::add` skips what isn't audio, so the folder is handed over as is.
-                let files = std::fs::read_dir(&dir).map(|d| d.filter_map(|e| e.ok().and_then(|e| e.path().is_file().then_some(e.path()))).collect()).unwrap_or_default();
-                *added.lock().unwrap() = Some(crate::local::add(files));
+                let count = crate::local::add_folder_recursive(&dir);
+                *added.lock().unwrap() = Some(count);
                 ctx.request_repaint();
             }
         });
@@ -68,7 +67,15 @@ impl App {
     pub(super) fn add_local(&self, ctx: &egui::Context, files: Vec<std::path::PathBuf>) {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
-            *added.lock().unwrap() = Some(crate::local::add(files));
+            let mut all_files = Vec::new();
+            for f in files {
+                if f.is_dir() {
+                    crate::local::scan_dir_recursive(&f, &mut all_files);
+                } else if f.is_file() {
+                    all_files.push(f);
+                }
+            }
+            *added.lock().unwrap() = Some(crate::local::add(all_files));
             ctx.request_repaint();
         });
     }

@@ -140,6 +140,13 @@ impl App {
         {
             self.liked = o.c.tracks.iter().map(|t| t.id.clone()).collect();
             log::debug!("hearts: {} liked (from Liked Music's first page or whole copy)", self.liked.len());
+            if self.auto_download_liked {
+                for t in &o.c.tracks {
+                    if !crate::backend::is_downloaded(t) && !crate::local::is_local(&t.id) {
+                        self.backend.request(crate::backend::Req::Download { track: t.clone(), for_video: None });
+                    }
+                }
+            }
         }
         if let Arrival::Done(done) = arrival {
             self.load_done(&id, done);
@@ -165,6 +172,13 @@ impl App {
                 self.liked.extend(page.tracks.iter().map(|t| t.id.clone()));
             }
             log::debug!("hearts: {} liked", self.liked.len());
+            if self.auto_download_liked {
+                for t in &page.tracks {
+                    if !crate::backend::is_downloaded(t) && !crate::local::is_local(&t.id) {
+                        self.backend.request(crate::backend::Req::Download { track: t.clone(), for_video: None });
+                    }
+                }
+            }
         }
         self.fill_queue(&id, load, page.tracks, more);
         if let Some(done) = page.done {

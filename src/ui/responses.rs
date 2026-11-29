@@ -58,6 +58,76 @@ impl App {
         while let Ok(r) = self.ch.resp_rx.try_recv() {
             self.on_resp(r, now);
         }
+        let keys: Vec<crate::hotkeys::GlobalKey> = self.hotkeys.as_ref().map_or_else(Vec::new, |h| {
+            let mut list = Vec::new();
+            while let Ok(k) = h.rx().try_recv() {
+                list.push(k);
+            }
+            list
+        });
+        for key in keys {
+            match key {
+                crate::hotkeys::GlobalKey::TogglePlay => self.toggle(),
+                crate::hotkeys::GlobalKey::Next => self.next(),
+                crate::hotkeys::GlobalKey::Prev => self.prev(),
+                crate::hotkeys::GlobalKey::VolumeUp => {
+                    let v = (self.audio.volume() + 0.05).clamp(0.0, 1.0);
+                    self.audio.set_volume(v);
+                }
+                crate::hotkeys::GlobalKey::VolumeDown => {
+                    let v = (self.audio.volume() - 0.05).clamp(0.0, 1.0);
+                    self.audio.set_volume(v);
+                }
+                crate::hotkeys::GlobalKey::Like => {
+                    if let Some(t) = self.current() {
+                        let like = !self.liked.contains(&t.id);
+                        self.apply(super::Action::Like(t.clone(), like));
+                    }
+                }
+            }
+        }
+        let connect_cmds: Vec<crate::connect::ConnectCmd> = self.connect.as_ref().map_or_else(Vec::new, |c| {
+            let mut list = Vec::new();
+            while let Ok(cmd) = c.cmd_rx().try_recv() {
+                list.push(cmd);
+            }
+            list
+        });
+        for cmd in connect_cmds {
+            match cmd {
+                crate::connect::ConnectCmd::TogglePlay => self.toggle(),
+                crate::connect::ConnectCmd::Next => self.next(),
+                crate::connect::ConnectCmd::Prev => self.prev(),
+                crate::connect::ConnectCmd::Seek { position_secs } => self.apply(super::Action::Seek(position_secs)),
+                crate::connect::ConnectCmd::SetVolume { volume } => {
+                    self.audio.set_volume(volume.clamp(0.0, 1.0));
+                }
+                crate::connect::ConnectCmd::ToggleLike => {
+                    if let Some(t) = self.current() {
+                        let like = !self.liked.contains(&t.id);
+                        self.apply(super::Action::Like(t.clone(), like));
+                    }
+                }
+                crate::connect::ConnectCmd::ToggleShuffle => {
+                    self.shuffle_toggle();
+                }
+                crate::connect::ConnectCmd::ToggleRepeat => {
+                    self.queue.repeat = match self.queue.repeat {
+                        super::Repeat::Off => super::Repeat::All,
+                        super::Repeat::All => super::Repeat::One,
+                        super::Repeat::One => super::Repeat::Off,
+                    };
+                }
+            }
+        }
+        if let Some(srv) = &self.connect {
+            let state = self.connect_player_state();
+            if self.connect_last_state.as_ref() != Some(&state) || (now - self.connect_last_push).abs() >= 1.0 {
+                srv.send_state(state.clone());
+                self.connect_last_state = Some(state);
+                self.connect_last_push = now;
+            }
+        }
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
                 AudioEvent::Finished { generation } if generation == self.generation => {
@@ -177,6 +247,35 @@ impl App {
             if self.forgets_pending == 0 && (!q.is_empty() || self.logged_in) {
                 self.backend.request(Req::Suggest { query: q, round: self.suggest_round });
             }
+        }
+    }
+
+    pub(super) fn connect_player_state(&self) -> crate::connect::ConnectPlayerState {
+        let current = self.current();
+        let playing = self.playing();
+        let title = current.map_or_else(|| "Nothing playing".into(), |t| t.title.clone());
+        let artist = current.map_or_else(|| "BitChord".into(), |t| t.artist_line());
+        let album = current.and_then(|t| t.album.as_ref().map(|a| a.name.clone()));
+        let cover_url = current.and_then(|t| t.thumbs.last().map(|th| th.url.clone()));
+        let position_secs = self.audio.status.position().as_secs_f32();
+        let duration_secs = self.audio.status.duration().map_or(0.0, |d| d.as_secs_f32());
+        let volume = self.audio.volume();
+        let liked = current.is_some_and(|t| self.liked.contains(&t.id));
+        let shuffle = self.queue.shuffled();
+        let repeat = self.queue.repeat != super::Repeat::Off;
+
+        crate::connect::ConnectPlayerState {
+            playing,
+            title,
+            artist,
+            album,
+            cover_url,
+            position_secs,
+            duration_secs,
+            volume,
+            liked,
+            shuffle,
+            repeat,
         }
     }
 

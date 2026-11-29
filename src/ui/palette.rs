@@ -279,6 +279,21 @@ fn results(entries: Vec<Entry>, query: &str, recent: &[Command]) -> Vec<Entry> {
     let mut list = rank(entries, query, recent);
     let query = query.trim();
     if !query.is_empty() {
+        if let Some(sp) = crate::spotify::parse_spotify_link(query) {
+            let (label, glyph, cmd) = match sp.kind {
+                crate::spotify::SpotifyKind::Track => ("Search & play Spotify track", icon::PLAY, Command::Search(query.to_owned())),
+                crate::spotify::SpotifyKind::Playlist => ("Import Spotify playlist in Transfer", icon::DOWNLOAD, Command::Go(Page::Transfer)),
+                crate::spotify::SpotifyKind::Album => ("Search for Spotify album", icon::SEARCH, Command::Search(query.to_owned())),
+            };
+            list.insert(0, Entry {
+                cmd,
+                group: Group::Actions,
+                label: label.to_owned(),
+                detail: "Spotify link",
+                glyph,
+                cover: Vec::new(),
+            });
+        }
         let label = format!("Search for \u{201c}{query}\u{201d}");
         list.push(Entry { cmd: Command::Search(query.to_owned()), group: Group::Search, label, detail: "", glyph: icon::SEARCH, cover: Vec::new() });
     }
@@ -438,7 +453,15 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
         app.set_fullscreen(ctx, false);
     }
     match cmd {
-        Command::Go(page) => app.actions.push(Action::Go(page)),
+        Command::Go(page) => {
+            if page == Page::Transfer {
+                if let Some(sp) = crate::spotify::parse_spotify_link(&app.palette.query) {
+                    app.xfer.link = sp.clean_url;
+                    app.xfer.picked = None;
+                }
+            }
+            app.actions.push(Action::Go(page));
+        }
         Command::NowPlaying => app.actions.push(Action::OpenNowPlaying(true)),
         Command::Setting(tab, name) => {
             // Going there clears Settings' search, so this comes after.

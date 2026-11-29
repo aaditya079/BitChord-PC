@@ -991,6 +991,22 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     if frac > 0.0 {
         ui.painter().rect_filled(Rect::from_min_size(line_r.min, vec2(line_r.width() * frac, thick)), thick / 2.0, accent);
     }
+    // Peak replay ("Best Part") marker on player bar
+    if let Some(best_sec) = app.most_replayed.filter(|&s| s >= 0.0 && total > s && !held) {
+        let best_frac = (best_sec / total).clamp(0.0, 1.0);
+        let bx = sx0 + (sx1 - sx0) * best_frac;
+        let tick = Rect::from_min_size(pos2(bx - 1.0, line_r.top() - 1.0), vec2(2.5, thick + 2.0));
+        let tick_hit = tick.expand2(vec2(3.0, 4.0));
+        let bresp = ui.interact(tick_hit, ui.scope_id().with("bar_best_part"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("Jump to Best Part ({})", super::fmt_time(best_sec as u32)));
+        if bresp.clicked() {
+            app.actions.push(Action::Seek(best_sec));
+            app.toast(format!("Jumped to best part ({})", super::fmt_time(best_sec as u32)));
+        }
+        let tick_col = if bresp.hovered() { Color32::from_rgb(255, 230, 80) } else { Color32::from_rgb(245, 190, 40) };
+        ui.painter().rect_filled(tick, 1.0, tick_col);
+    }
     let at = |p: Pos2| (((p.x - sx0) / (sx1 - sx0)).clamp(0.0, 1.0) * total).max(0.0);
 
     // Sleeve: the mark when nothing is playing; a click goes up into the player.

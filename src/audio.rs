@@ -20,6 +20,7 @@ pub mod eq;
 pub mod limiter;
 pub mod spectrum;
 pub mod tempo;
+pub mod vocal;
 
 pub enum AudioCmd {
     /// A decoder is ready for playback generation `generation`; stale generations are dropped.
@@ -89,7 +90,9 @@ pub struct AudioStatus {
     volume: AtomicU32,
     /// The `Normalize` level songs are brought to.
     normalize: AtomicU8,
-    /// The limiter's on, for songs normalization turns up.
+    /// Pre-amp gain in dB (f32 bits, clamped -6.0..=6.0 dB, 0.0 default).
+    preamp_db: AtomicU32,
+    /// The limiter's on, for songs normalization turns up or pre-amp boost.
     limit: Arc<AtomicBool>,
     /// What normalization does to the playing song, in dB (f32 bits); NaN when it does
     /// nothing (off, or YouTube gave no loudness for it).
@@ -119,6 +122,7 @@ pub struct AudioStatus {
     outgoing_sampled_at: AtomicU64,
     outgoing_playing: AtomicBool,
     pub exclusive: AtomicBool,
+    pub karaoke: Arc<AtomicBool>,
 }
 
 impl AudioStatus {
@@ -631,14 +635,35 @@ impl AudioHandle {
 
     pub fn set_normalize(&self, level: Normalize) {
         self.status.normalize.store(level as u8, Ordering::Relaxed);
-        self.status.limit.store(level != Normalize::Off, Ordering::Relaxed);
+        let preamp_db = f32::from_bits(self.status.preamp_db.load(Ordering::Relaxed));
+        self.status.limit.store(level != Normalize::Off || preamp_db > 0.0, Ordering::Relaxed);
         self.send(AudioCmd::Volume(self.volume()));
+    }
+
+    pub fn set_preamp(&self, db: f32) {
+        let clamped = db.clamp(-6.0, 6.0);
+        self.status.preamp_db.store(clamped.to_bits(), Ordering::Relaxed);
+        let level = Normalize::from_u8(self.status.normalize.load(Ordering::Relaxed));
+        self.status.limit.store(level != Normalize::Off || clamped > 0.0, Ordering::Relaxed);
+        self.send(AudioCmd::Volume(self.volume()));
+    }
+
+    pub fn preamp_db(&self) -> f32 {
+        f32::from_bits(self.status.preamp_db.load(Ordering::Relaxed))
     }
 
     /// How far normalization turns the playing song up (positive) or down, in dB; None
     /// when it leaves it as it is (off, or there's no loudness figure for it).
     pub fn normalization(&self) -> Option<f32> {
         Some(f32::from_bits(self.status.norm_db.load(Ordering::Relaxed))).filter(|d| !d.is_nan())
+    }
+
+    pub fn set_karaoke(&self, on: bool) {
+        self.status.karaoke.store(on, Ordering::Relaxed);
+    }
+
+    pub fn karaoke(&self) -> bool {
+        self.status.karaoke.load(Ordering::Relaxed)
     }
 
     /// Switches the slider's curve, moving it so the music stays as loud as it was.
@@ -814,16 +839,19 @@ pub enum Normalize {
     Normal,
     /// -19 LUFS, like Spotify's Quiet: more songs line up without being turned up.
     Quiet,
+    /// -11 LUFS: louder target (+3 dB) for laptop speakers or noisy rooms.
+    Loud,
 }
 
 impl Normalize {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Normal, Self::Quiet];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Normal, Self::Quiet, Self::Loud];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
-            Self::Normal => "Normal",
-            Self::Quiet => "Quiet",
+            Self::Normal => "Normal (-14 LUFS)",
+            Self::Quiet => "Quiet (-19 LUFS)",
+            Self::Loud => "Loud (-11 LUFS)",
         }
     }
 
@@ -833,6 +861,7 @@ impl Normalize {
             Self::Off => "0",
             Self::Normal => "1",
             Self::Quiet => "quiet",
+            Self::Loud => "loud",
         }
     }
 
@@ -846,7 +875,11 @@ impl Normalize {
 
     /// The level, in dB from YouTube's -14 LUFS target.
     fn offset_db(self) -> f32 {
-        if self == Self::Quiet { -5.0 } else { 0.0 }
+        match self {
+            Self::Quiet => -5.0,
+            Self::Loud => 3.0,
+            _ => 0.0,
+        }
     }
 }
 
@@ -867,12 +900,25 @@ fn norm_db(status: &AudioStatus, shared: Option<&Shared>) -> Option<f32> {
 }
 
 fn norm_gain(status: &AudioStatus, shared: Option<&Shared>) -> f32 {
-    norm_db(status, shared).map_or(1.0, |db| 10f32.powf(db / 20.0))
+    let base = norm_db(status, shared).map_or(1.0, |db| 10f32.powf(db / 20.0));
+    let preamp_db = f32::from_bits(status.preamp_db.load(Ordering::Relaxed));
+    let preamp = if preamp_db.is_finite() && preamp_db != 0.0 {
+        10f32.powf(preamp_db / 20.0)
+    } else {
+        1.0
+    };
+    base * preamp
 }
 
 /// Keeps what normalization does to the playing song, for the UI to show.
 fn show_norm(status: &AudioStatus, shared: Option<&Shared>) {
-    status.norm_db.store(norm_db(status, shared).unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+    let ndb = norm_db(status, shared);
+    let preamp_db = f32::from_bits(status.preamp_db.load(Ordering::Relaxed));
+    let total_db = match ndb {
+        Some(db) => Some(db + if preamp_db.is_finite() { preamp_db } else { 0.0 }),
+        None => if preamp_db.is_finite() && preamp_db.abs() > 0.01 { Some(preamp_db) } else { None },
+    };
+    status.norm_db.store(total_db.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
 }
 
 /// The output device. Players play into a mixer of our own that the device pulls
@@ -971,7 +1017,19 @@ impl Output {
         // a new song or a seek doesn't restart it.
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
-        sink.mixer().add(Bridge { inner: Some(source), slot: self.slot.clone(), channels, n: 0, eq, limiter });
+        let vocal = vocal::VocalFilter::new(rate);
+        sink.mixer().add(Bridge {
+            inner: Some(source),
+            slot: self.slot.clone(),
+            channels,
+            n: 0,
+            vocal,
+            karaoke: status.karaoke.clone(),
+            buf_r: 0.0,
+            buf_valid: false,
+            eq,
+            limiter,
+        });
         // The position counts samples handed to the device; it plays them a buffer later
         // (rodio asks for ~50 ms), plus the shared-mode device period (~10 ms) and the
         // limiter's lookahead.
@@ -1052,6 +1110,10 @@ struct Bridge {
     /// Samples handed out, to give the mixer back on a frame boundary (else the next
     /// device would get the channels swapped).
     n: u64,
+    vocal: vocal::VocalFilter,
+    karaoke: Arc<AtomicBool>,
+    buf_r: f32,
+    buf_valid: bool,
     /// The equalizer, shaping every sample on its way to the device.
     eq: eq::Eq,
     /// Last, after the volume, so it only acts on what would really clip.
@@ -1063,6 +1125,21 @@ impl Iterator for Bridge {
     fn next(&mut self) -> Option<Self::Item> {
         let channel = (self.n % self.channels.max(1) as u64) as usize;
         self.n += 1;
+        if self.channels == 2 {
+            if self.buf_valid {
+                self.buf_valid = false;
+                let s = self.buf_r;
+                return Some(self.limiter.process(self.eq.process(s, 1), 1));
+            }
+            let mut l = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
+            let mut r = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
+            if self.karaoke.load(Ordering::Relaxed) {
+                (l, r) = self.vocal.process(l, r);
+            }
+            self.buf_r = r;
+            self.buf_valid = true;
+            return Some(self.limiter.process(self.eq.process(l, 0), 0));
+        }
         let s = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
         Some(self.limiter.process(self.eq.process(s, channel), channel))
     }
@@ -1086,7 +1163,7 @@ impl rodio::Source for Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         if let Some(mut source) = self.inner.take() {
-            while !self.n.is_multiple_of(self.channels.max(1) as u64) {
+            while !self.buf_valid && !self.n.is_multiple_of(self.channels.max(1) as u64) {
                 source.next();
                 self.n += 1;
             }
@@ -1887,6 +1964,12 @@ mod tests {
         audio.set_normalize(Normalize::Quiet);
         assert_eq!(norm_db(status, Some(&quiet)), Some(-1.0));
         assert!((norm_db(status, Some(&loud)).unwrap() + 12.29).abs() < 1e-4);
+        audio.set_normalize(Normalize::Loud);
+        assert_eq!(norm_db(status, Some(&quiet)), Some(MAX_BOOST_DB));
+        audio.set_preamp(3.0);
+        assert_eq!(audio.preamp_db(), 3.0);
+        assert!(status.limit.load(Ordering::Relaxed));
+        audio.set_preamp(0.0);
         audio.set_normalize(Normalize::Off);
         assert!(!status.limit.load(Ordering::Relaxed));
         assert_eq!(norm_gain(status, Some(&loud)), 1.0);
@@ -1900,6 +1983,7 @@ mod tests {
         assert_eq!(Normalize::from_key("1"), Normalize::Normal);
         assert_eq!(Normalize::from_key("0"), Normalize::Off);
         assert_eq!(Normalize::from_key("quiet"), Normalize::Quiet);
+        assert_eq!(Normalize::from_key("loud"), Normalize::Loud);
         assert_eq!(Normalize::from_key(""), Normalize::Normal);
         for l in Normalize::ALL {
             assert_eq!(Normalize::from_u8(l as u8), l);

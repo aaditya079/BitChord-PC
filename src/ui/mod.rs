@@ -185,6 +185,7 @@ pub enum Action {
     /// Stop a download of many songs, by its `DownloadRun::key`.
     CancelDownload(String),
     NewPlaylist(Vec<Track>),
+    NewPlaylistNamed(String, Vec<Track>),
     EditPlaylist,
     /// Save one of your playlist's sort orders to it: (playlist id, what to send).
     SortPlaylist(String, serde_json::Value),
@@ -209,6 +210,8 @@ pub enum Action {
     NotRecommended(Track),
     /// Song credits modal displaying metadata and codec info.
     SongCredits(Track),
+    /// Export the currently open playlist/album to an M3U8 file.
+    ExportM3u8,
 }
 
 enum Dialog {
@@ -227,6 +230,8 @@ enum Dialog {
     Collaborate { id: String, info: Option<crate::ytm::Collaboration>, busy: bool, confirm_off: bool },
     /// Song metadata, contributors, and audio specs.
     SongCredits(Track),
+    /// BitChord Connect wireless web remote pairing dialog.
+    Connect,
 }
 
 /// Songs picked in a list for a batch action: Ctrl-click toggles one, Shift-click a range,
@@ -469,6 +474,12 @@ pub struct App {
     lastfm_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     /// The play generation Last.fm last heard about, and whether it was scrobbled.
     scrobble: Option<(u64, bool)>,
+    /// ListenBrainz scrobbling.
+    listenbrainz_user: Option<String>,
+    listenbrainz_token_draft: String,
+    listenbrainz_busy: Arc<AtomicBool>,
+    listenbrainz_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
+    lb_scrobble: Option<(u64, bool)>,
     /// Last session's song, restored paused: Play starts it from here.
     resume_at: Option<Duration>,
     /// That song came from another device's queue, so playing it here is a new play.
@@ -623,6 +634,8 @@ pub struct App {
     watched_frame: f64,
     /// The level volume normalization brings songs to.
     normalize: crate::audio::Normalize,
+    /// Pre-amp gain in dB (-6.0..=6.0).
+    preamp_db: f32,
     log_volume: bool,
     high_quality: bool,
     /// Play an official music video as its song version when one is found.
@@ -856,6 +869,13 @@ pub struct App {
     plain_style: Option<(String, crate::preset::LyricStyle)>,
     /// The keyboard shortcuts, and one being picked in Settings (see `keybinds`).
     keybinds: keybinds::State,
+    pub global_hotkeys: bool,
+    pub hotkeys: Option<crate::hotkeys::HotkeysManager>,
+    pub local_music_dir: Option<std::path::PathBuf>,
+    pub connect_enabled: bool,
+    pub connect: Option<crate::connect::ConnectServer>,
+    connect_last_state: Option<crate::connect::ConnectPlayerState>,
+    connect_last_push: f64,
     queue_open: bool,
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
@@ -1082,6 +1102,7 @@ impl App {
         crate::appicon::sync_shortcuts(app_icon, backend.data_dir());
         crate::downloads::init(backend.data_dir(), &get("download_dir").unwrap_or_default());
         crate::lastfm::init(backend.data_dir());
+        crate::listenbrainz::init(backend.data_dir());
         crate::local::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
         // Before any request: a song started at launch (dev hooks) must see this setting.
@@ -1183,6 +1204,11 @@ impl App {
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
             scrobble: None,
+            listenbrainz_user: crate::listenbrainz::user(),
+            listenbrainz_token_draft: String::new(),
+            listenbrainz_busy: Default::default(),
+            listenbrainz_result: Default::default(),
+            lb_scrobble: None,
             resume_at: None,
             resume_counts: false,
             resume_as_song: false,
@@ -1274,6 +1300,7 @@ impl App {
             watched: None,
             watched_frame: 0.0,
             normalize: get("normalize").map_or_else(Default::default, |v| crate::audio::Normalize::from_key(&v)),
+            preamp_db: get("preamp_db").and_then(|v| v.parse().ok()).unwrap_or(0.0),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),
             high_quality: get("high_quality").is_none_or(|v| v == "1"),
             play_songs: get("play_songs").is_none_or(|v| v == "1"),
@@ -1449,6 +1476,13 @@ impl App {
             plain_style: None,
             row_drag: None,
             keybinds: keybinds::State::load(&get),
+            global_hotkeys: get("global_hotkeys").is_none_or(|v| v == "1"),
+            hotkeys: None,
+            local_music_dir: get("local_music_dir").map(std::path::PathBuf::from).filter(|p| p.is_dir()),
+            connect_enabled: get("connect_enabled").is_some_and(|v| v == "1"),
+            connect: None,
+            connect_last_state: None,
+            connect_last_push: 0.0,
             queue_open: false,
             fullscreen: false,
             video_full: false,
@@ -1590,11 +1624,23 @@ impl App {
         }
         app.rebuild_home_rows();
         app.audio.set_normalize(app.normalize);
+        app.audio.set_preamp(app.preamp_db);
         if app.wasapi_exclusive {
             app.audio.set_exclusive(true);
         }
         app.set_crossfade();
         app.set_eq();
+        if app.global_hotkeys {
+            app.hotkeys = crate::hotkeys::HotkeysManager::new();
+        }
+        if app.connect_enabled {
+            app.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
+        }
+        if let Some(dir) = app.local_music_dir.clone() {
+            std::thread::Builder::new().name("local-sync".into()).spawn(move || {
+                crate::local::add_folder_recursive(&dir);
+            }).ok();
+        }
         app
     }
 
@@ -2232,6 +2278,7 @@ impl eframe::App for App {
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
         self.sync_lastfm();
+        self.sync_listenbrainz();
         self.sync_server_queue(ctx, now);
         self.tick_updates(ctx, now);
         let np = widgets::NowPlaying {
@@ -2581,6 +2628,7 @@ impl eframe::App for App {
         });
         storage.set_string("account_cache", cache.and_then(|c| serde_json::to_string(&c).ok()).unwrap_or_default());
         storage.set_string("normalize", self.normalize.key().to_owned());
+        storage.set_string("preamp_db", self.preamp_db.to_string());
         storage.set_string("log_volume", b(self.log_volume));
         storage.set_string("high_quality", b(self.high_quality));
         storage.set_string("play_songs", b(self.play_songs));
@@ -2708,6 +2756,11 @@ impl eframe::App for App {
         storage.set_string("cover_fx", b(self.cover_fx));
         storage.set_string("lyric_fx", b(self.lyric_fx));
         storage.set_string("lyric_light", b(self.lyric_light));
+        storage.set_string("global_hotkeys", b(self.global_hotkeys));
+        storage.set_string("connect_enabled", b(self.connect_enabled));
+        if let Some(dir) = &self.local_music_dir {
+            storage.set_string("local_music_dir", dir.to_string_lossy().to_string());
+        }
         self.keybinds.bindings.save(storage);
         // Background test runs leave the user's real "last song" alone unless asked.
         let test_run = std::env::var_os("YTM_BACKGROUND").is_some() && std::env::var_os("YTM_SAVE_SESSION").is_none();
@@ -2868,6 +2921,7 @@ struct Watched {
     /// Unix seconds once it actually began playing, which is the event's timestamp.
     started: Option<u64>,
     played: f32,
+    generation: u64,
 }
 
 /// The song version playing in place of the music video `listed`, in play `generation`.

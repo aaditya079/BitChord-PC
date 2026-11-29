@@ -2,6 +2,26 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.3.0] - 2026-11-29
+
+### Added
+- **BitChord Connect Web Remote** (`src/connect.rs`, `src/ui/dialogs.rs`): Lightweight local HTTP and WebSocket server (`http://<lan-ip>:7474`) with QR code pairing. Control playback, seek, volume, like, shuffle, and repeat directly from mobile browsers on your local network without Alt-Tabbing.
+- **Global Background Hotkeys** (`src/hotkeys.rs`, `src/ui/keybinds.rs`): Native Windows background hotkey worker (`RegisterHotKey`) for media control while gaming or minimized (Ctrl+Alt+Space, Ctrl+Alt+Arrows, Ctrl+Alt+L).
+- **M3U8 Playlist Export & Import** (`src/m3u.rs`, `src/ui/actions.rs`): Full `.m3u8` and `.m3u` export and import for Liked Songs and playlists with relative file path resolution and YouTube URL extraction.
+- **Recursive Local Music Folder Sync** (`src/local.rs`): Recursive local library scanner with symlink loop protection, tagging, and album art grouping.
+- **Pre-Amp Gain & Custom Loudness Headroom** (`src/audio/eq.rs`, `src/ui/pages.rs`): Adjustable pre-amp gain (-6 dB to +6 dB) and peak limiter headroom protection for soft-mastered tracks.
+- **Sing Mode DSP (Vocal Attenuation)** (`src/audio/vocal.rs`): Mid-side phase cancellation bandpass filter with ceiling clamping to eliminate limiter distortion during vocal removal.
+- **Peak Replay "Best Part" Navigation** (`src/ui/nowplaying.rs`, `src/ui/shell.rs`): Floating chip and seek bar marker jumping directly to the crowd-replayed peak of any track.
+- **Automatic Liked Songs Download** (`src/ui/pages.rs`, `src/ui/collections.rs`): Automatically detect and download newly liked tracks to offline storage with local file exclusion.
+- **Spotify Link Resolver & Command Palette Integration** (`src/spotify.rs`, `src/ui/palette.rs`): Paste Spotify track, album, or playlist links directly into the command palette or transfer view.
+- **ListenBrainz Scrobbling & Session Hygiene** (`src/listenbrainz.rs`, `src/ui/integrations.rs`): Multi-listen batch scrobbling with immediate disk queue persistence, 401 re-auth detection, and session generation tracking.
+- **Audio Telemetry & Bitrate Accuracy** (`src/stream.rs`, `src/ui/nowplaying.rs`): Strict telemetry HUD preventing false bit-depth assumptions, with overflow-safe PCM estimation.
+
+### Fixed
+- **Updater dialog author branding**: Removed hardcoded author name from What's New and update notification modals in favor of community project metadata.
+- **Lossless stream telemetry**: Eliminated incorrect 16-bit assumptions when stream bit-depth is undetermined by decoder info.
+- **Hotkeys thread lifecycle**: Implemented message queue pre-initialization via `PeekMessageW` and clean thread join on drop.
+
 ## [2.2.2] - 2026-11-29
 
 ### Added
