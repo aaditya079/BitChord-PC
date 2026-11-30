@@ -105,10 +105,21 @@ impl HotkeysManager {
 impl Drop for HotkeysManager {
     fn drop(&mut self) {
         unsafe {
-            win::PostThreadMessageW(self.thread_id, win::WM_QUIT, 0, 0);
+            for _ in 0..10 {
+                if win::PostThreadMessageW(self.thread_id, win::WM_QUIT, 0, 0) != 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
         if let Some(h) = self.join_handle.take() {
-            let _ = h.join();
+            // Never block the main UI thread during shutdown or settings toggles with an untimed .join().
+            // Doing so causes Windows to flag the process as unresponsive (Cross-thread hang 1002).
+            let _ = std::thread::Builder::new()
+                .name("hotkeys-cleanup".into())
+                .spawn(move || {
+                    let _ = h.join();
+                });
         }
     }
 }

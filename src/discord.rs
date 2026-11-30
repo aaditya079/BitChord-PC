@@ -633,7 +633,12 @@ impl Discord {
         let _ = self.tx.send(None);
         drop(self.tx);
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            // Never block the main UI thread during shutdown if Discord IPC stalls.
+            let _ = std::thread::Builder::new()
+                .name("discord-cleanup".into())
+                .spawn(move || {
+                    let _ = join.join();
+                });
         }
     }
 }
