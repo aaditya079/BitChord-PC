@@ -2,6 +2,11 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.3.1] - 2026-11-30
+
+### Fixed
+- **Windows UI Thread Deadlock on Exit** (`src/hotkeys.rs`, `src/discord.rs`): Fixed Windows "bitchord is not responding" (Application Hang 1002, Cross-thread) hang during close. Replaced blocking synchronous thread `.join()` on the main UI thread with non-blocking background cleanup and robust `PostThreadMessageW` delivery retry loop.
+
 ## [2.3.0] - 2026-11-29
 
 ### Added
