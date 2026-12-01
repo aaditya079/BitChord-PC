@@ -5,6 +5,8 @@
 
   <p>
     <a href="https://github.com/aaditya079/BitChord-PC/releases/latest"><img src="https://img.shields.io/github/v/release/aaditya079/BitChord-PC?style=flat-square&color=a855f7&labelColor=0d1117" alt="Latest release"></a>
+    <a href="https://github.com/aaditya079/BitChord-PC/releases"><img src="https://img.shields.io/github/downloads/aaditya079/BitChord-PC/total?style=flat-square&color=22c55e&labelColor=0d1117&label=downloads" alt="Total downloads"></a>
+    <a href="https://github.com/aaditya079/BitChord-PC/releases/latest"><img src="https://img.shields.io/github/downloads/aaditya079/BitChord-PC/latest/total?style=flat-square&color=a855f7&labelColor=0d1117&label=latest%20downloads" alt="Latest release downloads"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-333?style=flat-square&labelColor=0d1117" alt="Platforms">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square&labelColor=0d1117" alt="License: GPL-3.0"></a>
   </p>
