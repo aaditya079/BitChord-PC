@@ -150,17 +150,9 @@ Platform builds may require native dependencies (audio/system libraries and tool
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test instructions (`cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`) and PR guidelines.
 
-## Code Signing Policy
+## Privacy Policy
 
-> *Code signing onboarding with SignPath Foundation is in progress — current releases (`v2.3.1` and earlier) are unsigned until signing is enabled.*
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Committers / Authors:** [`aaditya079`](https://github.com/aaditya079)
-- **Reviewers:** [`aaditya079`](https://github.com/aaditya079)
-- **Approvers:** [`aaditya079`](https://github.com/aaditya079)
-
-**Privacy Policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. BitChord PC collects zero telemetry or analytics; network requests are strictly limited to user-initiated media playback, optional update checks against GitHub Releases, and user-enabled integrations (such as Discord Rich Presence, Last.fm, Jam, or configured audio/lyrics providers).
+BitChord PC collects zero telemetry or analytics. Network requests are strictly limited to user-initiated media playback, optional update checks against GitHub Releases, and user-enabled integrations (such as Discord Rich Presence, Last.fm, Jam, or configured audio/lyrics providers).
 
 ## License
 
