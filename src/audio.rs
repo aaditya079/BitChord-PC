@@ -936,17 +936,23 @@ impl LockFreeSink {
         on_error: impl FnMut(rodio::cpal::StreamError) + Send + 'static,
         exclusive: bool,
     ) -> Result<(Self, u32, u32), String> {
-        let mut chosen = device.default_output_config().map_err(|e| e.to_string())?;
         #[cfg(target_os = "windows")]
-        if exclusive {
-            if let Ok(configs) = device.supported_output_configs() {
-                if let Some(best) = configs.max_by_key(|c| c.max_sample_rate()) {
-                    chosen = best.with_max_sample_rate();
-                }
-            }
+        let chosen = if exclusive {
+            device
+                .supported_output_configs()
+                .ok()
+                .and_then(|configs| configs.max_by_key(|c| c.max_sample_rate()))
+                .map(|best| best.with_max_sample_rate())
+                .map_or_else(|| device.default_output_config(), Ok)
+        } else {
+            device.default_output_config()
         }
+        .map_err(|e| e.to_string())?;
         #[cfg(not(target_os = "windows"))]
-        let _ = exclusive;
+        let chosen = {
+            let _ = exclusive;
+            device.default_output_config().map_err(|e| e.to_string())?
+        };
 
         let dev_rate = chosen.sample_rate();
         let dev_channels = chosen.channels();
