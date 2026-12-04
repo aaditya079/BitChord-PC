@@ -253,11 +253,7 @@ jobs:
         run: |
           BENCH_BLOCK=""
           if [ -f files/benchmark-windows.json ]; then
-            BENCH_BLOCK=$(python3 -c '
-          import json
-          d = json.load(open("files/benchmark-windows.json"))
-          print(f"\n\n### Automated CI Benchmark (`windows-latest`)\n- **Cold Window Ready:** {d[\"startup_ms\"]} ms\n- **Idle RAM:** {d[\"idle_ws_mb\"]} MB Working Set ({d[\"idle_priv_mb\"]} MB private)\n- **Sampled RAM:** {d[\"active_ws_mb\"]} MB Working Set ({d[\"active_priv_mb\"]} MB private)")
-          ')
+            BENCH_BLOCK=$(jq -r '"\\n\\n### Automated CI Benchmark (`windows-latest`)\\n- **Cold Window Ready:** \(.startup_ms) ms\\n- **Idle RAM:** \(.idle_ws_mb) MB Working Set (\(.idle_priv_mb) MB private)\\n- **Sampled RAM:** \(.active_ws_mb) MB Working Set (\(.active_priv_mb) MB private)"' files/benchmark-windows.json)
             rm -f files/benchmark-windows.json
           fi
           ls -l files
