@@ -2,6 +2,16 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.4.0] - 2026-12-04
+
+### Added
+- **Lock-Free `cpal` + `rtrb` Audio Output Core** (`src/audio.rs`): Replaced `rodio::MixerDeviceSink` with a lock-free SPSC ring-buffer (`rtrb`) and direct `cpal` output stream (`LockFreeSink`), eliminating heap allocations and mutex locks on the OS real-time audio callback while preserving 10-band EQ, limiter, Sing Mode DSP, Automix crossfades, and exclusive mode.
+- **Win11 Glass Surface** (`src/main.rs`, `src/ui/titlebar.rs`, `src/ui/shell.rs`, `src/ui/pages.rs`): Added native Windows 11 translucent backdrop support (`DWMSBT_MAINWINDOW`) with a toggle under **Settings › Appearance**.
+- **CI Installer Smoke Test, Benchmark Gate & Package Manifests** (`.github/workflows/release.yml`, `benchmarks/measure.ps1`, `packaging/`): Added automated silent installer + in-place upgrade verification, automated startup/RAM benchmark reporting in release notes, and Winget, Scoop, and Homebrew Cask manifests.
+
+### Improved
+- **UX & Polish**: Action Rollback (`Ctrl+Z` + toast recovery), Live Queue Reordering & Drop-In, Quick-Access Pinned Playlists, and Direct Background Media Key Dispatch.
+
 ## [2.3.1] - 2026-11-30
 
 ### Fixed

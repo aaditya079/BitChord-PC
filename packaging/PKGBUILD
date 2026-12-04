@@ -1,6 +1,6 @@
 # Maintainer: BitChord Project <https://github.com/aaditya079/BitChord-PC>
 pkgname=bitchord-pc
-pkgver=2.3.1
+pkgver=2.4.0
 pkgrel=1
 pkgdesc="Native YouTube Music desktop client in Rust"
 arch=('x86_64')
