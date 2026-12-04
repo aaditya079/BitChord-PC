@@ -107,6 +107,13 @@ Defensible, reproducible resource benchmarks measured under consistent desktop l
 
 ## Installation
 
+### Package Managers (Windows)
+
+```powershell
+# Scoop (no browser SmartScreen prompt)
+scoop install https://raw.githubusercontent.com/aaditya079/BitChord-PC/main/packaging/scoop/bitchord-pc.json
+```
+
 Official release packages are available from the [v2.3.1 Release](https://github.com/aaditya079/BitChord-PC/releases/tag/v2.3.1):
 
 | Platform | Architecture / Format | Status | Download Link |
