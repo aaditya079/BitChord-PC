@@ -152,6 +152,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test instructions (`cargo clipp
 
 ## Code Signing Policy
 
+> *Code signing onboarding with SignPath Foundation is in progress — current releases (`v2.3.1` and earlier) are unsigned until signing is enabled.*
+
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - **Committers / Authors:** [`aaditya079`](https://github.com/aaditya079)
