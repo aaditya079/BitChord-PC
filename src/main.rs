@@ -172,6 +172,7 @@ fn main() -> eframe::Result {
         .with_app_id("bitchord")
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(MIN_SIZE)
+        .with_transparent(true)
         // Windows, and Linux where the desktop draws none: the app draws its own title
         // bar (see `ui::titlebar`).
         .with_decorations(!ui::custom_titlebar())

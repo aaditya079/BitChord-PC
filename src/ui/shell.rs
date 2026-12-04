@@ -80,7 +80,17 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
         Some(r) => ui.painter().with_clip_rect(r),
         None => ui.painter().clone(),
     };
-    painter.rect_filled(screen, 0.0, base_color(app));
+    let glass_surface = cfg!(windows) && app.win_glass_surface && !app.fullscreen && only.is_none();
+    let base = base_color(app);
+    if glass_surface {
+        let alpha = if light { 175 } else { 145 };
+        painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha));
+        if mode != BgMode::Solid {
+            vgradient(&painter, screen, theme::with_alpha(app.accent_color(), 0.12), Color32::TRANSPARENT);
+        }
+        return;
+    }
+    painter.rect_filled(screen, 0.0, base);
     let art = matches!(mode, BgMode::Kawarp | BgMode::CoverStatic | BgMode::CoverFullbleed);
     if let Some(bg) = app.bg.as_ref().filter(|_| art && !app.disable_blur) {
         let blend = theme::ease_in_out(((now - app.art_changed) / 1.4) as f32);

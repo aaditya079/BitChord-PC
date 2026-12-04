@@ -512,7 +512,7 @@ impl App {
     /// "Close to tray": × hides the window behind the tray icon; the icon brings it
     /// back or quits. eframe keeps running `logic` while the window is hidden.
     ///
-    /// The icon itself is always up (ForkChord's tray: Open, transport, Launch at
+    /// The icon itself is always up (BitChord's tray: Open, transport, Launch at
     /// login, Quit), from the first frame, so the transport buttons work with the
     /// window open too. The hidden window must still never become unreachable, so
     /// three things hold here: a close that arrives moments after launch is treated

@@ -35,6 +35,7 @@ reqwest = { version = "0.12", default-features = false, features = ["default-tls
 # Reading app.ron the way eframe does, to tell a good copy from a broken one (main.rs).
 ron = "0.12"
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "symphonia-aac", "symphonia-isomp4", "symphonia-flac", "symphonia-alac", "symphonia-wav", "symphonia-mp3", "symphonia-vorbis"] }
+rtrb = "0.3"
 # The music providers (providers.rs): JioSaavn's links hide behind DES-ECB, and the
 # TrackMatcher port reads the patterns Mochy's modules match with. "alloc" turns on
 # cipher's Vec-based padded helpers, which nothing outside Linux was guaranteeing.

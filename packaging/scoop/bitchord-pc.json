@@ -1,0 +1,37 @@
+{
+  "version": "2.3.1",
+  "description": "A fast, native YouTube Music desktop client built in Rust.",
+  "homepage": "https://app.bitchord-pc.workers.dev/",
+  "license": "GPL-3.0-only",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/aaditya079/BitChord-PC/releases/download/v2.3.1/bitchord-portable-2.3.1.zip",
+      "hash": "fa7808eee1b5147251aae05438c1ae1969ec3e23115c10095bef201488928414"
+    },
+    "arm64": {
+      "url": "https://github.com/aaditya079/BitChord-PC/releases/download/v2.3.1/bitchord-portable-2.3.1-arm64.zip",
+      "hash": "80dacfef212aca0d8153a63c493687a3acd1305a7a6e5030f6727fda466f4d95"
+    }
+  },
+  "bin": "bitchord.exe",
+  "shortcuts": [
+    [
+      "bitchord.exe",
+      "BitChord"
+    ]
+  ],
+  "persist": "data",
+  "checkver": {
+    "github": "https://github.com/aaditya079/BitChord-PC"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/aaditya079/BitChord-PC/releases/download/v$version/bitchord-portable-$version.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/aaditya079/BitChord-PC/releases/download/v$version/bitchord-portable-$version-arm64.zip"
+      }
+    }
+  }
+}

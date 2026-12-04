@@ -7,7 +7,9 @@
 param(
     [string]$ExePath = "$env:LOCALAPPDATA\Programs\BitChord\bitchord.exe",
     [int]$WarmupSeconds = 10,
-    [int]$SampleSeconds = 30
+    [int]$SampleSeconds = 30,
+    [string]$JsonOut = "",
+    [int]$MaxStartupMs = 0
 )
 
 if (-not (Test-Path $ExePath)) {
@@ -42,4 +44,20 @@ Write-Host ("Active RAM ({0}s): Working Set = {1:N1} MB | Private = {2:N1} MB" -
 
 if (-not $proc.HasExited) {
     Stop-Process -Id $proc.Id -Force
+}
+
+$startupMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 0)
+if ($JsonOut) {
+    @{
+        startup_ms     = $startupMs
+        idle_ws_mb     = [math]::Round($idleWs, 1)
+        idle_priv_mb   = [math]::Round($idlePriv, 1)
+        active_ws_mb   = [math]::Round($activeWs, 1)
+        active_priv_mb = [math]::Round($activePriv, 1)
+    } | ConvertTo-Json | Set-Content -Path $JsonOut -Encoding UTF8
+}
+
+if ($MaxStartupMs -gt 0 -and $startupMs -gt $MaxStartupMs) {
+    Write-Error "Startup regression: ${startupMs} ms exceeded threshold ${MaxStartupMs} ms"
+    exit 1
 }

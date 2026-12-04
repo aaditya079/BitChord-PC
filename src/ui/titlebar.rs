@@ -401,9 +401,19 @@ fn edges(ctx: &egui::Context, sides_only: bool) {
 #[cfg_attr(not(windows), allow(unused_variables))]
 pub fn set_hwnd(hwnd: *mut std::ffi::c_void) {
     #[cfg(windows)]
-    if custom() {
-        frame::init(hwnd);
+    {
+        frame::store_hwnd(hwnd);
+        if custom() {
+            frame::init(hwnd);
+        }
     }
+}
+
+/// Windows 11: enable or disable the native translucent glass surface (`DWMSBT_MAINWINDOW`).
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn set_glass_surface(enabled: bool, light: bool) {
+    #[cfg(windows)]
+    frame::sync_glass(enabled, light);
 }
 
 /// macOS: the main window's view, from `main`.
@@ -524,12 +534,48 @@ mod mac {
 
 #[cfg(windows)]
 mod frame {
+    use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+    use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_NCCALCSIZE, WM_SYSCHAR};
+
+    static HWND_PTR: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static LAST_GLASS: AtomicU8 = AtomicU8::new(0);
+
+    pub fn store_hwnd(hwnd: *mut std::ffi::c_void) {
+        HWND_PTR.store(hwnd, Ordering::Relaxed);
+    }
+
+    pub fn sync_glass(enabled: bool, light: bool) {
+        let state = if !enabled { 1 } else if light { 3 } else { 2 };
+        if LAST_GLASS.load(Ordering::Relaxed) == state {
+            return;
+        }
+        let ptr = HWND_PTR.load(Ordering::Relaxed);
+        if ptr.is_null() {
+            return;
+        }
+        LAST_GLASS.store(state, Ordering::Relaxed);
+        let hwnd = HWND(ptr);
+        let dark: i32 = i32::from(!light);
+        let backdrop = if enabled { DWMSBT_MAINWINDOW.0 } else { DWMSBT_NONE.0 };
+        let margins = if enabled {
+            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
+        } else {
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 }
+        };
+        // SAFETY: `hwnd` is the app's main window; DwmSetWindowAttribute safely returns an
+        // error on Windows 10 builds that predate DWMWA_SYSTEMBACKDROP_TYPE.
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size_of::<i32>() as u32);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const backdrop).cast(), size_of::<i32>() as u32);
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        }
+    }
 
     pub fn init(hwnd: *mut std::ffi::c_void) {
         let hwnd = HWND(hwnd);

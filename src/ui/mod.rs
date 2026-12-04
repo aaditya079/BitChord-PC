@@ -798,6 +798,7 @@ pub struct App {
     anim_bg: bool,
     reactive_bg: bool,
     pub disable_blur: bool,
+    pub win_glass_surface: bool,
     /// The play button and volume slider in the accent colour, like the progress line.
     accent_controls: bool,
     /// Skip the parts of music videos SponsorBlock marks as not music.
@@ -1442,6 +1443,7 @@ impl App {
             anim_bg: get("anim_bg").is_none_or(|v| v == "1"),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
             disable_blur: get("disable_blur").is_some_and(|v| v == "1"),
+            win_glass_surface: get("win_glass_surface").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
@@ -2418,6 +2420,7 @@ impl eframe::App for App {
         let layout = self.mini.layout(&ctx);
         // Mid-switch to or from the mini player, the frame stays as it is.
         titlebar::sync(&ctx, (layout != mini::Layout::Blank).then_some(layout == mini::Layout::Full));
+        titlebar::set_glass_surface(self.win_glass_surface && !self.fullscreen && layout == mini::Layout::Full, light);
         // Picture in picture comes before the rest: the video fills the window, and the
         // window keeps square corners.
         if layout == mini::Layout::Mini && mini::video_active() {
@@ -2710,6 +2713,7 @@ impl eframe::App for App {
         if dev_var("YTM_VISUAL").is_none() {
             storage.set_string("disable_blur", b(self.disable_blur));
         }
+        storage.set_string("win_glass_surface", b(self.win_glass_surface));
         storage.set_string("animated_covers", b(self.animated_covers));
         storage.set_string("signature_api", self.signature_api.clone());
         let hires_source = dedupe_hires(self.hires_sources.iter().map(String::as_str)).join("\n");

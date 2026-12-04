@@ -1,8 +1,6 @@
 //! Discord Rich Presence: "Listening to <song>" with cover art and a progress bar, laid
-//! out as the listener sets it in Settings › Discord. A port of
-//! ytm-rs's card model, with the fork's own two additions kept: the audio-quality line
-//! BitChord-PC-Continued shows on the cover (BitChord's hi-res pipeline), and the
-//! project button that opens this repo.
+//! out as the listener sets it in Settings › Discord. Built for BitChord's audio-quality
+//! line (hi-res pipeline) and project link button.
 //!
 //! A worker thread owns the IPC pipe so a missing or restarting Discord never blocks the
 //! UI. The UI sends the wanted state whenever it changes; the worker coalesces bursts
@@ -28,7 +26,7 @@ const CLIENT_ID: &str = "1521756469433991299";
 pub const APP_NAME: &str = "BitChord PC";
 pub const STATUS_QUALITY: &str = "{status} · {quality}";
 
-/// The fork's own page, for the card's project button and Settings' example song.
+/// BitChord PC's repository page, for the card's project button and Settings' example song.
 pub const PROJECT_URL: &str = "https://github.com/aaditya079/BitChord-PC";
 /// What the project button says; Discord caps button labels at 32 characters.
 pub const PROJECT_BUTTON: &str = "Get BitChord PC";
@@ -51,8 +49,8 @@ pub enum Show {
     Title,
     Artist,
     Album,
-    /// The audio quality the fork plays the song at ("Hi-Res Lossless · FLAC · 1641 kbps
-    /// · 24-bit · Stereo", "High"): the mark BitChord-PC-Continued put beside the cover.
+    /// The audio quality BitChord plays the song at ("Hi-Res Lossless · FLAC · 1641 kbps
+    /// · 24-bit · Stereo", "High"), shown alongside the cover.
     Quality,
     Nothing,
     Template,

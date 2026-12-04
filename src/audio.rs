@@ -8,9 +8,9 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::mixer::{Mixer, MixerSource};
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::Player;
 
 use crate::stream::{self, Shared};
 
@@ -921,6 +921,195 @@ fn show_norm(status: &AudioStatus, shared: Option<&Shared>) {
     status.norm_db.store(total_db.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
 }
 
+/// Lock-free real-time output sink backed by `cpal` + `rtrb` SPSC ring buffer.
+/// The OS audio callback performs zero heap allocations and zero mutex locks.
+struct LockFreeSink {
+    _stream: rodio::cpal::Stream,
+    stop: Arc<AtomicBool>,
+    feeder: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LockFreeSink {
+    fn open(
+        device: &rodio::cpal::Device,
+        bridge: Bridge,
+        on_error: impl FnMut(rodio::cpal::StreamError) + Send + 'static,
+        exclusive: bool,
+    ) -> Result<(Self, u32, u32), String> {
+        let mut chosen = device.default_output_config().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        if exclusive {
+            if let Ok(configs) = device.supported_output_configs() {
+                if let Some(best) = configs.max_by_key(|c| c.max_sample_rate()) {
+                    chosen = best.with_max_sample_rate();
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = exclusive;
+
+        let dev_rate = chosen.sample_rate();
+        let dev_channels = chosen.channels();
+        let sample_format = chosen.sample_format();
+        let config: rodio::cpal::StreamConfig = chosen.into();
+        let buffer_ms = match config.buffer_size {
+            rodio::cpal::BufferSize::Fixed(n) => n as u64 * 1000 / dev_rate.max(1) as u64,
+            rodio::cpal::BufferSize::Default => 0,
+        };
+
+        // ~80 ms lock-free SPSC ring buffer capacity.
+        let cap = ((dev_rate as usize) * (dev_channels as usize) * 80 / 1000).max(2048);
+        let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(cap);
+
+        let stream = match sample_format {
+            rodio::cpal::SampleFormat::F32 => device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| fill_f32(data, &mut consumer),
+                    on_error,
+                    None,
+                )
+                .map_err(|e| e.to_string())?,
+            rodio::cpal::SampleFormat::I16 => device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [i16], _| fill_i16(data, &mut consumer),
+                    on_error,
+                    None,
+                )
+                .map_err(|e| e.to_string())?,
+            rodio::cpal::SampleFormat::U16 => device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [u16], _| fill_u16(data, &mut consumer),
+                    on_error,
+                    None,
+                )
+                .map_err(|e| e.to_string())?,
+            other => return Err(format!("unsupported sample format: {other:?}")),
+        };
+        stream.play().map_err(|e| e.to_string())?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let bridge_channels = rodio::Source::channels(&bridge).get();
+        let bridge_rate = rodio::Source::sample_rate(&bridge).get();
+        let feeder = std::thread::Builder::new()
+            .name("audio-feeder".into())
+            .spawn(move || {
+                if bridge_channels == dev_channels && bridge_rate == dev_rate {
+                    pump_samples(bridge, &mut producer, &stop_flag);
+                } else {
+                    let resampled = rodio::source::UniformSourceIterator::new(
+                        bridge,
+                        std::num::NonZero::new(dev_channels.max(1)).unwrap(),
+                        std::num::NonZero::new(dev_rate.max(1)).unwrap(),
+                    );
+                    pump_samples(resampled, &mut producer, &stop_flag);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        Ok((Self { _stream: stream, stop, feeder: Some(feeder) }, dev_rate, buffer_ms as u32))
+    }
+}
+
+impl Drop for LockFreeSink {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.feeder.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn pump_samples(mut source: impl Iterator<Item = f32>, producer: &mut rtrb::Producer<f32>, stop: &AtomicBool) {
+    let mut scratch = [0.0f32; 512];
+    while !stop.load(Ordering::Acquire) {
+        let avail = producer.slots().min(scratch.len());
+        if avail == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        for s in &mut scratch[..avail] {
+            *s = source.next().unwrap_or(0.0);
+        }
+        if let Ok(mut chunk) = producer.write_chunk(avail) {
+            let (first, second) = chunk.as_mut_slices();
+            let n1 = first.len();
+            first.copy_from_slice(&scratch[..n1]);
+            if !second.is_empty() {
+                second.copy_from_slice(&scratch[n1..avail]);
+            }
+            chunk.commit_all();
+        }
+    }
+}
+
+fn fill_f32(data: &mut [f32], consumer: &mut rtrb::Consumer<f32>) {
+    let mut written = 0;
+    let avail = consumer.slots().min(data.len());
+    if avail > 0 {
+        if let Ok(chunk) = consumer.read_chunk(avail) {
+            let (first, second) = chunk.as_slices();
+            let n1 = first.len();
+            data[..n1].copy_from_slice(first);
+            if !second.is_empty() {
+                data[n1..n1 + second.len()].copy_from_slice(second);
+            }
+            written = n1 + second.len();
+            chunk.commit_all();
+        }
+    }
+    if written < data.len() {
+        data[written..].fill(0.0);
+    }
+}
+
+fn fill_i16(data: &mut [i16], consumer: &mut rtrb::Consumer<f32>) {
+    let mut written = 0;
+    let avail = consumer.slots().min(data.len());
+    if avail > 0 {
+        if let Ok(chunk) = consumer.read_chunk(avail) {
+            let (first, second) = chunk.as_slices();
+            for (dst, &src) in data[..first.len()].iter_mut().zip(first) {
+                *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            }
+            let n1 = first.len();
+            for (dst, &src) in data[n1..n1 + second.len()].iter_mut().zip(second) {
+                *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            }
+            written = n1 + second.len();
+            chunk.commit_all();
+        }
+    }
+    if written < data.len() {
+        data[written..].fill(0);
+    }
+}
+
+fn fill_u16(data: &mut [u16], consumer: &mut rtrb::Consumer<f32>) {
+    let mut written = 0;
+    let avail = consumer.slots().min(data.len());
+    if avail > 0 {
+        if let Ok(chunk) = consumer.read_chunk(avail) {
+            let (first, second) = chunk.as_slices();
+            for (dst, &src) in data[..first.len()].iter_mut().zip(first) {
+                *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+            }
+            let n1 = first.len();
+            for (dst, &src) in data[n1..n1 + second.len()].iter_mut().zip(second) {
+                *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+            }
+            written = n1 + second.len();
+            chunk.commit_all();
+        }
+    }
+    if written < data.len() {
+        data[written..].fill(u16::MAX / 2);
+    }
+}
+
 /// The output device. Players play into a mixer of our own that the device pulls
 /// from, so when the device goes away (Bluetooth headphones disconnecting) or the
 /// default changes (them reconnecting), a new one carries on from the same samples
@@ -929,7 +1118,7 @@ struct Output {
     mixer: Mixer,
     /// Our mixer's output while no device has it; the device's `Bridge` holds it.
     slot: Arc<std::sync::Mutex<Option<MixerSource>>>,
-    sink: Option<MixerDeviceSink>,
+    sink: Option<LockFreeSink>,
     /// The device in use (cpal's id), to notice the default changing.
     device: Option<String>,
     /// The device the user picked; the default stands in while it's not connected.
@@ -972,30 +1161,6 @@ impl Output {
                 let _ = tx.send(AudioCmd::DeviceLost);
             }
         };
-        // The builder is only reassigned by the exclusive-mode config below, which is
-        // Windows-only, so on other platforms it never needs to be mutable.
-        #[cfg(target_os = "windows")]
-        let mut builder = DeviceSinkBuilder::from_device(device.clone());
-        #[cfg(not(target_os = "windows"))]
-        let builder = DeviceSinkBuilder::from_device(device.clone());
-        #[cfg(target_os = "windows")]
-        if self.exclusive {
-            log::info!("audio: configuring exclusive bit-perfect stream for {:?}", id);
-            use rodio::cpal::traits::DeviceTrait;
-            if let Ok(configs) = device.supported_output_configs() {
-                if let Some(best) = configs.max_by_key(|c| c.max_sample_rate()) {
-                    let config = best.with_max_sample_rate();
-                    builder = builder.map(|b| b.with_supported_config(&config));
-                }
-            }
-        }
-        let sink = match builder.and_then(|b| b.with_error_callback(on_error).open_sink_or_fallback()) {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!("audio: couldn't open the output device: {e}");
-                return false;
-            }
-        };
         // A stream that failed on its own hands the mixer back as its thread exits,
         // which can be just after it reported the error.
         let waited = Instant::now();
@@ -1009,8 +1174,6 @@ impl Output {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let mut sink = sink;
-        sink.log_on_drop(false);
         let channels = rodio::Source::channels(&source).get();
         let rate = rodio::Source::sample_rate(&source).get();
         // Here, after the mixer, so one equalizer covers both songs in a crossfade and
@@ -1018,7 +1181,7 @@ impl Output {
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
         let vocal = vocal::VocalFilter::new(rate);
-        sink.mixer().add(Bridge {
+        let bridge = Bridge {
             inner: Some(source),
             slot: self.slot.clone(),
             channels,
@@ -1029,17 +1192,16 @@ impl Output {
             buf_valid: false,
             eq,
             limiter,
-        });
-        // The position counts samples handed to the device; it plays them a buffer later
-        // (rodio asks for ~50 ms), plus the shared-mode device period (~10 ms) and the
-        // limiter's lookahead.
-        let rate = sink.config().sample_rate().get().max(1);
-        let buffer_ms = match sink.config().buffer_size() {
-            rodio::cpal::BufferSize::Fixed(n) => *n as u64 * 1000 / rate as u64,
-            rodio::cpal::BufferSize::Default => 0,
         };
-        status.latency_ms.store((buffer_ms + 10) as u32 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
-        log::info!("audio: output device {:?} at {} Hz", id, rate);
+        let (sink, dev_rate, buffer_ms) = match LockFreeSink::open(&device, bridge, on_error, self.exclusive) {
+            Ok(ok) => ok,
+            Err(e) => {
+                log::warn!("audio: couldn't open the output device: {e}");
+                return false;
+            }
+        };
+        status.latency_ms.store(buffer_ms + 80 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
+        log::info!("audio: lock-free cpal+rtrb output device {:?} at {} Hz", id, dev_rate);
         self.sink = Some(sink);
         self.device = id;
         true

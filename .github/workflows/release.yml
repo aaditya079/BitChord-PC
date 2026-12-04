@@ -92,6 +92,32 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
           }
 
+      - name: Installer & Upgrade Smoke Test
+        run: |
+          $dataDir = Join-Path $env:APPDATA "ytm-rs\data"
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+          $sentinel = Join-Path $dataDir "ci-smoke-sentinel.txt"
+          "persist-check" | Set-Content -Path $sentinel -Encoding UTF8
+
+          $setup = "installer\Output\bitchord-setup-$env:VERSION.exe"
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/NORESTART","/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed with exit code $($p.ExitCode)" }
+
+          $installedExe = "$env:LOCALAPPDATA\Programs\BitChord\bitchord.exe"
+          if (-not (Test-Path $installedExe)) { throw "Installed exe missing at $installedExe" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\BitChord\WebView2Loader.dll")) { throw "WebView2Loader.dll missing" }
+
+          # In-place upgrade pass: re-run installer and verify user data is preserved
+          $p2 = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/NORESTART","/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Upgrade install failed with exit code $($p2.ExitCode)" }
+          if ((Get-Content $sentinel -Raw).Trim() -ne "persist-check") { throw "User data sentinel was wiped during upgrade!" }
+          Remove-Item $sentinel -Force
+
+      - name: CI Benchmark Gate
+        run: |
+          $installedExe = "$env:LOCALAPPDATA\Programs\BitChord\bitchord.exe"
+          .\benchmarks\measure.ps1 -ExePath $installedExe -WarmupSeconds 5 -SampleSeconds 5 -JsonOut "installer\Output\benchmark-windows.json" -MaxStartupMs 5000
+
       - uses: actions/upload-artifact@v5
         with:
           name: windows
@@ -100,6 +126,7 @@ jobs:
             installer/Output/bitchord-portable-${{ env.VERSION }}.zip
             installer/Output/bitchord-setup-${{ env.VERSION }}-arm64.exe
             installer/Output/bitchord-portable-${{ env.VERSION }}-arm64.zip
+            installer/Output/benchmark-windows.json
           if-no-files-found: error
 
   linux:
@@ -224,6 +251,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
+          BENCH_BLOCK=""
+          if [ -f files/benchmark-windows.json ]; then
+            BENCH_BLOCK=$(python3 -c '
+          import json
+          d = json.load(open("files/benchmark-windows.json"))
+          print(f"\n\n### Automated CI Benchmark (`windows-latest`)\n- **Cold Window Ready:** {d[\"startup_ms\"]} ms\n- **Idle RAM:** {d[\"idle_ws_mb\"]} MB Working Set ({d[\"idle_priv_mb\"]} MB private)\n- **Sampled RAM:** {d[\"active_ws_mb\"]} MB Working Set ({d[\"active_priv_mb\"]} MB private)")
+          ')
+            rm -f files/benchmark-windows.json
+          fi
           ls -l files
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
           if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
@@ -238,6 +274,7 @@ jobs:
           if [ -z "$NOTES" ]; then
             NOTES="Automated release build."
           fi
+          NOTES="${NOTES}${BENCH_BLOCK}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" files/* --clobber
             gh release edit "$TAG" --draft=false --latest --notes "$NOTES"

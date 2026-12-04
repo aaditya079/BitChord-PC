@@ -3562,6 +3562,15 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.visual = theme::VisualPreset::Custom;
             }
         });
+        #[cfg(windows)]
+        {
+            divider(ui);
+            setting_row(ui, "Win11 Glass Surface", Some("Blends Windows 11's native translucent desktop material through the main window backdrop."), |ui| {
+                if toggle(ui, &mut app.win_glass_surface, "Win11 Glass Surface").changed() {
+                    app.visual = theme::VisualPreset::Custom;
+                }
+            });
+        }
         divider(ui);
         setting_row(ui, "Ambient light", Some("Now playing glows with the video's colours around it."), |ui| {
             if toggle(ui, &mut app.ambient_light, "Ambient light").changed() {
