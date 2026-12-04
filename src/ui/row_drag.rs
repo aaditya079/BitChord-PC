@@ -1,8 +1,7 @@
 //! Dragging a song row to a new place in its list. Rows off screen aren't built, so the
 //! drag is kept here rather than in a row's own widget state, and the place it's going
-//! comes from the pointer and the rows' fixed height. Ported from ytm-rs, where the queue
-//! and playlists reorder this way: a drag-only grip under each row claims the pointer as
-//! soon as it's pressed and keeps it for the whole drag — a row that also senses clicks
+//! comes from the pointer and the rows' fixed height. The queue and playlists reorder
+//! this way: a drag-only grip under each row claims the pointer as soon as it's pressed and keeps it for the whole drag — a row that also senses clicks
 //! would have to re-decide every frame, and a drag begun on one of the row's own buttons
 //! never reached it at all.
 
