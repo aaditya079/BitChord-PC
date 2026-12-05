@@ -851,9 +851,9 @@ const RADIO_FETCH: usize = 50;
 const RADIO_MIN: usize = 4;
 /// How long playback waits for the hi-res sources before falling back to YouTube.
 /// When direct stream is enabled, an external addon needs enough time to complete 1 search
-/// and 1 stream request (typically ~4-6 seconds). We cap it at 7.5 seconds so the listener
-/// isn't kept waiting if the provider is down, while giving legitimate addons time to answer.
-const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(10000);
+/// Cap background quality-upgrade resolution at 6.5 seconds so slow or down providers
+/// never leave the upgrade indicator spinning indefinitely.
+const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(6500);
 
 async fn first_by_priority<T, F>(futs: Vec<F>) -> Option<(usize, T)>
 where

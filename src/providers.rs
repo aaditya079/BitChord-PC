@@ -18,7 +18,7 @@ use crate::hires::Info;
 use crate::model::Track;
 use crate::stream::Format;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a search's answer is trusted before the same song asks again.
 const MISS_MEMORY: Duration = Duration::from_secs(30 * 60);
 /// How long a server that didn't answer is left alone before it's tried again.
@@ -837,8 +837,20 @@ impl Monochrome {
     /// of them has it. A server that just failed waits its turn, unless every one of
     /// them did.
     pub async fn find_on(&self, http: &reqwest::Client, which: Which, query: &Query<'_>) -> anyhow::Result<Option<Found>> {
-        for server in &self.servers_for(which) {
-            if let Some(found) = self.resolve_on(http, server, query).await {
+        use futures_util::stream::{FuturesUnordered, StreamExt};
+        let servers = self.servers_for(which);
+        if servers.len() <= 1 {
+            if let Some(server) = servers.first() {
+                return Ok(self.resolve_on(http, server, query).await);
+            }
+            return Ok(None);
+        }
+        let mut futs: FuturesUnordered<_> = servers
+            .iter()
+            .map(|server| self.resolve_on(http, server, query))
+            .collect();
+        while let Some(res) = futs.next().await {
+            if let Some(found) = res {
                 return Ok(Some(found));
             }
         }
