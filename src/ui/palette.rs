@@ -91,7 +91,7 @@ struct Entry {
 
 /// Settings' categories and sections, by their titles. One named as its category opens
 /// that; any other is looked for with Settings' own search.
-const SECTIONS: [(&str, SettingsTab); 31] = {
+const SECTIONS: [(&str, SettingsTab); 33] = {
     use SettingsTab::*;
     [
         ("Account", Account),
@@ -123,8 +123,10 @@ const SECTIONS: [(&str, SettingsTab); 31] = {
         ("Downloads", General),
         ("Network", General),
         ("Storage", General),
-        ("Updates", General),
         ("Keyboard shortcuts", Shortcuts),
+        ("About", About),
+        ("Version", About),
+        ("Updates", About),
     ]
 };
 

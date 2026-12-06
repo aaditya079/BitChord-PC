@@ -1985,10 +1985,11 @@ pub(super) enum SettingsTab {
     Appearance,
     General,
     Shortcuts,
+    About,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 8] = [Self::Account, Self::Discord, Self::Playback, Self::Sources, Self::Lyrics, Self::Appearance, Self::General, Self::Shortcuts];
+    const ALL: [Self; 9] = [Self::Account, Self::Discord, Self::Playback, Self::Sources, Self::Lyrics, Self::Appearance, Self::General, Self::Shortcuts, Self::About];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -2000,6 +2001,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::General => "General",
             Self::Shortcuts => "Keyboard shortcuts",
+            Self::About => "About",
         }
     }
 }
@@ -2157,7 +2159,6 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
         SettingsTab::General => {
             settings_window(app, ui);
             settings_downloads(app, ui);
-            settings_updates(app, ui);
             settings_section(ui, "Network", None, None, |ui| network(app, ui));
             // Last, as most apps keep it.
             super::storage::settings_section(app, ui);
@@ -2166,6 +2167,10 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
             if filter_show(ui, "Keyboard shortcuts keys hotkeys shortcuts combo") {
                 super::keybinds::settings_section(app, ui);
             }
+        }
+        SettingsTab::About => {
+            settings_about(app, ui);
+            settings_updates(app, ui);
         }
     }
 }
@@ -3217,6 +3222,29 @@ fn live_mono_servers(app: &App) -> String {
 /// Settings › General › Updates: the channel to take them from, and a check on demand.
 /// A nightly build of the newest changes is published every night there are some; it can
 /// Settings › Updates: check for new releases and pick between stable and nightly.
+/// Settings › About: version, release notes, and repository links.
+fn settings_about(app: &mut App, ui: &mut Ui) {
+    let ver = crate::update::current_version();
+    let ver_desc = format!("BitChord PC v{ver} (Native Rust client)");
+    let mut open_notes = false;
+    settings_section(ui, "About", None, None, |ui| {
+        setting_row(ui, "Version", Some(&ver_desc), |ui| {
+            if pill(ui, "What's new", Some(icon::SPARKLES), false).clicked() {
+                open_notes = true;
+            }
+        });
+        divider(ui);
+        setting_row(ui, "Open-source project", Some("Licensed under GPL-3.0-only. Built with egui, rodio, Symphonia, and cpal + rtrb."), |ui| {
+            if pill(ui, "GitHub", None, false).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::discord::PROJECT_URL));
+            }
+        });
+    });
+    if open_notes {
+        app.notes_dialog = Some(super::notes::NotesDialog { version: ver, ready: false });
+    }
+}
+
 fn settings_updates(app: &mut App, ui: &mut Ui) {
     use crate::update::State;
     let mut channel = None;
