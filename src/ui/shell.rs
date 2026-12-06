@@ -819,30 +819,58 @@ fn suggestion_text(ui: &Ui, pos: Pos2, text: &str, typed: &str, width: f32) {
 /// The player: one frosted capsule floating over the bottom of the window, as in the
 /// BitChord desktop app. Transport on the left, the sleeve with its titles and seek
 /// line in the middle, favourites / lyrics / queue / volume on the right.
-pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
+const DOCK_H: f32 = 56.0;
+const DOCK_FOOT: f32 = 16.0;
+const DOCK_GUTTER: f32 = 12.0;
+
+/// Smoothly centers the floating player dock within `page`, holding its horizontal
+/// position steady while the pointer is hovering over it so controls never shift
+/// away mid-click when the sidebar or queue drawer animates.
+fn dock_centre(ctx: &egui::Context, page: Rect, width: f32, held: bool) -> f32 {
+    let centre = page.center().x;
+    let travel = (page.width() / 2.0 - DOCK_GUTTER - width / 2.0).max(0.0);
+    let inside = |x: f32| x.clamp(centre - travel, centre + travel);
+    let id = egui::Id::unique("player-dock-at");
+    let anim = egui::Id::unique("player-dock-anim");
+    let shown = if held {
+        let at = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(centre);
+        let at = inside(at);
+        ctx.animate_value_with_time(anim, at, 0.0);
+        at
+    } else {
+        inside(ctx.animate_value_with_time(anim, centre, 0.2 * theme::speed()))
+    };
+    ctx.data_mut(|d| d.insert_temp(id, shown));
+    shown
+}
+
+/// Floating Glass Player Dock over the bottom of the window: transport on the left,
+/// artwork + title + seek bar in the middle, and likes / lyrics / queue / volume on the right.
+pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rect) {
     let full = ui.max_rect();
     if frosted {
-        // The page scrolls on under this strip: fade it out rather than end it at the
-        // player's edge. Clicks in the fade stay with the player, not the rows beneath.
-        vgradient(ui.painter(), full, theme::panel(0.0), theme::panel(0.66));
-        ui.interact(full, ui.scope_id().with("player-strip"), Sense::hover());
+        vgradient(ui.painter(), full, theme::panel(0.0), theme::panel(0.54));
+        let guard = Rect::from_min_max(pos2(full.left(), full.bottom() - DOCK_FOOT - DOCK_H), full.max);
+        ui.interact(guard, ui.scope_id().with("player-guard"), Sense::click());
     }
-    const H: f32 = 56.0;
-    let w = (full.width() - 24.0).min(668.0);
-    let cap = Rect::from_min_size(pos2(full.center().x - w / 2.0, full.bottom() - 16.0 - H), vec2(w, H));
+    let w = (page.width() - 2.0 * DOCK_GUTTER).clamp(0.0, 668.0);
+    let band_id = egui::Id::unique("player-dock-band");
+    let band = ui.ctx().data(|d| d.get_temp::<Rect>(band_id)).unwrap_or_else(|| {
+        Rect::from_center_size(pos2(page.center().x, full.bottom() - DOCK_FOOT - DOCK_H / 2.0), vec2(w, DOCK_H + 20.0))
+    });
+    let held = frosted && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| band.contains(p));
+    let centre = dock_centre(ui.ctx(), page, w, held);
+    let cap = Rect::from_min_size(pos2(centre - w / 2.0, full.bottom() - DOCK_FOOT - DOCK_H), vec2(w, DOCK_H));
+    ui.ctx().data_mut(|d| d.insert_temp(band_id, cap.expand(10.0)));
     let accent = app.accent_color();
     let ctx = ui.ctx().clone();
     if !app.disable_blur {
         paint_player_glow(&ctx, ui.painter(), cap, accent);
     }
-    widgets::soft_shadow(ui, cap, H / 2.0, 20.0, 0.45);
-    // Frosted: the page's colours show through a milky pane, with a lit top half and
-    // a bright rim standing in for the blur egui can't do.
-    ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.88));
-    let top = Rect::from_min_max(cap.min, pos2(cap.max.x, cap.min.y + H * 0.55));
-    ui.painter().rect_filled(top, egui::CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }, theme::glass(0.07));
-    ui.painter().rect_stroke(cap, H / 2.0, theme::glass_stroke(), egui::StrokeKind::Inside);
-    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(0.24)));
+    widgets::soft_shadow(ui, cap, DOCK_H / 2.0, 14.0, 0.3);
+    let fill = theme::panel(if app.disable_blur { 0.96 } else { 0.86 });
+    ui.painter().rect_filled(cap, DOCK_H / 2.0, fill);
+    ui.painter().rect_stroke(cap, DOCK_H / 2.0, egui::Stroke::new(1.0, theme::glass(0.2)), egui::StrokeKind::Inside);
 
     let status = app.audio.status.clone();
     // An Automix handoff keeps the outgoing song on this strip until the next one is
@@ -1631,5 +1659,39 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
         // Faded out: gone, whatever else would have kept it.
         app.toast = None;
         app.settle();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DOCK_GUTTER, dock_centre};
+
+    #[test]
+    fn dock_holds_mid_glide_and_stays_clear_of_the_queue() {
+        let ctx = egui::Context::default();
+        let width = 668.0;
+        let frame = |time, right, held| {
+            let page = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(right, 600.0));
+            let mut x = 0.0;
+            ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {
+                x = dock_centre(&ctx, page, width, held);
+            })
+            .drop_without_applying_deltas();
+            x
+        };
+
+        assert_eq!(frame(0.0, 1120.0, false), 560.0);
+        frame(0.01, 960.0, false);
+        let moving = frame(0.04, 960.0, false);
+        assert!(480.0 < moving && moving < 560.0);
+        assert_eq!(frame(0.05, 960.0, true), moving);
+        assert_eq!(frame(0.50, 960.0, true), moving);
+        assert_eq!(frame(0.51, 960.0, false), moving);
+        assert_eq!(frame(0.80, 960.0, false), 480.0);
+
+        let shifted = frame(0.81, 780.0, true);
+        assert_eq!(shifted + width / 2.0, 780.0 - DOCK_GUTTER);
+        assert_eq!(frame(1.0, 780.0, false), shifted);
+        assert_eq!(frame(1.30, 780.0, false), 390.0);
     }
 }

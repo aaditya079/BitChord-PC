@@ -180,10 +180,28 @@ struct Entry {
     used: Instant,
 }
 
+/// Live status of Discord artwork rendering & hosting for Settings › Discord.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RenderPhase {
+    #[default]
+    Idle,
+    Rendering,
+    Uploading,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtworkStatus {
+    pub phase: RenderPhase,
+    pub label: String,
+}
+
 #[derive(Default)]
 struct State {
     entries: HashMap<(Job, bool), Entry>,
     busy: bool,
+    status: ArtworkStatus,
     import: Option<(usize, anyhow::Result<String>)>,
     importing: bool,
 }
@@ -218,6 +236,10 @@ pub struct Artwork {
 impl Artwork {
     pub fn allow_publish(&self, allow: bool) {
         self.publish.store(allow, Ordering::Release);
+    }
+
+    pub fn status(&self) -> ArtworkStatus {
+        self.state.lock().unwrap().status.clone()
     }
 
     /// Generate previews locally. Only the playback path can send bytes to a file host.
@@ -328,6 +350,14 @@ impl Artwork {
             return existing;
         }
         state.busy = true;
+        state.status = ArtworkStatus {
+            phase: RenderPhase::Rendering,
+            label: if matches!(key.0, Job::Still(_)) {
+                "Preparing cover artwork…".into()
+            } else {
+                "Rendering animated Discord artwork…".into()
+            },
+        };
         drop(state);
 
         let this = self.clone();
@@ -335,17 +365,29 @@ impl Artwork {
         let track = track.cloned();
         backend.spawn(async move {
             let (job, host) = &key;
-            let outcome = run(&worker, job, *host, preview, track.as_ref(), &this.publish).await;
-            let (result, ttl) = match outcome {
-                Ok(x) => x,
+            let outcome = run(&worker, job, *host, preview, track.as_ref(), &this.publish, &this.state).await;
+            let (result, ttl, final_status) = match outcome {
+                Ok((res, ttl)) => {
+                    let st = if res.url.is_some() || res.preview.is_some() {
+                        ArtworkStatus { phase: RenderPhase::Ready, label: "Discord artwork ready".into() }
+                    } else {
+                        ArtworkStatus::default()
+                    };
+                    (res, ttl, st)
+                }
                 Err(err) => {
                     log::debug!("discord artwork: {err:#}");
-                    (ResultImage::default(), RETRY)
+                    (
+                        ResultImage::default(),
+                        RETRY,
+                        ArtworkStatus { phase: RenderPhase::Failed(format!("{err:#}")), label: format!("Artwork failed: {err:#}") },
+                    )
                 }
             };
             let now = Instant::now();
             let mut state = this.state.lock().unwrap();
             state.busy = false;
+            state.status = final_status;
             state.store(key, result, now, ttl);
             drop(state);
             worker.wake();
@@ -652,6 +694,22 @@ async fn upload(http: &reqwest::Client, bytes: &[u8], gif: bool) -> anyhow::Resu
     if let Ok(hosted) = uguu.await {
         return Ok(hosted);
     }
+    let catbox = async {
+        let reply = http
+            .post("https://catbox.moe/user/api.php")
+            .timeout(Duration::from_secs(25))
+            .multipart(Form::new().text("reqtype", "fileupload").part("fileToUpload", part()?))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let url = hosted_url(reply.trim(), "catbox.moe").context("Catbox returned no artwork URL")?;
+        Ok::<_, anyhow::Error>(Hosted { url, expires: now_secs() + 30 * 24 * 3600 })
+    };
+    if let Ok(hosted) = catbox.await {
+        return Ok(hosted);
+    }
     let reply = http
         .post("https://litterbox.catbox.moe/resources/internals/api.php")
         .timeout(Duration::from_secs(25))
@@ -711,7 +769,15 @@ async fn render(backend: &Backend, job: &Job, track: Option<&Track>) -> anyhow::
     }
 }
 
-async fn run(backend: &Backend, job: &Job, host: bool, preview: bool, track: Option<&Track>, publish: &AtomicBool) -> anyhow::Result<(ResultImage, Duration)> {
+async fn run(
+    backend: &Backend,
+    job: &Job,
+    host: bool,
+    preview: bool,
+    track: Option<&Track>,
+    publish: &AtomicBool,
+    state_lock: &Mutex<State>,
+) -> anyhow::Result<(ResultImage, Duration)> {
     if *job == Job::StatusAssets {
         let probe = format!("{ASSETS}/playing-00.png");
         let available = backend.http().head(probe.as_str()).timeout(Duration::from_secs(3)).send().await.is_ok_and(|response| response.status().is_success());
@@ -759,18 +825,25 @@ async fn run(backend: &Backend, job: &Job, host: bool, preview: bool, track: Opt
     }
     let hosted = match hosted {
         Some(value) => Some(value),
-        None if host && publish.load(Ordering::Acquire) => match upload(&backend.http(), &bytes, animated).await {
-            Ok(value) => {
-                if let Ok(json) = serde_json::to_vec(&value) {
-                    let _ = std::fs::write(location, json);
+        None if host && publish.load(Ordering::Acquire) => {
+            {
+                let mut st = state_lock.lock().unwrap();
+                st.status = ArtworkStatus { phase: RenderPhase::Uploading, label: "Uploading Discord artwork…".into() };
+            }
+            backend.wake();
+            match upload(&backend.http(), &bytes, animated).await {
+                Ok(value) => {
+                    if let Ok(json) = serde_json::to_vec(&value) {
+                        let _ = std::fs::write(location, json);
+                    }
+                    Some(value)
                 }
-                Some(value)
+                Err(err) => {
+                    log::debug!("discord artwork hosting: {err:#}");
+                    None
+                }
             }
-            Err(err) => {
-                log::debug!("discord artwork hosting: {err:#}");
-                None
-            }
-        },
+        }
         None => None,
     };
     let _ = std::fs::File::options().write(true).open(path.join("image")).and_then(|f| f.set_modified(SystemTime::now()));

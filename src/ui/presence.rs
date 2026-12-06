@@ -433,9 +433,12 @@ fn preview(app: &App, ui: &mut Ui, prefs: &Prefs) {
     section_label(ui, "Preview", Some(state));
     // Paused, the card is drawn as it would be kept up.
     let artwork = app.discord_artwork.pictures(&app.backend, &p, prefs, app.playing_track(), true);
+    let art_status = app.discord_artwork.status();
     let card = Card::new(&p, prefs, artwork);
     let notes = notes(&p, &card, prefs);
-    let name = app.account_name.as_deref().unwrap_or("You");
+    let linked_user = app.discord_link_user.as_ref().filter(|_| app.discord_link_token.is_some());
+    let name = linked_user.map(|u| u.name.as_str()).or(app.account_name.as_deref()).unwrap_or("You");
+    let avatar = linked_user.and_then(|u| u.avatar_url.as_deref()).or(app.account_avatar.as_deref());
     settings_card(ui, |ui| {
         ui.add_space(16.0);
         let w = ui.available_width();
@@ -443,9 +446,12 @@ fn preview(app: &App, ui: &mut Ui, prefs: &Prefs) {
         let card_w = if wide { CARD_W } else { w.min(380.0) };
         let side = |ui: &mut Ui| {
             caption(ui, "Member list");
-            member_row(ui, &card, name, app.account_avatar.as_deref(), ui.available_width().min(380.0));
+            member_row(ui, &card, name, avatar, ui.available_width().min(380.0));
             for n in &notes {
                 note(ui, n);
+            }
+            if !matches!(art_status.phase, crate::discord_artwork::RenderPhase::Idle) && !art_status.label.is_empty() {
+                note(ui, &art_status.label);
             }
         };
         if wide {

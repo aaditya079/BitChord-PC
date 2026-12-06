@@ -2460,7 +2460,7 @@ impl eframe::App for App {
                 .exact_size(self.bar_height())
                 .frame(egui::Frame::new())
                 .show_separator_line(false)
-                .show(ui, |ui| shell::player_bar(self, ui, now, false));
+                .show(ui, |ui| shell::player_bar(self, ui, now, false, screen));
         }
         if !self.fullscreen && !covered {
             use crate::preset::SidebarStyle;
@@ -2517,12 +2517,13 @@ impl eframe::App for App {
             // The player: a frosted strip over the bottom of the main section, above the
             // pages, so their last rows fade under it instead of stopping at a seam.
             let strip = egui::Rect::from_min_max(egui::pos2(section.left(), screen.bottom() - self.bar_height()), egui::pos2(main_right, screen.bottom()));
+            let page_bounds = egui::Rect::from_min_max(egui::pos2(section.left(), screen.top()), egui::pos2(main_right, screen.bottom()));
             egui::Area::new(egui::Id::unique("player-bar"))
                 .fixed_pos(strip.min)
                 .order(egui::Order::Middle)
                 .show(&ctx, |ui| {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                        shell::player_bar(self, ui, now, true);
+                        shell::player_bar(self, ui, now, true, page_bounds);
                     });
                 });
         }
