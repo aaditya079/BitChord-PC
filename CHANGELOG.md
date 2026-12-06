@@ -2,6 +2,15 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.4.2] - 2026-12-06
+
+### Fixed
+- **Audio Stuttering in `LockFreeSink`** (`src/audio.rs`): Expanded `rtrb` SPSC ring-buffer capacity from `80 ms` to `250 ms` with a `2048`-sample scratch buffer so Windows timer granularity and decode bursts never cause callback underruns.
+- **Cold-Cache Lossless Upgrades** (`src/providers.rs`, `src/backend.rs`): Split Monochrome search (`8s`) and stream header (`18s`) timeouts and set background `HIRES_UPGRADE_WAIT` to `20s` so `tracks.monochrome.st` cold-cache FLAC streams (`x-cache: MISS`) complete cleanly instead of timing out mid-flight.
+
+### Changed
+- **Faster Parallel Release CI** (`Cargo.toml`, `.github/workflows/release.yml`): Switched release profile to `lto = "thin"` and parallelized Windows (`x64`/`arm64`) and macOS (`aarch64`/`x86_64`) builds across 5 concurrent runners.
+
 ## [2.4.1] - 2026-12-06
 
 ### Added
