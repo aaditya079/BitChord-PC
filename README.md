@@ -61,8 +61,11 @@ BitChord PC builds on open-source work from:
 - **YouTube Music, natively** — search, browse, albums, playlists, artist pages, radio, mixes, charts and your library.
 - **Children-Designated Tracks & Restricted Content Support** — automated fallback to WebMusic QuickJS challenge solver when visionOS is unplayable.
 - **Anti-403 Stream Recovery** — smart exponential backoff and URL renewal prevents playback cutoffs at the 60s / 1 MiB mark.
-- **Lossless / Hi-Res Lossless / Dolby Atmos** — play higher-quality copies from configured hi-res addon sources when a matching copy is available, with YouTube audio as the fallback.
-- **10-Band EQ, Limiter & 16-Band Live Spectrum** — peaking biquad equalizer (`31 Hz – 16 kHz`), peak limiter, Automix crossfades, and a zero-allocation 16-band live spectrum visualizer in Now Playing.
+- **Lossless / Hi-Res Lossless / Dolby Atmos** — play higher-quality copies from configured hi-res addon sources and concurrent Monochrome mirrors when a matching copy is available, with YouTube audio as the fallback.
+- **Lock-Free Audio Output (`cpal` + `rtrb`)** — zero-allocation, mutex-free SPSC ring-buffer output on the OS real-time audio callback with Windows exclusive-mode support.
+- **10-Band EQ, Limiter & 16-Band Live Spectrum** — peaking biquad equalizer (`31 Hz – 16 kHz`), peak limiter, Automix crossfades, Sing Mode vocal attenuation, and a zero-allocation 16-band live spectrum visualizer in Now Playing.
+- **Cross Control (Phone & Queue Remote)** — PIN-paired LAN web remote (`http://<ip>:7474`) with QR code pairing, playback/volume/scrub controls, and live **Up Next** queue management.
+- **Action Rollback & Live Queue Reordering** — `Ctrl+Z` toast recovery for queue, unlike, and playlist actions; drag-and-drop queue reordering; quick-access pinned playlists.
 - **Sleep Timer** — countdown (`15m`, `30m`, `45m`, `60m`) or **End of current track** in the Queue drawer header, with automatic pause and toast notification.
 - **Queue and playback controls** — shuffle, repeat, autoplay, song radio, next-track prefetch, volume normalization, and output device selection.
 - **Offline Downloads & Local Sync** — batch download entire albums and playlists; auto-sync local music files (`.mp3`, `.flac`, `.m4a`, `.opus`, etc.) from your `Music/BitChord` directory.
@@ -79,12 +82,12 @@ BitChord PC builds on open-source work from:
 - **Automatic Updates** — built-in in-place updater (`src/update.rs`) using atomic binary replacement (`swap_exe` on Windows, `replace_bundle` on macOS/Linux) with HTTPS-only URLs, SHA-256 verification, Stable/Nightly channels, and optional silent install on exit.
 
 **Interface & Visual Polish**
-- **Damped Spring Physics & Liquid Glass** — sub-stepped harmonic oscillator transitions (`Spring`) on Now Playing, Queue drawer, volume controls, and card hover bounce (`0 FPS` idle when settled), paired with specular frosted borders and a cached `128x128` offscreen player glow.
+- **Damped Spring Physics & Floating Glass Player Dock** — sub-stepped harmonic oscillator transitions (`Spring`) on Now Playing, Queue drawer, hover-pinned Floating Glass Player Dock, volume controls, and card hover bounce (`0 FPS` idle when settled), paired with specular frosted borders and a cached `128x128` offscreen player glow.
 - **Hi-DPI Crisp Mipmaps** — integer-pixel-aligned Dolby Atmos, Lossless, and logo badges across 125%, 150%, and 200% Windows display scaling.
 - **Adaptive Light/Dark Taskbar Controls** — Windows thumbnail toolbar buttons automatically adapt their icons to Windows theme settings.
-- **Windows 11 DWM Integration** — dark titlebar and native rounded window corners via Win32 DWM APIs.
+- **Windows 11 DWM & Glass Surface** — dark titlebar, native rounded window corners, and optional **Win11 Glass Surface** (`DWMSBT_MAINWINDOW`) translucent backdrop via Win32 DWM APIs.
 - **Synced lyrics** — timed lyrics with provider fallbacks, timing controls, romanization and translation options.
-- **Discord Rich Presence & Last.fm** — show your currently playing song on Discord and scrobble to Last.fm.
+- **Discord Rich Presence & Last.fm** — customizable presence cards with animated cover artwork progress, multi-host fallback, linked profile preview, and Last.fm / ListenBrainz scrobbling.
 
 ## Performance Benchmarks
 
