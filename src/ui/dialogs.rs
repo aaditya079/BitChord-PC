@@ -66,7 +66,7 @@ impl App {
             Dialog::ConfirmDownload { .. } => "Download",
             Dialog::Collaborate { .. } => "Collaborate",
             Dialog::SongCredits(_) => "Song credits",
-            Dialog::Connect => "BitChord Connect",
+            Dialog::Connect => "Cross Control",
         };
         // The same modal card as "Delete playlist?" and the update dialog.
         let modal = egui::Modal::new(egui::Id::unique("playlist-dialog")).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
@@ -299,6 +299,7 @@ impl App {
 
         if let Some(srv) = &self.connect {
             let url = srv.url().to_owned();
+            let pin = srv.pin().to_owned();
             let clients = srv.client_count();
 
             if let Some(qr_img) = srv.qr_image() {
@@ -315,12 +316,18 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Address:").font(theme::bold(13.0)).color(theme::text()));
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(&url).font(theme::bold(14.0)).color(accent));
+                ui.label(egui::RichText::new(&url).font(theme::bold(13.0)).color(accent));
                 ui.add_space(8.0);
                 if ui.button(egui::RichText::new("Copy").font(theme::regular(12.0))).clicked() {
                     ui.ctx().copy_text(url.clone());
                     self.toast("Copied URL to clipboard");
                 }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Pairing PIN:").font(theme::bold(13.0)).color(theme::text()));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(&pin).font(theme::bold(15.0)).color(accent));
             });
             ui.add_space(8.0);
 
@@ -332,15 +339,15 @@ impl App {
             ui.label(egui::RichText::new(status_text).font(theme::regular(12.5)).color(if clients > 0 { accent } else { theme::text_faint() }));
         } else {
             ui.label(
-                egui::RichText::new("BitChord Connect server is currently disabled.")
+                egui::RichText::new("Cross Control server is currently disabled.")
                     .font(theme::regular(14.0))
                     .color(theme::text_dim()),
             );
             ui.add_space(12.0);
-            if ui.button(egui::RichText::new("Start BitChord Connect").font(theme::bold(13.0))).clicked() {
+            if ui.button(egui::RichText::new("Start Cross Control").font(theme::bold(13.0))).clicked() {
                 self.connect_enabled = true;
                 self.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
-                self.toast("BitChord Connect started");
+                self.toast("Cross Control started");
             }
         }
 

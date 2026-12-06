@@ -2487,14 +2487,14 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, "BitChord Connect (Phone Remote)", Some("Start a local web server (http://<your-pc-ip>:7474) to control playback, volume, scrub tracks, and like songs from your mobile browser on the same Wi-Fi."), |ui| {
-            if toggle(ui, &mut app.connect_enabled, "BitChord Connect").changed() {
+        setting_row(ui, "Cross Control (Phone & Queue Remote)", Some("Start a PIN-protected local web server (http://<your-pc-ip>:7474) to control playback, volume, scrub tracks, and manage the live queue from your phone on the same Wi-Fi."), |ui| {
+            if toggle(ui, &mut app.connect_enabled, "Cross Control").changed() {
                 if app.connect_enabled {
                     app.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
-                    app.toast("BitChord Connect started");
+                    app.toast("Cross Control started");
                 } else {
                     app.connect = None;
-                    app.toast("BitChord Connect stopped");
+                    app.toast("Cross Control stopped");
                 }
             }
         });

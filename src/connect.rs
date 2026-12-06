@@ -1,8 +1,9 @@
-//! BitChord Connect: Local wireless web remote controller.
+//! Cross Control: Local wireless web remote & queue controller.
 //!
-//! Starts a background HTTP and WebSocket server on the local LAN (default port 7474).
-//! Mobile devices on the same Wi-Fi can scan a QR code or visit `http://<ip>:7474` to
-//! control playback, track scrubbing, volume, queue navigation, and track liking in real time.
+//! Starts a background HTTP and WebSocket server on the local LAN (default port 7474)
+//! with 4-digit PIN pairing. Mobile devices on the same Wi-Fi can scan a QR code or
+//! visit `http://<ip>:7474` to control playback, track scrubbing, volume, queue
+//! navigation, and track liking in real time.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,6 +21,15 @@ use tokio_tungstenite::tungstenite::Message;
 /// Default port for BitChord Connect.
 pub const DEFAULT_PORT: u16 = 7474;
 
+/// A single track entry in the live Cross Control queue snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectQueueItem {
+    pub index: usize,
+    pub title: String,
+    pub artist: String,
+    pub current: bool,
+}
+
 /// Commands dispatched from mobile web remotes to BitChord PC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -32,6 +42,9 @@ pub enum ConnectCmd {
     ToggleLike,
     ToggleShuffle,
     ToggleRepeat,
+    PlayQueueIndex { index: usize },
+    RemoveQueueIndex { index: usize },
+    ClearQueue,
 }
 
 /// Real-time player state broadcast to connected mobile clients.
@@ -48,6 +61,8 @@ pub struct ConnectPlayerState {
     pub liked: bool,
     pub shuffle: bool,
     pub repeat: bool,
+    #[serde(default)]
+    pub queue: Vec<ConnectQueueItem>,
 }
 
 impl Default for ConnectPlayerState {
@@ -64,11 +79,12 @@ impl Default for ConnectPlayerState {
             liked: false,
             shuffle: false,
             repeat: false,
+            queue: Vec::new(),
         }
     }
 }
 
-/// BitChord Connect background server handle.
+/// Cross Control background server handle.
 pub struct ConnectServer {
     cmd_rx: Receiver<ConnectCmd>,
     state_tx: broadcast::Sender<ConnectPlayerState>,
@@ -79,6 +95,7 @@ pub struct ConnectServer {
     lan_ip: IpAddr,
     port: u16,
     url: String,
+    pin: String,
 }
 
 impl ConnectServer {
@@ -101,7 +118,12 @@ impl ConnectServer {
         std_listener.set_nonblocking(true).ok()?;
 
         let lan_ip = Self::get_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
-        let url = format!("http://{lan_ip}:{port}");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(4242);
+        let pin = format!("{:04}", 1000 + ((nanos ^ std::process::id()) % 9000));
+        let url = format!("http://{lan_ip}:{port}/?pin={pin}");
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (state_tx, _) = broadcast::channel(32);
@@ -136,8 +158,10 @@ impl ConnectServer {
             .ok();
 
         let log_url = url.clone();
+        let srv_pin = Arc::new(pin.clone());
+        let srv_pin_for_thread = Arc::clone(&srv_pin);
         std::thread::Builder::new()
-            .name("bitchord-connect".into())
+            .name("bitchord-cross-control".into())
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -182,6 +206,7 @@ impl ConnectServer {
                         let state_tx_conn = srv_state_tx.clone();
                         let client_count_conn = Arc::clone(&srv_clients);
                         let latest_state_conn = Arc::clone(&srv_latest_for_thread);
+                        let pin_conn = Arc::clone(&srv_pin_for_thread);
 
                         tokio::spawn(async move {
                             handle_connection(
@@ -192,6 +217,7 @@ impl ConnectServer {
                                 state_tx_conn,
                                 client_count_conn,
                                 latest_state_conn,
+                                pin_conn,
                             )
                             .await;
                         });
@@ -210,6 +236,7 @@ impl ConnectServer {
             lan_ip,
             port,
             url,
+            pin,
         })
     }
 
@@ -238,6 +265,10 @@ impl ConnectServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn pin(&self) -> &str {
+        &self.pin
     }
 
     /// Generate an egui-compatible ColorImage texture representing the QR code for pairing.
@@ -276,6 +307,15 @@ pub fn generate_qr_image(url: &str) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::new([total_size, total_size], pixels))
 }
 
+fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
+    let query = path.split_once('?')?.1;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     peer: SocketAddr,
@@ -284,6 +324,7 @@ async fn handle_connection(
     state_tx: broadcast::Sender<ConnectPlayerState>,
     client_count: Arc<AtomicUsize>,
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
+    pin: Arc<String>,
 ) {
     let mut peek_buf = [0u8; 2048];
     let mut n = 0;
@@ -311,13 +352,24 @@ async fn handle_connection(
         || peek_str.contains("Upgrade: WebSocket");
 
     if is_ws {
+        let req_path = peek_str
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("/");
+        if query_param(req_path, "pin") != Some(pin.as_str()) {
+            let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+            return;
+        }
         match tokio_tungstenite::accept_async(stream).await {
             Ok(ws_stream) => {
                 client_count.fetch_add(1, Ordering::Relaxed);
-                log::debug!("BitChord Connect: mobile peer {peer} connected via WS");
+                log::debug!("Cross Control: mobile peer {peer} connected via WS");
                 handle_ws_client(ws_stream, running, cmd_tx, state_tx, latest_state).await;
                 client_count.fetch_sub(1, Ordering::Relaxed);
-                log::debug!("BitChord Connect: mobile peer {peer} disconnected");
+                log::debug!("Cross Control: mobile peer {peer} disconnected");
             }
             Err(e) => {
                 log::debug!("WebSocket handshake failed with {peer}: {e}");
@@ -325,7 +377,7 @@ async fn handle_connection(
         }
     } else {
         // Handle regular HTTP GET/POST requests.
-        handle_http_client(&mut stream, &peek_str, cmd_tx, latest_state).await;
+        handle_http_client(&mut stream, &peek_str, cmd_tx, latest_state, &pin).await;
     }
 }
 
@@ -387,14 +439,16 @@ async fn handle_http_client(
     peek_str: &str,
     cmd_tx: Sender<ConnectCmd>,
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
+    pin: &str,
 ) {
     let mut lines = peek_str.lines();
     let first_line = lines.next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
+    let route = path.split('?').next().unwrap_or("/");
 
-    let response = match (method, path) {
+    let response = match (method, route) {
         ("GET", "/") | ("GET", "/index.html") => {
             let html = INDEX_HTML;
             format!(
@@ -411,71 +465,8 @@ async fn handle_http_client(
                 manifest
             )
         }
-        ("GET", "/api/state") => {
-            let state = latest_state.read().map(|l| l.clone()).unwrap_or_default();
-            let json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
-                json.len(),
-                json
-            )
-        }
-        ("POST", p) if p.starts_with("/api/cmd") => {
-            let query = p.split_once('?').map(|(_, q)| q).unwrap_or("");
-            let params: std::collections::HashMap<_, _> = query
-                .split('&')
-                .filter_map(|pair| pair.split_once('='))
-                .map(|(k, v)| (k.to_ascii_lowercase(), v))
-                .collect();
-
-            let action = params.get("action").copied().unwrap_or("");
-            let handled = match action {
-                "toggle" | "toggle_play" => {
-                    let _ = cmd_tx.send(ConnectCmd::TogglePlay);
-                    true
-                }
-                "next" => {
-                    let _ = cmd_tx.send(ConnectCmd::Next);
-                    true
-                }
-                "prev" => {
-                    let _ = cmd_tx.send(ConnectCmd::Prev);
-                    true
-                }
-                "seek" => {
-                    let pos_str = params.get("pos").or_else(|| params.get("position_secs"));
-                    if let Some(pos) = pos_str.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
-                        let _ = cmd_tx.send(ConnectCmd::Seek { position_secs: pos });
-                        true
-                    } else {
-                        false
-                    }
-                }
-                "volume" | "set_volume" => {
-                    let vol_str = params.get("val").or_else(|| params.get("volume"));
-                    if let Some(vol) = vol_str.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
-                        let _ = cmd_tx.send(ConnectCmd::SetVolume { volume: vol });
-                        true
-                    } else {
-                        false
-                    }
-                }
-                "like" | "toggle_like" => {
-                    let _ = cmd_tx.send(ConnectCmd::ToggleLike);
-                    true
-                }
-                "shuffle" | "toggle_shuffle" => {
-                    let _ = cmd_tx.send(ConnectCmd::ToggleShuffle);
-                    true
-                }
-                "repeat" | "toggle_repeat" => {
-                    let _ = cmd_tx.send(ConnectCmd::ToggleRepeat);
-                    true
-                }
-                _ => false,
-            };
-
-            if handled {
+        ("GET", "/api/auth") => {
+            if query_param(path, "pin") == Some(pin) {
                 let resp = "{\"ok\":true}";
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
@@ -483,12 +474,130 @@ async fn handle_http_client(
                     resp
                 )
             } else {
-                let resp = "{\"error\":\"unsupported action\"}";
+                let resp = "{\"error\":\"invalid pin\"}";
                 format!(
-                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
                     resp.len(),
                     resp
                 )
+            }
+        }
+        ("GET", "/api/state") => {
+            if query_param(path, "pin") != Some(pin) {
+                let resp = "{\"error\":\"invalid pin\"}";
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                )
+            } else {
+                let state = latest_state.read().map(|l| l.clone()).unwrap_or_default();
+                let json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    json.len(),
+                    json
+                )
+            }
+        }
+        ("POST", "/api/cmd") => {
+            if query_param(path, "pin") != Some(pin) {
+                let resp = "{\"error\":\"invalid pin\"}";
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                )
+            } else {
+                let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+                let params: std::collections::HashMap<_, _> = query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                    .collect();
+
+                let action = params.get("action").copied().unwrap_or("");
+                let handled = match action {
+                    "toggle" | "toggle_play" => {
+                        let _ = cmd_tx.send(ConnectCmd::TogglePlay);
+                        true
+                    }
+                    "next" => {
+                        let _ = cmd_tx.send(ConnectCmd::Next);
+                        true
+                    }
+                    "prev" => {
+                        let _ = cmd_tx.send(ConnectCmd::Prev);
+                        true
+                    }
+                    "seek" => {
+                        let pos_str = params.get("pos").or_else(|| params.get("position_secs"));
+                        if let Some(pos) = pos_str.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
+                            let _ = cmd_tx.send(ConnectCmd::Seek { position_secs: pos });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "volume" | "set_volume" => {
+                        let vol_str = params.get("val").or_else(|| params.get("volume"));
+                        if let Some(vol) = vol_str.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
+                            let _ = cmd_tx.send(ConnectCmd::SetVolume { volume: vol });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "like" | "toggle_like" => {
+                        let _ = cmd_tx.send(ConnectCmd::ToggleLike);
+                        true
+                    }
+                    "shuffle" | "toggle_shuffle" => {
+                        let _ = cmd_tx.send(ConnectCmd::ToggleShuffle);
+                        true
+                    }
+                    "repeat" | "toggle_repeat" => {
+                        let _ = cmd_tx.send(ConnectCmd::ToggleRepeat);
+                        true
+                    }
+                    "play_queue_index" => {
+                        if let Some(index) = params.get("index").and_then(|v| v.parse::<usize>().ok()) {
+                            let _ = cmd_tx.send(ConnectCmd::PlayQueueIndex { index });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "remove_queue_index" => {
+                        if let Some(index) = params.get("index").and_then(|v| v.parse::<usize>().ok()) {
+                            let _ = cmd_tx.send(ConnectCmd::RemoveQueueIndex { index });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "clear_queue" => {
+                        let _ = cmd_tx.send(ConnectCmd::ClearQueue);
+                        true
+                    }
+                    _ => false,
+                };
+
+                if handled {
+                    let resp = "{\"ok\":true}";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                        resp.len(),
+                        resp
+                    )
+                } else {
+                    let resp = "{\"error\":\"unsupported action\"}";
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                        resp.len(),
+                        resp
+                    )
+                }
             }
         }
         _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
@@ -499,8 +608,8 @@ async fn handle_http_client(
 }
 
 const MANIFEST_JSON: &str = r###"{
-  "name": "BitChord Connect",
-  "short_name": "BitChord",
+  "name": "BitChord Cross Control",
+  "short_name": "Cross Control",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090b",
@@ -515,7 +624,7 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#09090b">
-  <title>BitChord Connect</title>
+  <title>BitChord Cross Control</title>
   <link rel="manifest" href="/manifest.json">
   <style>
     :root {
@@ -845,6 +954,131 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       cursor: pointer;
       border: none;
     }
+    .queue-card {
+      width: 100%;
+      max-width: 420px;
+      margin-top: 12px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 12px 14px;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .queue-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-dim);
+    }
+    .queue-list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .queue-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .queue-row:hover {
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .queue-row.current {
+      background: rgba(168, 85, 247, 0.16);
+      border: 1px solid rgba(168, 85, 247, 0.35);
+    }
+    .queue-meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .queue-title {
+      font-size: 0.9rem;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .queue-artist {
+      font-size: 0.76rem;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .queue-rm {
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      font-size: 1rem;
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+    .pin-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(9, 9, 11, 0.92);
+      backdrop-filter: blur(20px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 24px;
+    }
+    .pin-overlay.open {
+      display: flex;
+    }
+    .pin-box {
+      width: 100%;
+      max-width: 320px;
+      background: #141418;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 20px;
+      padding: 24px;
+      text-align: center;
+    }
+    .pin-input {
+      width: 100%;
+      margin: 14px 0 10px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #fff;
+      font-size: 1.4rem;
+      letter-spacing: 0.35em;
+      text-align: center;
+      outline: none;
+    }
+    .pin-btn {
+      width: 100%;
+      padding: 12px;
+      border-radius: 12px;
+      border: none;
+      background: linear-gradient(135deg, #a855f7 0%, #ec4899 100%);
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    .pin-err {
+      color: #f87171;
+      font-size: 0.8rem;
+      min-height: 18px;
+      margin-top: 8px;
+    }
   </style>
 </head>
 <body>
@@ -852,7 +1086,7 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
   <header class="header">
     <div class="brand">
       <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
-      <span>BitChord</span>
+      <span>Cross Control</span>
     </div>
     <div id="conn-badge" class="badge">
       <div class="badge-dot"></div>
@@ -870,7 +1104,7 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
 
     <div class="track-meta">
       <div class="track-titles">
-        <div id="track-title" class="track-title">BitChord Connect</div>
+        <div id="track-title" class="track-title">Cross Control</div>
         <div id="track-artist" class="track-artist">Ready to play</div>
       </div>
       <button id="like-btn" class="like-btn" aria-label="Like song">
@@ -922,11 +1156,32 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
     <input id="vol-slider" class="vol-slider" type="range" min="0" max="1" step="0.01" value="1">
   </footer>
 
+  <section class="queue-card" id="queue-card" style="display: none;">
+    <div class="queue-header">
+      <span>Up Next</span>
+      <span id="queue-count">0 tracks</span>
+    </div>
+    <div id="queue-list" class="queue-list"></div>
+  </section>
+
+  <div id="pin-overlay" class="pin-overlay">
+    <div class="pin-box">
+      <h2 style="font-size:1.15rem;margin-bottom:6px;">Pair Cross Control</h2>
+      <p style="font-size:0.84rem;color:#a1a1aa;">Enter the 4-digit pairing PIN shown on your PC.</p>
+      <input id="pin-input" class="pin-input" type="tel" maxlength="4" inputmode="numeric" placeholder="••••">
+      <button id="pin-submit" class="pin-btn">Connect</button>
+      <div id="pin-err" class="pin-err"></div>
+    </div>
+  </div>
+
   <script>
     let ws = null;
+    const urlParams = new URLSearchParams(window.location.search);
+    let pairingPin = urlParams.get('pin') || sessionStorage.getItem('cc_pin') || '';
+    if (pairingPin) sessionStorage.setItem('cc_pin', pairingPin);
     let state = {
       playing: false,
-      title: "BitChord Connect",
+      title: "Cross Control",
       artist: "Ready to play",
       album: null,
       cover_url: null,
@@ -935,7 +1190,8 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       volume: 1.0,
       liked: false,
       shuffle: false,
-      repeat: false
+      repeat: false,
+      queue: []
     };
     let lastStateTime = performance.now();
     let isScrubbing = false;
@@ -1006,6 +1262,45 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
     }
     requestAnimationFrame(smoothProgressLoop);
 
+    function renderQueue() {
+      const card = document.getElementById('queue-card');
+      const list = document.getElementById('queue-list');
+      const count = document.getElementById('queue-count');
+      const items = Array.isArray(state.queue) ? state.queue : [];
+      if (!items.length) {
+        card.style.display = 'none';
+        return;
+      }
+      card.style.display = 'block';
+      count.textContent = `${items.length} track${items.length === 1 ? '' : 's'}`;
+      list.innerHTML = '';
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'queue-row' + (item.current ? ' current' : '');
+        const meta = document.createElement('div');
+        meta.className = 'queue-meta';
+        const title = document.createElement('div');
+        title.className = 'queue-title';
+        title.textContent = item.title;
+        const artist = document.createElement('div');
+        artist.className = 'queue-artist';
+        artist.textContent = item.artist;
+        meta.appendChild(title);
+        meta.appendChild(artist);
+        row.appendChild(meta);
+        const rm = document.createElement('button');
+        rm.className = 'queue-rm';
+        rm.textContent = '×';
+        rm.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ cmd: 'remove_queue_index', index: item.index });
+        };
+        row.appendChild(rm);
+        row.onclick = () => sendCmd({ cmd: 'play_queue_index', index: item.index });
+        list.appendChild(row);
+      }
+    }
+
     function sendCmd(cmdObj) {
       haptic();
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1013,20 +1308,33 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       } else {
         // Fallback to HTTP
         const act = cmdObj.cmd;
-        let url = `/api/cmd?action=${act}`;
+        let url = `/api/cmd?action=${act}&pin=${encodeURIComponent(pairingPin)}`;
         if (cmdObj.position_secs !== undefined) url += `&pos=${cmdObj.position_secs}`;
         if (cmdObj.volume !== undefined) url += `&val=${cmdObj.volume}`;
+        if (cmdObj.index !== undefined) url += `&index=${cmdObj.index}`;
         fetch(url, { method: 'POST' }).catch(() => {});
       }
     }
 
+    function showPinPrompt(errMsg) {
+      const ov = document.getElementById('pin-overlay');
+      const err = document.getElementById('pin-err');
+      ov.classList.add('open');
+      err.textContent = errMsg || '';
+    }
+
     function connectWs() {
+      if (!pairingPin) {
+        showPinPrompt('');
+        return;
+      }
       const badge = document.getElementById('conn-badge');
       const badgeText = document.getElementById('conn-text');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      ws = new WebSocket(`${proto}//${window.location.host}/ws?pin=${encodeURIComponent(pairingPin)}`);
 
       ws.onopen = () => {
+        document.getElementById('pin-overlay').classList.remove('open');
         badge.classList.remove('offline');
         badgeText.textContent = 'Connected';
       };
@@ -1037,6 +1345,7 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
           state = { ...state, ...newState };
           lastStateTime = performance.now();
           renderState();
+          renderQueue();
         } catch (_) {}
       };
 
@@ -1111,8 +1420,28 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       sendCmd({ cmd: 'set_volume', volume: val });
     };
 
+    document.getElementById('pin-submit').onclick = async () => {
+      const val = document.getElementById('pin-input').value.trim();
+      const err = document.getElementById('pin-err');
+      err.textContent = '';
+      try {
+        const res = await fetch(`/api/auth?pin=${encodeURIComponent(val)}`);
+        if (!res.ok) {
+          err.textContent = 'Invalid 4-digit PIN';
+          return;
+        }
+        pairingPin = val;
+        sessionStorage.setItem('cc_pin', val);
+        document.getElementById('pin-overlay').classList.remove('open');
+        connectWs();
+      } catch (_) {
+        err.textContent = 'Could not reach PC';
+      }
+    };
+
     connectWs();
     renderState();
+    renderQueue();
   </script>
 </body>
 </html>

@@ -118,6 +118,19 @@ impl App {
                         super::Repeat::One => super::Repeat::Off,
                     };
                 }
+                crate::connect::ConnectCmd::PlayQueueIndex { index } => {
+                    if index < self.queue.tracks.len() {
+                        self.apply(super::Action::QueueJump(index));
+                    }
+                }
+                crate::connect::ConnectCmd::RemoveQueueIndex { index } => {
+                    if index < self.queue.tracks.len() {
+                        self.apply(super::Action::QueueRemove(index));
+                    }
+                }
+                crate::connect::ConnectCmd::ClearQueue => {
+                    self.apply(super::Action::QueueClear);
+                }
             }
         }
         if let Some(srv) = &self.connect {
@@ -263,6 +276,22 @@ impl App {
         let liked = current.is_some_and(|t| self.liked.contains(&t.id));
         let shuffle = self.queue.shuffled();
         let repeat = self.queue.repeat != super::Repeat::Off;
+        let cur_idx = self.queue.index;
+        let start = cur_idx.unwrap_or(0).saturating_sub(2);
+        let queue = self
+            .queue
+            .tracks
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(40)
+            .map(|(index, t)| crate::connect::ConnectQueueItem {
+                index,
+                title: t.title.clone(),
+                artist: t.artist_line(),
+                current: cur_idx == Some(index),
+            })
+            .collect();
 
         crate::connect::ConnectPlayerState {
             playing,
@@ -276,6 +305,7 @@ impl App {
             liked,
             shuffle,
             repeat,
+            queue,
         }
     }
 
