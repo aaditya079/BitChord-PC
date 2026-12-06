@@ -2,6 +2,17 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.4.1] - 2026-12-06
+
+### Added
+- **Cross Control (PIN-Paired Phone & Queue Remote)** (`src/connect.rs`, `src/ui/responses.rs`, `src/ui/dialogs.rs`, `src/ui/pages.rs`): Upgraded LAN remote control with 4-digit session PIN pairing (auto-embedded in QR codes) and live **Up Next** queue sync, tap-to-play track jumping, and queue item removal.
+- **Floating Glass Player Dock** (`src/ui/shell.rs`, `src/ui/mod.rs`): Reworked bottom player capsule with hover-hold positioning (stays pinned under the cursor while sidebars/queue animate), smooth center glide, click guard, and clean hairline rim.
+- **Live Discord Artwork Progress & Profile Preview** (`src/discord_artwork.rs`, `src/ui/presence.rs`): Added real-time rendering/upload status feedback, `catbox.moe` multi-host fallback, and linked Discord account name/avatar rendering in Settings preview.
+- **Dedicated About Settings Category** (`src/ui/pages.rs`, `src/ui/palette.rs`): Moved Updates into a standalone **About** tab with explicit version, What's New, and repository/license details.
+
+### Improved
+- **Faster Monochrome Quality Upgrades** (`src/providers.rs`, `src/backend.rs`): Raced Monochrome mirrors concurrently via `FuturesUnordered` instead of sequential probing, tightened per-request timeout to `8s`, and capped background upgrade wait at `6.5s`.
+
 ## [2.4.0] - 2026-12-04
 
 ### Added
