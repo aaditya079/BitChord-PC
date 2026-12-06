@@ -22,15 +22,31 @@ permissions:
 
 jobs:
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: ""
+            bin_dir: target\release
+            suffix: ""
+            iscc_flag: ""
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            bin_dir: target\aarch64-pc-windows-msvc\release
+            suffix: -arm64
+            iscc_flag: /DArm64
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-pc-windows-msvc
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
 
       - name: Check versions match
         shell: bash
@@ -45,54 +61,49 @@ jobs:
           echo "VERSION=$cargo_ver" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build --release --locked
+        run: |
+          if ("${{ matrix.target }}" -ne "") {
+            cargo build --release --locked --target ${{ matrix.target }}
+          } else {
+            cargo build --release --locked
+          }
 
-      # Cross-compiled on the x64 runner, whose Visual Studio has the ARM64 tools.
-      - name: Build ARM64
-        run: cargo build --release --locked --target aarch64-pc-windows-msvc
-
-      # webview2-com-sys extracts WebView2Loader.dll into its build OUT_DIR rather than
-      # next to the exe; the installer expects it in BinDir, so copy it there per arch.
-      # The build tree is searched by shape, not by package hash, and the crate's own
-      # vendored copy is the fallback, so neither a layout change nor a pruned cache
-      # can strand the installer step looking for a file that was never placed.
       - name: Stage WebView2Loader.dll
         run: |
-          foreach ($t in @(@{ bin = "target\release"; arch = "x64" }, @{ bin = "target\aarch64-pc-windows-msvc\release"; arch = "arm64" })) {
-            $dll = Get-ChildItem -Path "$($t.bin)\build\*\out\$($t.arch)\WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $dll) { $dll = Get-ChildItem -Path "$HOME\.cargo\registry\src\*\webview2-com-sys-*\$($t.arch)\WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1 }
-            if (-not $dll) {
-              Get-ChildItem -Path "$($t.bin)\build" -Filter "webview2*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-                Get-ChildItem -Path $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { Write-Host "saw: $($_.FullName)" }
-              }
-              Write-Error "WebView2Loader.dll ($($t.arch)) not found under $($t.bin)\build"; exit 1
-            }
-            Copy-Item $dll.FullName "$($t.bin)\WebView2Loader.dll" -Force
-            Write-Host "staged $($dll.FullName) -> $($t.bin)\WebView2Loader.dll"
+          $bin = "${{ matrix.bin_dir }}"
+          $arch = "${{ matrix.arch }}"
+          $dll = Get-ChildItem -Path "$bin\build\*\out\$arch\WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dll) { $dll = Get-ChildItem -Path "$HOME\.cargo\registry\src\*\webview2-com-sys-*\$arch\WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $dll) {
+            Write-Error "WebView2Loader.dll ($arch) not found under $bin\build"; exit 1
           }
+          Copy-Item $dll.FullName "$bin\WebView2Loader.dll" -Force
+          Write-Host "staged $($dll.FullName) -> $bin\WebView2Loader.dll"
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
       - name: Build installer
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\bitchord.iss
-          if ($LASTEXITCODE) { exit 1 }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DArm64 installer\bitchord.iss
+          if ("${{ matrix.iscc_flag }}" -ne "") {
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q ${{ matrix.iscc_flag }} installer\bitchord.iss
+          } else {
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\bitchord.iss
+          }
           if ($LASTEXITCODE) { exit 1 }
 
-      # The portable zips: the exe, the marker that makes it portable, README and LICENSE.
-      - name: Build portable zips
+      - name: Build portable zip
         run: |
-          foreach ($b in @(@{ dir = "target\release"; suffix = "" }, @{ dir = "target\aarch64-pc-windows-msvc\release"; suffix = "-arm64" })) {
-            $out = "installer\Output\portable$($b.suffix)"
-            New-Item -ItemType Directory -Force $out | Out-Null
-            Copy-Item "$($b.dir)\bitchord.exe", installer\portable.txt, README.md, LICENSE $out
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\bitchord-portable-$env:VERSION$($b.suffix).zip" -C $out bitchord.exe portable.txt README.md LICENSE
-            if ($LASTEXITCODE) { exit 1 }
-          }
+          $bin = "${{ matrix.bin_dir }}"
+          $suffix = "${{ matrix.suffix }}"
+          $out = "installer\Output\portable$suffix"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "$bin\bitchord.exe", installer\portable.txt, README.md, LICENSE $out
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\bitchord-portable-$env:VERSION$suffix.zip" -C $out bitchord.exe portable.txt README.md LICENSE
+          if ($LASTEXITCODE) { exit 1 }
 
       - name: Installer & Upgrade Smoke Test
+        if: matrix.arch == 'x64'
         run: |
           $dataDir = Join-Path $env:APPDATA "ytm-rs\data"
           New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
@@ -107,27 +118,25 @@ jobs:
           if (-not (Test-Path $installedExe)) { throw "Installed exe missing at $installedExe" }
           if (-not (Test-Path "$env:LOCALAPPDATA\Programs\BitChord\WebView2Loader.dll")) { throw "WebView2Loader.dll missing" }
 
-          # In-place upgrade pass: re-run installer and verify user data is preserved
           $p2 = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/NORESTART","/SUPPRESSMSGBOXES" -Wait -PassThru
           if ($p2.ExitCode -ne 0) { throw "Upgrade install failed with exit code $($p2.ExitCode)" }
           if ((Get-Content $sentinel -Raw).Trim() -ne "persist-check") { throw "User data sentinel was wiped during upgrade!" }
           Remove-Item $sentinel -Force
 
       - name: CI Benchmark Gate
+        if: matrix.arch == 'x64'
         run: |
           $installedExe = "$env:LOCALAPPDATA\Programs\BitChord\bitchord.exe"
           .\benchmarks\measure.ps1 -ExePath $installedExe -WarmupSeconds 5 -SampleSeconds 5 -JsonOut "installer\Output\benchmark-windows.json" -MaxStartupMs 5000
 
       - uses: actions/upload-artifact@v5
         with:
-          name: windows
+          name: windows-${{ matrix.arch }}
           path: |
-            installer/Output/bitchord-setup-${{ env.VERSION }}.exe
-            installer/Output/bitchord-portable-${{ env.VERSION }}.zip
-            installer/Output/bitchord-setup-${{ env.VERSION }}-arm64.exe
-            installer/Output/bitchord-portable-${{ env.VERSION }}-arm64.zip
+            installer/Output/bitchord-setup-${{ env.VERSION }}${{ matrix.suffix }}.exe
+            installer/Output/bitchord-portable-${{ env.VERSION }}${{ matrix.suffix }}.zip
             installer/Output/benchmark-windows.json
-          if-no-files-found: error
+          if-no-files-found: ignore
 
   linux:
     # The oldest supported Ubuntu, so the binary runs on older glibc too.
@@ -175,6 +184,10 @@ jobs:
           if-no-files-found: error
 
   macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -183,55 +196,49 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.arch }}-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
 
       # The tests run on the Apple silicon runner itself; a release isn't published
       # without them passing.
       - name: Test
+        if: matrix.arch == 'aarch64'
         run: cargo test --locked --target aarch64-apple-darwin
 
-      # The Intel build is cross-compiled on the Apple silicon runner.
       - name: Build
         run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target ${{ matrix.arch }}-apple-darwin
           echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
 
-      # Per architecture, the installer: a disk image with the app and an Applications
-      # link to drag it to. And the portable zip: the app with the portable marker,
-      # README and LICENSE. The updater on macOS reads them too.
-      - name: Build installers and portable zips
+      - name: Build installer and portable zip
         run: |
-          for arch in aarch64 x86_64; do
-            bin="target/$arch-apple-darwin/release/bitchord"
-            stage="out/dmg-$arch"
-            dmg="out/bitchord-setup-$VERSION-macos-$arch.dmg"
-            mkdir -p "$stage"
-            sh macos/bundle.sh "$bin" "$VERSION" "$stage"
-            ln -s /Applications "$stage/Applications"
-            # hdiutil on the hosted runners sometimes fails with "Resource busy"; retry.
-            for try in 1 2 3; do
-              hdiutil create -volname "BitChord" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
-              sleep 10
-            done
-            [ -f "$dmg" ]
-            dir="bitchord-portable-$VERSION-macos-$arch"
-            mkdir -p "out/$dir"
-            sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
-            cp README.md LICENSE "out/$dir/"
-            ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
+          arch="${{ matrix.arch }}"
+          bin="target/$arch-apple-darwin/release/bitchord"
+          stage="out/dmg-$arch"
+          dmg="out/bitchord-setup-$VERSION-macos-$arch.dmg"
+          mkdir -p "$stage"
+          sh macos/bundle.sh "$bin" "$VERSION" "$stage"
+          ln -s /Applications "$stage/Applications"
+          for try in 1 2 3; do
+            hdiutil create -volname "BitChord" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+            sleep 10
           done
+          [ -f "$dmg" ]
+          dir="bitchord-portable-$VERSION-macos-$arch"
+          mkdir -p "out/$dir"
+          sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
+          cp README.md LICENSE "out/$dir/"
+          ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
 
       - uses: actions/upload-artifact@v5
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: |
-            out/bitchord-setup-${{ env.VERSION }}-macos-aarch64.dmg
-            out/bitchord-portable-${{ env.VERSION }}-macos-aarch64.zip
-            out/bitchord-setup-${{ env.VERSION }}-macos-x86_64.dmg
-            out/bitchord-portable-${{ env.VERSION }}-macos-x86_64.zip
+            out/bitchord-setup-${{ env.VERSION }}-macos-${{ matrix.arch }}.dmg
+            out/bitchord-portable-${{ env.VERSION }}-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   attach:
