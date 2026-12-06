@@ -18,7 +18,8 @@ use crate::hires::Info;
 use crate::model::Track;
 use crate::stream::Format;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
 /// How long a search's answer is trusted before the same song asks again.
 const MISS_MEMORY: Duration = Duration::from_secs(30 * 60);
 /// How long a server that didn't answer is left alone before it's tried again.
@@ -421,7 +422,7 @@ async fn identified_kind(http: &reqwest::Client, base: &str, fallback: Kind) -> 
 }
 
 async fn get_text(http: &reqwest::Client, url: &str, headers: &[(&str, &str)]) -> anyhow::Result<String> {
-    let response = http.get(url).timeout(REQUEST_TIMEOUT).headers(headers_of(headers)).send().await?;
+    let response = http.get(url).timeout(SEARCH_TIMEOUT).headers(headers_of(headers)).send().await?;
     let status = response.status();
     anyhow::ensure!(status.is_success(), "HTTP {}", status.as_u16());
     Ok(response.text().await?)

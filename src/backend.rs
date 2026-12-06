@@ -851,9 +851,11 @@ const RADIO_FETCH: usize = 50;
 const RADIO_MIN: usize = 4;
 /// How long playback waits for the hi-res sources before falling back to YouTube.
 /// When direct stream is enabled, an external addon needs enough time to complete 1 search
-/// Cap background quality-upgrade resolution at 6.5 seconds so slow or down providers
-/// never leave the upgrade indicator spinning indefinitely.
-const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(6500);
+/// Cap blocking pre-play hi-res lookup at 10 seconds, while non-blocking background
+/// upgrades (already playing YouTube) get 20 seconds so cold-cache FLAC mirrors
+/// (`x-cache: MISS`) can finish warming up without dropping valid lossless copies.
+const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(10000);
+const HIRES_UPGRADE_WAIT: std::time::Duration = std::time::Duration::from_millis(20000);
 
 async fn first_by_priority<T, F>(futs: Vec<F>) -> Option<(usize, T)>
 where
@@ -3201,7 +3203,7 @@ impl Backend {
         // Query all enabled non-YouTube sources concurrently while returning the
         // highest-priority match as soon as higher-priority candidates settle.
         let found = self
-            .resolve_sources_parallel(&sources, &hires_clients, &track, false, HIRES_WAIT)
+            .resolve_sources_parallel(&sources, &hires_clients, &track, false, HIRES_UPGRADE_WAIT)
             .await
             .map(|(_, source, s)| (source, s));
         let (source, stream_res) = match found {

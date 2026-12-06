@@ -963,8 +963,9 @@ impl LockFreeSink {
             rodio::cpal::BufferSize::Default => 0,
         };
 
-        // ~80 ms lock-free SPSC ring buffer capacity.
-        let cap = ((dev_rate as usize) * (dev_channels as usize) * 80 / 1000).max(2048);
+        // ~250 ms lock-free SPSC ring buffer capacity so Windows timer granularity
+        // (~15.6 ms) and frame-decode bursts never underrun the OS audio callback.
+        let cap = ((dev_rate as usize) * (dev_channels as usize) / 4).max(8192);
         let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(cap);
 
         let stream = match sample_format {
@@ -1030,10 +1031,10 @@ impl Drop for LockFreeSink {
 }
 
 fn pump_samples(mut source: impl Iterator<Item = f32>, producer: &mut rtrb::Producer<f32>, stop: &AtomicBool) {
-    let mut scratch = [0.0f32; 512];
+    let mut scratch = [0.0f32; 2048];
     while !stop.load(Ordering::Acquire) {
         let avail = producer.slots().min(scratch.len());
-        if avail == 0 {
+        if avail < 256 {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
@@ -1206,7 +1207,7 @@ impl Output {
                 return false;
             }
         };
-        status.latency_ms.store(buffer_ms + 80 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
+        status.latency_ms.store(buffer_ms + 250 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
         log::info!("audio: lock-free cpal+rtrb output device {:?} at {} Hz", id, dev_rate);
         self.sink = Some(sink);
         self.device = id;
