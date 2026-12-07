@@ -11,6 +11,8 @@ pub enum GlobalKey {
     VolumeUp,
     VolumeDown,
     Like,
+    DesktopLyrics,
+    CycleEq,
 }
 
 pub struct HotkeysManager {
@@ -57,6 +59,8 @@ impl HotkeysManager {
                     let _ = win::RegisterHotKey(std::ptr::null_mut(), 4, mods, win::VK_UP);
                     let _ = win::RegisterHotKey(std::ptr::null_mut(), 5, mods, win::VK_DOWN);
                     let _ = win::RegisterHotKey(std::ptr::null_mut(), 6, mods, win::VK_L);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 7, mods, win::VK_D);
+                    let _ = win::RegisterHotKey(std::ptr::null_mut(), 8, mods, win::VK_E);
                 }
 
                 while unsafe { win::GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
@@ -68,6 +72,8 @@ impl HotkeysManager {
                             4 => Some(GlobalKey::VolumeUp),
                             5 => Some(GlobalKey::VolumeDown),
                             6 => Some(GlobalKey::Like),
+                            7 => Some(GlobalKey::DesktopLyrics),
+                            8 => Some(GlobalKey::CycleEq),
                             _ => None,
                         };
                         if let Some(k) = key {
@@ -79,7 +85,7 @@ impl HotkeysManager {
                 }
 
                 unsafe {
-                    for id in 1..=6 {
+                    for id in 1..=8 {
                         win::UnregisterHotKey(std::ptr::null_mut(), id);
                     }
                 }
@@ -140,6 +146,8 @@ mod win {
     pub const VK_UP: u32 = 0x26;
     pub const VK_RIGHT: u32 = 0x27;
     pub const VK_DOWN: u32 = 0x28;
+    pub const VK_D: u32 = 0x44;
+    pub const VK_E: u32 = 0x45;
     pub const VK_L: u32 = 0x4C;
 
     #[repr(C)]

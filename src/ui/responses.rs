@@ -84,6 +84,22 @@ impl App {
                         self.apply(super::Action::Like(t.clone(), like));
                     }
                 }
+                crate::hotkeys::GlobalKey::DesktopLyrics => {
+                    self.desktop_lyrics = !self.desktop_lyrics;
+                    self.toast(if self.desktop_lyrics { "Desktop lyrics on" } else { "Desktop lyrics off" });
+                }
+                crate::hotkeys::GlobalKey::CycleEq => {
+                    let presets = &crate::audio::eq::PRESETS;
+                    let cur = presets.iter().position(|(_, g)| *g == self.eq_gains);
+                    let next = match cur {
+                        Some(i) if self.eq_on => (i + 1) % presets.len(),
+                        _ => 0,
+                    };
+                    self.eq_on = true;
+                    self.eq_gains = presets[next].1;
+                    self.set_eq();
+                    self.toast(format!("EQ: {}", presets[next].0));
+                }
             }
         }
         let connect_cmds: Vec<crate::connect::ConnectCmd> = self.connect.as_ref().map_or_else(Vec::new, |c| {
