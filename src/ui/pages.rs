@@ -2683,6 +2683,33 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
     // ↑/↓ through the list: the song asks the addons in this order, so an addon moved
     // up is asked first (the same priority the sources list above orders by).
     let mut swap = None;
+    if !app.hires_sources.is_empty() && filter_show(ui, "Bitchord addon test all") {
+        ui.horizontal(|ui| {
+            let any_running = app.hires_sources.iter().any(|s| {
+                let key = s.trim();
+                !key.is_empty() && app.hires_tests.get(key).is_some_and(|slot| matches!(*slot.lock().unwrap(), Some(None)))
+            });
+            if any_running {
+                ui.spinner();
+                ui.label(RichText::new("Testing all addons…").font(theme::regular(12.0)).color(theme::text_faint()));
+            } else if pill(ui, "Test all", None, false).clicked() {
+                for raw in &app.hires_sources {
+                    let link = raw.trim().to_owned();
+                    if link.is_empty() {
+                        continue;
+                    }
+                    let slot = app.hires_tests.entry(link.clone()).or_default().clone();
+                    *slot.lock().unwrap() = Some(None);
+                    let http = app.backend.http();
+                    app.backend.spawn(async move {
+                        let health = crate::hires::probe_link(&link, &http).await;
+                        *slot.lock().unwrap() = Some(Some((health.good(), health.message().to_owned())));
+                    });
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
     for i in 0..app.hires_sources.len() {
         let link = app.hires_sources[i].trim().to_owned();
         // One addon: switch, field, Test and × are one unit in a search.
@@ -2722,6 +2749,12 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
             }
         });
         hires_test_line(app, ui, &link);
+        if !link.is_empty()
+            && let Some((ok, status_label)) = crate::hires::host_status(&link)
+        {
+            let color = if ok { theme::GREEN } else { Color32::from_rgb(235, 130, 80) };
+            ui.label(RichText::new(format!("Status: {status_label}")).font(theme::regular(11.5)).color(color));
+        }
         ui.add_space(6.0);
     }
     if let Some((a, b)) = swap {
@@ -3437,6 +3470,10 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
                 // A bundle (Settings › Appearance) set this too; a hand change isn't one.
                 app.visual = theme::VisualPreset::Custom;
             }
+        });
+        divider(ui);
+        setting_row(ui, "Floating lyrics pill", Some("Show the current synced lyric line as a compact frosted pill above the Floating Glass Player Dock while browsing."), |ui| {
+            toggle(ui, &mut app.dock_lyrics_pill, "Floating lyrics pill");
         });
         divider(ui);
         // Offsets: seconds taken off the lyrics clock, as the extension's dock sets them.

@@ -478,6 +478,7 @@ impl Client {
     /// search, and is healthy the moment it does — which is why a failed manifest read
     /// is given the second opinion before it's called a fault.
     pub async fn probe(&self, http: &reqwest::Client) -> Health {
+        let t0 = std::time::Instant::now();
         let url = match self.endpoint(&["manifest.json"], &[]) {
             Ok(url) => url,
             Err(e) => return Health::Rejected(format!("{e:#}")),
@@ -495,14 +496,16 @@ impl Client {
         match manifest {
             Ok((name, auth)) => {
                 if auth {
+                    record_host_status(&self.host(), false, "401 bitchordAuth".to_owned());
                     return Health::Rejected(AUTH_DESKTOP_MSG.to_owned());
                 }
                 // A manifest alone is only half an answer: what the player does with a
                 // source is search it, so the probe asks for one ordinary word.
                 match probe_search(http, &self.base).await {
                     Ok(n) => {
+                        let ms = t0.elapsed().as_millis();
                         let suffix = if n == 1 { "result" } else { "results" };
-                        Health::Ok(format!("{} · search works{}", name.unwrap_or_else(|| self.host()), (n > 0).then(|| format!(" · {n} {suffix}")).unwrap_or_default()))
+                        Health::Ok(format!("{} · {ms} ms · search works{}", name.unwrap_or_else(|| self.host()), (n > 0).then(|| format!(" · {n} {suffix}")).unwrap_or_default()))
                     }
                     Err(e) => Health::Rejected(format!("search failed: {e:#}")),
                 }
@@ -512,10 +515,14 @@ impl Client {
                 // An auth-protected addon (or one that guards even its manifest) says
                 // so in its answer; that's a verdict, not a server having a bad minute.
                 if reason.contains(AUTH_DESKTOP_MSG) {
+                    record_host_status(&self.host(), false, "401 bitchordAuth".to_owned());
                     return Health::Rejected(reason);
                 }
                 match probe_search(http, &self.base).await {
-                    Ok(n) => Health::Ok(format!("No manifest · search works · {n} result{}", if n == 1 { "" } else { "s" })),
+                    Ok(n) => {
+                        let ms = t0.elapsed().as_millis();
+                        Health::Ok(format!("No manifest · {ms} ms · search works · {n} result{}", if n == 1 { "" } else { "s" }))
+                    }
                     // Transport trouble (timeout, connect) is a server having a bad
                     // minute; anything the server itself answered is the addon being wrong.
                     // get_json maps the transport errors to words, not reqwest types.
@@ -1168,6 +1175,21 @@ const VERSION_WORDS: &[&str] = &[
 static HOST_BACKOFF: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+/// Latest observed HTTP status + latency per addon host for Settings diagnostics.
+static HOST_STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (bool, String)>>> = std::sync::LazyLock::new(Default::default);
+
+fn record_host_status(host: &str, ok: bool, label: String) {
+    if !host.is_empty() {
+        HOST_STATUS.lock().unwrap().insert(host.to_ascii_lowercase(), (ok, label));
+    }
+}
+
+/// Latest live status badge `(ok, label)` for an addon URL, if any request has run.
+pub fn host_status(link: &str) -> Option<(bool, String)> {
+    let host = url::Url::parse(link.trim()).ok()?.host_str()?.to_ascii_lowercase();
+    HOST_STATUS.lock().unwrap().get(&host).cloned()
+}
+
 pub(crate) fn retry_after_delay(headers: &reqwest::header::HeaderMap, status: reqwest::StatusCode) -> Option<Duration> {
     if status != reqwest::StatusCode::TOO_MANY_REQUESTS && status != reqwest::StatusCode::SERVICE_UNAVAILABLE {
         return None;
@@ -1195,12 +1217,18 @@ async fn get_json(http: &reqwest::Client, url: &str, timeout: Duration) -> anyho
     // Twice at most: a refusal is asked again under the release line's agent, which the
     // addon does answer, and a second refusal is the addon's real answer to us.
     for attempt in 0..2 {
-        let response = http.get(url).timeout(timeout).header("Accept", "application/json").header("User-Agent", agent()).send().await.map_err(addon_err)?;
+        let t0 = std::time::Instant::now();
+        let response = http.get(url).timeout(timeout).header("Accept", "application/json").header("User-Agent", agent()).send().await.map_err(|e| {
+            record_host_status(&host, false, "unreachable".to_owned());
+            addon_err(e)
+        })?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
+            record_host_status(&host, false, "404 not found".to_owned());
             anyhow::bail!("not found");
         }
         if let Some(delay) = retry_after_delay(response.headers(), status) {
+            record_host_status(&host, false, format!("{} rate-limited", status.as_u16()));
             if !host.is_empty() {
                 HOST_BACKOFF.lock().unwrap().insert(host.clone(), std::time::Instant::now() + delay);
             }
@@ -1215,25 +1243,36 @@ async fn get_json(http: &reqwest::Client, url: &str, timeout: Duration) -> anyho
                     use_release_agent();
                     continue;
                 }
+                record_host_status(&host, false, "403 forbidden".to_owned());
                 anyhow::bail!("the addon doesn't answer this app");
             }
             // BitChord addon auth answers 401 (503 while its verifier can't load keys)
             // with a JSON body naming itself; say what that means rather than "HTTP 401".
             let body = response.text().await.unwrap_or_default();
             if let Some(msg) = auth_answer(&body) {
+                record_host_status(&host, false, "401 bitchordAuth".to_owned());
                 anyhow::bail!("{} {msg}", AUTH_DESKTOP_MSG);
             }
             // Other addons guard themselves behind a sign-in on their own site and point
             // at it ("login":"/auth/discord/login"): they work once the listener has
             // signed in there and pasted the personal link that comes out of it.
             if let Some(login_url) = login_url(url, &body) {
+                record_host_status(&host, false, "401 login required".to_owned());
                 anyhow::bail!("this addon needs your own sign-in link: open {login_url} in a browser, sign in, and paste the link it gives you here");
             }
-            anyhow::bail!("HTTP {}", status.as_u16());
+            let code = status.as_u16();
+            let badge = if code >= 500 { format!("{code} down") } else { format!("HTTP {code}") };
+            record_host_status(&host, false, badge);
+            anyhow::bail!("HTTP {code}");
         }
-        let bytes = response.bytes().await.map_err(addon_err)?;
+        let bytes = response.bytes().await.map_err(|e| {
+            record_host_status(&host, false, "unreachable".to_owned());
+            addon_err(e)
+        })?;
         anyhow::ensure!(!bytes.is_empty(), "the addon answered with nothing");
-        return Ok(serde_json::from_slice(&bytes)?);
+        let parsed: Value = serde_json::from_slice(&bytes)?;
+        record_host_status(&host, true, format!("200 OK · {} ms", t0.elapsed().as_millis()));
+        return Ok(parsed);
     }
     anyhow::bail!("the addon doesn't answer this app")
 }
