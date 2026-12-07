@@ -1758,7 +1758,7 @@ pub(super) fn audio_badge_width(ui: &Ui, app: &App, small: bool) -> f32 {
 
 /// The quality mark — a glyph and the stream's name, tinted with the theme — drawn at
 /// `at`; a click opens its details. Returns how much room it took.
-pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -> f32 {
+pub(super) fn audio_badge(app: &mut App, ui: &mut Ui, at: egui::Pos2, small: bool) -> f32 {
     if app.audio_info.is_none() && app.upgrading_quality {
         // A background upgrade at work: the wave pulses while the addons are asked.
         let font = badge_font(small);
@@ -1815,7 +1815,10 @@ pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -
         }
         ui.painter().galley(pos2(x, at.y + (h - g.size().y) / 2.0), g, ink);
     }
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, &info));
+    if resp.clicked() || app.output_devices.is_empty() {
+        app.output_devices = crate::audio::output_devices();
+    }
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(app, ui, &info));
     w
 }
 
@@ -1828,7 +1831,7 @@ pub(super) fn audio_badge_icon_width(app: &App, small: bool) -> f32 {
     glyph_side(small) * quality_mark_aspect(info.atmos)
 }
 
-pub(super) fn audio_badge_icon(app: &App, ui: &mut Ui, center: egui::Pos2, small: bool) {
+pub(super) fn audio_badge_icon(app: &mut App, ui: &mut Ui, center: egui::Pos2, small: bool) {
     if app.audio_info.is_none() && app.upgrading_quality {
         let gh = glyph_side(small);
         let now = ui.input(|i| i.time);
@@ -1850,11 +1853,14 @@ pub(super) fn audio_badge_icon(app: &App, ui: &mut Ui, center: egui::Pos2, small
     let accent = app.accent_color();
     let tint = theme::with_alpha(accent, 0.85 + 0.15 * hover);
     paint_quality_icon(ui, center, gh, info.atmos, tint, true);
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, &info));
+    if resp.clicked() || app.output_devices.is_empty() {
+        app.output_devices = crate::audio::output_devices();
+    }
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(app, ui, &info));
 }
 
-/// What the stream is: its source, format and the numbers under those.
-fn audio_info_menu(ui: &mut Ui, info: &crate::hires::Info) {
+/// What the stream is: its source, format, live DSP signal path, and quick device switcher.
+fn audio_info_menu(app: &mut App, ui: &mut Ui, info: &crate::hires::Info) {
     ui.set_width(300.0);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     ui.add_space(4.0);
@@ -1904,7 +1910,64 @@ fn audio_info_menu(ui: &mut Ui, info: &crate::hires::Info) {
     if info.duration_ms > 0 {
         info_row(ui, "Duration", &super::fmt_time((info.duration_ms / 1000) as u32));
     }
+    menu_divider(ui);
+    menu_caption(ui, "SIGNAL PATH");
+    let norm_label = match (app.normalize, app.audio.status.norm_applied_db()) {
+        (crate::audio::Normalize::Off, _) => "Off".to_owned(),
+        (lvl, Some(db)) => format!("{} ({db:+.1} dB)", lvl.label()),
+        (lvl, None) => lvl.label().to_owned(),
+    };
+    info_row(ui, "Normalization", &norm_label);
+    let eq_active = app.eq_on && app.eq_gains.iter().any(|&g| g.abs() > 0.05);
+    info_row(ui, "Equalizer", if eq_active { "10-Band EQ active" } else if app.eq_on { "Flat (0 dB)" } else { "Bypassed" });
+    info_row(ui, "Peak limiter", if app.eq_no_clip { "Active (soft clip)" } else { "Off" });
+    let rate_hz = app.audio.status.output_rate_hz();
+    let mode = if app.audio.status.exclusive.load(std::sync::atomic::Ordering::Relaxed) { "Exclusive" } else { "Shared" };
+    let out_str = if rate_hz > 0 {
+        format!("{mode} · {} ({} ms)", rate_text(rate_hz), app.audio.status.latency_ms())
+    } else {
+        mode.to_owned()
+    };
+    info_row(ui, "Output", &out_str);
+
+    menu_divider(ui);
+    menu_caption(ui, "OUTPUT DEVICE");
+    let default_label = super::system_device_label();
+    let mut pick: Option<Option<(String, String)>> = None;
+    let accent = app.accent_color();
+    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+        if device_option_row(ui, default_label, app.output_device.is_none(), accent).clicked() {
+            pick = Some(None);
+            ui.close();
+        }
+        for d in &app.output_devices {
+            let active = app.output_device.as_ref().is_some_and(|(id, _)| *id == d.id);
+            if device_option_row(ui, &d.name, active, accent).clicked() {
+                pick = Some(Some((d.id.clone(), d.name.clone())));
+                ui.close();
+            }
+        }
+    });
+    if let Some(pick) = pick {
+        app.audio.send(crate::audio::AudioCmd::SetDevice(pick.as_ref().map(|(id, _)| id.clone())));
+        app.output_device = pick;
+    }
     ui.add_space(6.0);
+}
+
+fn device_option_row(ui: &mut Ui, label: &str, active: bool, accent: Color32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.0)), 6.0, theme::glass(0.10));
+    }
+    let color = if active { theme::text() } else { theme::text_dim() };
+    if active {
+        widgets::icon_at(ui, pos2(r.left() + 16.0, r.center().y), icon::CHECK, 11.0, accent);
+    }
+    let g = widgets::galley(ui, label, if active { theme::semibold(12.5) } else { theme::regular(12.5) }, color, r.width() - 40.0);
+    ui.painter().galley(pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, color);
+    resp
 }
 
 fn info_row(ui: &mut Ui, label: &str, value: &str) {

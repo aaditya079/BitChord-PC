@@ -105,6 +105,8 @@ pub struct AudioStatus {
     spectrum: [AtomicU32; spectrum::BANDS],
     /// How far the output device runs behind the position (its buffer), in ms.
     latency_ms: AtomicU32,
+    /// Actual OS output sample rate in Hz once LockFreeSink opens; 0 before first open.
+    pub output_rate_hz: AtomicU32,
     /// Crossfade length in ms; 0 = off.
     crossfade_ms: AtomicU32,
     /// The equalizer's settings, applied to everything on its way to the device.
@@ -132,6 +134,19 @@ impl AudioStatus {
 
     pub fn position(&self) -> Duration {
         Duration::from_millis(self.position_ms.load(Ordering::Relaxed))
+    }
+
+    pub fn output_rate_hz(&self) -> u32 {
+        self.output_rate_hz.load(Ordering::Relaxed)
+    }
+
+    pub fn latency_ms(&self) -> u32 {
+        self.latency_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn norm_applied_db(&self) -> Option<f32> {
+        let v = f32::from_bits(self.norm_db.load(Ordering::Relaxed));
+        v.is_finite().then_some(v)
     }
 
     /// Position extrapolated to now while playing, so progress moves smoothly between
@@ -1208,6 +1223,7 @@ impl Output {
             }
         };
         status.latency_ms.store(buffer_ms + 250 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
+        status.output_rate_hz.store(dev_rate, Ordering::Relaxed);
         log::info!("audio: lock-free cpal+rtrb output device {:?} at {} Hz", id, dev_rate);
         self.sink = Some(sink);
         self.device = id;
