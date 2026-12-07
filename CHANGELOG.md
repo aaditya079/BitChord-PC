@@ -2,6 +2,16 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.4.3] - 2026-12-07
+
+### Added
+- **Signal Path Popover & Quick Output Device Switcher** (`src/audio.rs`, `src/ui/nowplaying.rs`): Clicking the quality badge now shows the live DSP chain (Normalization dB, 10-band EQ, Peak Limiter, Shared/Exclusive output mode, live sample rate, and latency) plus an inline audio output device switcher.
+- **Standalone Desktop Lyrics Window** (`src/ui/desktop_lyrics.rs`, `src/ui/pages.rs`, `src/ui/palette.rs`): Borderless, translucent, always-on-top desktop lyrics bar showing current and upcoming synced lines with click-through lock support.
+- **Floating Lyrics Pill** (`src/ui/shell.rs`, `src/ui/pages.rs`): Compact frosted synced-lyrics pill above the Floating Glass Player Dock while browsing.
+- **Source Health & "Test all" Diagnostics** (`src/hires.rs`, `src/ui/pages.rs`): Live per-addon HTTP status & latency badges (`200 OK`, `401 bitchordAuth`, `429 rate-limited`, `502/503 down`) and a **Test all** action under **Settings › Music sources**.
+- **Custom Last.fm API Key & Pano Scrobbler Helper** (`src/lastfm.rs`, `src/ui/integrations.rs`, `src/ui/pages.rs`): Vault-backed custom Last.fm API key/secret support, clear `error 26` guidance, and a 1-click Pano Scrobbler SMTC install/releases helper.
+- **New Global Hotkeys** (`src/hotkeys.rs`, `src/ui/responses.rs`): Added `Ctrl+Alt+D` (toggle desktop lyrics window) and `Ctrl+Alt+E` (cycle EQ presets).
+
 ## [2.4.2] - 2026-12-06
 
 ### Fixed
