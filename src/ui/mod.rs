@@ -475,6 +475,8 @@ pub struct App {
     lastfm_api_key_draft: String,
     lastfm_secret_draft: String,
     lastfm_custom_open: bool,
+    pano_busy: Arc<AtomicBool>,
+    pano_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     /// The play generation Last.fm last heard about, and whether it was scrobbled.
     scrobble: Option<(u64, bool)>,
     /// ListenBrainz scrobbling.
@@ -1210,6 +1212,8 @@ impl App {
             lastfm_api_key_draft: crate::lastfm::custom_credentials().as_ref().map(|(k, _)| k.clone()).unwrap_or_default(),
             lastfm_secret_draft: crate::lastfm::custom_credentials().as_ref().map(|(_, s)| s.clone()).unwrap_or_default(),
             lastfm_custom_open: crate::lastfm::custom_credentials().is_some(),
+            pano_busy: Default::default(),
+            pano_result: Default::default(),
             scrobble: None,
             listenbrainz_user: crate::listenbrainz::user(),
             listenbrainz_token_draft: String::new(),
@@ -2286,6 +2290,7 @@ impl eframe::App for App {
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
         self.sync_lastfm();
+        self.sync_pano(ctx);
         self.sync_listenbrainz();
         self.sync_server_queue(ctx, now);
         self.tick_updates(ctx, now);

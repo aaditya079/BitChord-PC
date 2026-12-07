@@ -360,6 +360,53 @@ impl App {
         self.scrobble = None;
     }
 
+    pub(super) fn sync_pano(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.pano_result.lock().unwrap().take() else { return };
+        match r {
+            Ok(msg) => self.toast(msg),
+            Err(msg) => {
+                ctx.open_url(egui::OpenUrl::new_tab("https://github.com/kawaiiDango/pano-scrobbler/releases"));
+                self.toast(msg);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn install_pano_scrobbler(&mut self) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if self.pano_busy.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (busy, result, backend) = (self.pano_busy.clone(), self.pano_result.clone(), self.backend.clone());
+        self.backend.spawn(async move {
+            let outcome = tokio::task::spawn_blocking(|| {
+                let out = std::process::Command::new("winget")
+                    .args(["install", "-e", "--id", "kawaiiDango.pano-scrobbler", "--accept-source-agreements", "--accept-package-agreements"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                match out {
+                    Ok(o) => {
+                        let text = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).to_lowercase();
+                        if o.status.success() {
+                            Ok("Pano Scrobbler installed! Open it, sign in to Last.fm, and enable BitChord.".to_owned())
+                        } else if text.contains("already installed") || text.contains("no available upgrade") {
+                            Ok("Pano Scrobbler is already installed! Open it, sign in to Last.fm, and enable BitChord.".to_owned())
+                        } else {
+                            Err("Winget couldn't install Pano Scrobbler — opened the GitHub releases page.".to_owned())
+                        }
+                    }
+                    Err(_) => Err("Winget not found — opened the Pano Scrobbler GitHub releases page.".to_owned()),
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err("Install task failed — opened the Pano Scrobbler GitHub releases page.".to_owned()));
+            *result.lock().unwrap() = Some(outcome);
+            busy.store(false, Ordering::Relaxed);
+            backend.wake();
+        });
+    }
+
     pub(super) fn sync_listenbrainz(&mut self) {
         let result = self.listenbrainz_result.lock().unwrap().take();
         if let Some(r) = result {

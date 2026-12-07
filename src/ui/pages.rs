@@ -3932,6 +3932,27 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         if lf_disconnect {
             app.lastfm_sign_out();
         }
+        if app.lastfm_user.is_none() {
+            let pano_busy = app.pano_busy.load(Ordering::Relaxed);
+            let pano_desc = if pano_busy {
+                "Installing Pano Scrobbler via winget..."
+            } else {
+                "Free Last.fm workaround: reads BitChord's system media controls (SMTC) with no Last.fm API key required."
+            };
+            setting_row(ui, "Pano Scrobbler (Free Last.fm)", Some(pano_desc), |ui| {
+                if pano_busy {
+                    ui.spinner();
+                } else {
+                    if pill(ui, "Releases", None, false).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/kawaiiDango/pano-scrobbler/releases"));
+                    }
+                    #[cfg(windows)]
+                    if pill(ui, "Install", None, false).clicked() {
+                        app.install_pano_scrobbler();
+                    }
+                }
+            });
+        }
 
         let lb_busy = app.listenbrainz_busy.load(Ordering::Relaxed);
         let lb_desc = match &app.listenbrainz_user {
