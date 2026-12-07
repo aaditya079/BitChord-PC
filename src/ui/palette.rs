@@ -49,6 +49,7 @@ enum Act {
     Repeat,
     Like,
     Lyrics,
+    DesktopLyrics,
     Queue,
     Mini,
     FullScreen,
@@ -195,6 +196,7 @@ fn entries(app: &App) -> Vec<Entry> {
             add(Group::Actions, act(Act::Like), if app.liked.contains(&t.id) { "Remove like" } else { "Like this song" }, "", icon::HEART);
         }
         add(Group::Actions, act(Act::Lyrics), "Lyrics and now playing", "L", icon::MIC_VOCAL);
+        add(Group::Actions, act(Act::DesktopLyrics), "Desktop lyrics window", "", icon::MIC_VOCAL);
         let (label, glyph) = if app.fullscreen { ("Leave full screen", icon::SHRINK) } else { ("Full screen", icon::EXPAND) };
         add(Group::Actions, act(Act::FullScreen), label, "F", glyph);
     }
@@ -490,6 +492,7 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
                 app.actions.push(Action::Like(t, like));
             },
             Act::Lyrics => app.toggle_lyrics(),
+            Act::DesktopLyrics => app.desktop_lyrics = !app.desktop_lyrics,
             Act::Queue => app.toggle_queue(),
             Act::Mini => app.actions.push(Action::Mini(!app.mini.target())),
             Act::FullScreen => {

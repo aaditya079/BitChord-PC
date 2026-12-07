@@ -3476,6 +3476,16 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
             toggle(ui, &mut app.dock_lyrics_pill, "Floating lyrics pill");
         });
         divider(ui);
+        setting_row(ui, "Desktop lyrics window", Some("Open a standalone, always-on-top translucent lyrics bar on your desktop that stays visible over other apps."), |ui| {
+            toggle(ui, &mut app.desktop_lyrics, "Desktop lyrics window");
+        });
+        if app.desktop_lyrics {
+            divider(ui);
+            setting_row(ui, "Lock desktop lyrics click-through", Some("Let mouse clicks pass straight through the desktop lyrics window (useful while gaming or browsing)."), |ui| {
+                toggle(ui, &mut app.desktop_lyrics_locked, "Lock desktop lyrics click-through");
+            });
+        }
+        divider(ui);
         // Offsets: seconds taken off the lyrics clock, as the extension's dock sets them.
         for (title, desc, which) in [
             ("Timing offset", "Shift all lyrics later (+) or earlier (−).", 0),

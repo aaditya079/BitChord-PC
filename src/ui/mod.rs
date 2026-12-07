@@ -6,6 +6,7 @@
 mod account;
 mod actions;
 mod collections;
+mod desktop_lyrics;
 mod comments;
 mod dev;
 mod dialogs;
@@ -902,6 +903,10 @@ pub struct App {
     lyrics_full_rate: bool,
     /// Show the current synced lyric line as a floating pill above the player dock.
     dock_lyrics_pill: bool,
+    /// Standalone always-on-top desktop lyrics window.
+    desktop_lyrics: bool,
+    /// Lock the desktop lyrics window for mouse click-through.
+    desktop_lyrics_locked: bool,
     lyric_prefs: lyric_prefs::Prefs,
     lyric_view: karaoke::View,
     lyric_clock: lyric_prefs::Clock,
@@ -1509,6 +1514,8 @@ impl App {
             show_trans: get("show_trans").is_none_or(|v| v == "1"),
             lyrics_full_rate: get("lyrics_full_rate").is_some_and(|v| v == "1"),
             dock_lyrics_pill: get("dock_lyrics_pill").is_none_or(|v| v == "1"),
+            desktop_lyrics: get("desktop_lyrics").is_some_and(|v| v == "1"),
+            desktop_lyrics_locked: get("desktop_lyrics_locked").is_some_and(|v| v == "1"),
             lyric_prefs: lyric_prefs::Prefs::load(&get),
             lyric_view: Default::default(),
             lyric_clock: Default::default(),
@@ -2565,6 +2572,7 @@ impl eframe::App for App {
         } else {
             dev_screenshot(&ctx, now);
         }
+        desktop_lyrics::draw(self, &ctx);
     }
 
     /// Dev hook: `YTM_FAKE_POINTER=x,y` parks a synthetic pointer there, for testing
@@ -2762,6 +2770,8 @@ impl eframe::App for App {
         storage.set_string("show_trans", b(self.show_trans));
         storage.set_string("lyrics_full_rate", b(self.lyrics_full_rate));
         storage.set_string("dock_lyrics_pill", b(self.dock_lyrics_pill));
+        storage.set_string("desktop_lyrics", b(self.desktop_lyrics));
+        storage.set_string("desktop_lyrics_locked", b(self.desktop_lyrics_locked));
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);
