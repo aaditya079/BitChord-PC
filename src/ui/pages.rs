@@ -3879,10 +3879,12 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Connections", None, None, |ui| {
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
+        let has_custom = crate::lastfm::custom_credentials().is_some();
         let desc = match &app.lastfm_user {
             Some(name) => format!("Scrobbling what you play to {name}'s profile."),
             None if busy => "Allow BitChord on the Last.fm page that opened in your browser.".to_owned(),
-            None => "Scrobble what you play to your Last.fm profile.".to_owned(),
+            None if has_custom => "Scrobble to Last.fm using your custom API key.".to_owned(),
+            None => "Scrobble to Last.fm (built-in key suspended; use a custom key or ListenBrainz).".to_owned(),
         };
         let (mut lf_connect, mut lf_disconnect) = (false, false);
         setting_row(ui, "Last.fm", Some(&desc), |ui| {
@@ -3891,9 +3893,39 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             } else if busy {
                 ui.spinner();
             } else {
+                if pill(ui, "Custom key", None, app.lastfm_custom_open || has_custom).clicked() {
+                    app.lastfm_custom_open = !app.lastfm_custom_open;
+                }
                 lf_connect = pill(ui, "Connect", None, false).clicked();
             }
         });
+        if app.lastfm_user.is_none() && !busy && app.lastfm_custom_open {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.lastfm_api_key_draft)
+                        .hint_text("API key...")
+                        .desired_width(150.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.lastfm_secret_draft)
+                        .hint_text("Shared secret...")
+                        .desired_width(150.0)
+                        .password(true),
+                );
+                if pill(ui, "Save", None, false).clicked() {
+                    match crate::lastfm::set_custom_credentials(&app.lastfm_api_key_draft, &app.lastfm_secret_draft) {
+                        Ok(()) => app.toast("Saved custom Last.fm API key"),
+                        Err(e) => app.toast(format!("{e}")),
+                    }
+                }
+                if has_custom && pill(ui, "Clear", None, false).clicked() {
+                    crate::lastfm::clear_custom_credentials();
+                    app.lastfm_api_key_draft.clear();
+                    app.lastfm_secret_draft.clear();
+                    app.toast("Cleared custom Last.fm API key");
+                }
+            });
+        }
         if lf_connect {
             app.lastfm_sign_in();
         }

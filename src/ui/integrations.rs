@@ -301,7 +301,12 @@ impl App {
                     self.lastfm_user = Some(name);
                     self.scrobble = None;
                 }
-                Err(e) => self.toast(format!("Last.fm sign-in failed: {e}")),
+                Err(e) => {
+                    if e.contains("error 26") {
+                        self.lastfm_custom_open = true;
+                    }
+                    self.toast(format!("Last.fm sign-in failed: {e}"));
+                }
             }
         }
         if self.lastfm_user.is_none() {

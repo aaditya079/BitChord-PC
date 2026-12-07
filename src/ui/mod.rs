@@ -472,6 +472,9 @@ pub struct App {
     lastfm_user: Option<String>,
     lastfm_busy: Arc<AtomicBool>,
     lastfm_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
+    lastfm_api_key_draft: String,
+    lastfm_secret_draft: String,
+    lastfm_custom_open: bool,
     /// The play generation Last.fm last heard about, and whether it was scrobbled.
     scrobble: Option<(u64, bool)>,
     /// ListenBrainz scrobbling.
@@ -1204,6 +1207,9 @@ impl App {
             lastfm_user: crate::lastfm::user(),
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
+            lastfm_api_key_draft: crate::lastfm::custom_credentials().as_ref().map(|(k, _)| k.clone()).unwrap_or_default(),
+            lastfm_secret_draft: crate::lastfm::custom_credentials().as_ref().map(|(_, s)| s.clone()).unwrap_or_default(),
+            lastfm_custom_open: crate::lastfm::custom_credentials().is_some(),
             scrobble: None,
             listenbrainz_user: crate::listenbrainz::user(),
             listenbrainz_token_draft: String::new(),

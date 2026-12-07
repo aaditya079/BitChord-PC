@@ -14,10 +14,17 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const API_KEY: &str = "f66d99b311f6d58e14be93a8a6cd8893";
-const SECRET: &str = "403541d654c21a4fcd515c9b3eb474d9";
+const DEFAULT_API_KEY: &str = match option_env!("BITCHORD_LASTFM_API_KEY") {
+    Some(k) => k,
+    None => "f66d99b311f6d58e14be93a8a6cd8893",
+};
+const DEFAULT_SECRET: &str = match option_env!("BITCHORD_LASTFM_SECRET") {
+    Some(s) => s,
+    None => "403541d654c21a4fcd515c9b3eb474d9",
+};
 const ROOT: &str = "https://ws.audioscrobbler.com/2.0/";
 const VAULT: &str = "lastfm";
+const VAULT_APP: &str = "lastfm_app";
 /// Last.fm takes up to 50 scrobbles per request.
 const BATCH: usize = 50;
 /// How long to wait for the user to allow access in the browser.
@@ -41,23 +48,59 @@ struct Session {
 
 struct State {
     session: Option<Session>,
+    credentials: Option<(String, String)>,
     data_dir: PathBuf,
     queue: Vec<Scrobble>,
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State { session: None, data_dir: PathBuf::new(), queue: Vec::new() }));
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State { session: None, credentials: None, data_dir: PathBuf::new(), queue: Vec::new() }));
 /// One send at a time, so a queued scrobble never goes out twice.
 static SENDING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
 
-/// Load the saved session and any scrobbles still waiting to be sent.
+/// Load the saved session, custom API credentials (if any), and queued scrobbles.
 pub fn init(data_dir: &Path) {
     let session = crate::vault::get(VAULT, data_dir).and_then(|b| {
         let s = String::from_utf8(b).ok()?;
         let (name, key) = s.split_once('\n')?;
         Some(Session { name: name.to_owned(), key: key.to_owned() })
     });
+    let credentials = crate::vault::get(VAULT_APP, data_dir).and_then(|b| {
+        let s = String::from_utf8(b).ok()?;
+        let (api_key, secret) = s.split_once('\n')?;
+        let (api_key, secret) = (api_key.trim(), secret.trim());
+        (!api_key.is_empty() && !secret.is_empty()).then(|| (api_key.to_owned(), secret.to_owned()))
+    });
     let queue = std::fs::read(data_dir.join("lastfm_queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    *STATE.lock().unwrap() = State { session, data_dir: data_dir.to_owned(), queue };
+    *STATE.lock().unwrap() = State { session, credentials, data_dir: data_dir.to_owned(), queue };
+}
+
+/// Custom `(api_key, secret)` configured by the user, if any.
+pub fn custom_credentials() -> Option<(String, String)> {
+    STATE.lock().unwrap().credentials.clone()
+}
+
+/// Save a custom Last.fm API key and shared secret in the vault.
+pub fn set_custom_credentials(api_key: &str, secret: &str) -> anyhow::Result<()> {
+    let (api_key, secret) = (api_key.trim(), secret.trim());
+    anyhow::ensure!(!api_key.is_empty() && !secret.is_empty(), "Both API key and shared secret are required");
+    let data_dir = STATE.lock().unwrap().data_dir.clone();
+    crate::vault::set(VAULT_APP, &data_dir, format!("{api_key}\n{secret}").as_bytes())?;
+    STATE.lock().unwrap().credentials = Some((api_key.to_owned(), secret.to_owned()));
+    Ok(())
+}
+
+/// Remove custom Last.fm API credentials and revert to the built-in key.
+pub fn clear_custom_credentials() {
+    let mut st = STATE.lock().unwrap();
+    st.credentials = None;
+    crate::vault::delete(VAULT_APP, &st.data_dir);
+}
+
+fn active_credentials() -> (String, String, bool) {
+    if let Some((k, s)) = STATE.lock().unwrap().credentials.clone() {
+        return (k, s, true);
+    }
+    (DEFAULT_API_KEY.to_owned(), DEFAULT_SECRET.to_owned(), false)
 }
 
 /// The signed-in Last.fm user.
@@ -73,12 +116,23 @@ pub fn sign_out() {
     crate::vault::delete(VAULT, &st.data_dir);
 }
 
+fn map_auth_error(e: anyhow::Error, is_custom: bool) -> anyhow::Error {
+    if code(&e) == Some(26) {
+        if is_custom {
+            return anyhow::anyhow!("Your custom Last.fm API key was suspended or rejected (error 26). Check your key/secret or use ListenBrainz.");
+        }
+        return anyhow::anyhow!("Last.fm suspended the built-in API key (error 26). Enter a custom API key & secret below, or use ListenBrainz for free.");
+    }
+    e
+}
+
 /// Ask the user to allow ytm-rs on last.fm (in their browser) and wait until they do.
 /// Returns the account name.
 pub async fn sign_in(http: &reqwest::Client) -> anyhow::Result<String> {
-    let token = call(http, "auth.getToken", &[], None, false).await?;
+    let (api_key, _, is_custom) = active_credentials();
+    let token = call(http, "auth.getToken", &[], None, false).await.map_err(|e| map_auth_error(e, is_custom))?;
     let token = token["token"].as_str().ok_or_else(|| anyhow::anyhow!("no token from Last.fm"))?.to_owned();
-    open_browser(&format!("https://www.last.fm/api/auth/?api_key={API_KEY}&token={token}"));
+    open_browser(&format!("https://www.last.fm/api/auth/?api_key={api_key}&token={token}"));
     let t0 = std::time::Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -95,7 +149,7 @@ pub async fn sign_in(http: &reqwest::Client) -> anyhow::Result<String> {
             // 14: not allowed yet.
             Err(e) if code(&e) == Some(14) && t0.elapsed() < SIGN_IN_WAIT => {}
             Err(e) if code(&e) == Some(14) => anyhow::bail!("Last.fm wasn't allowed in time"),
-            Err(e) => return Err(e),
+            Err(e) => return Err(map_auth_error(e, is_custom)),
         }
     }
 }
@@ -195,7 +249,7 @@ impl std::fmt::Display for ApiError {
 impl std::error::Error for ApiError {}
 
 /// md5 of every parameter as name+value, sorted by name, then the secret.
-fn signature(params: &[(&str, &str)]) -> String {
+fn signature(params: &[(&str, &str)], secret: &str) -> String {
     let mut sorted = params.to_vec();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
     let mut h = Md5::new();
@@ -203,17 +257,18 @@ fn signature(params: &[(&str, &str)]) -> String {
         h.update(k.as_bytes());
         h.update(v.as_bytes());
     }
-    h.update(SECRET.as_bytes());
+    h.update(secret.as_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 async fn call(http: &reqwest::Client, method: &str, params: &[(&str, &str)], sk: Option<&str>, post: bool) -> anyhow::Result<Value> {
-    let mut all = vec![("method", method), ("api_key", API_KEY)];
+    let (api_key, secret, _) = active_credentials();
+    let mut all = vec![("method", method), ("api_key", api_key.as_str())];
     all.extend_from_slice(params);
     if let Some(sk) = sk {
         all.push(("sk", sk));
     }
-    let sig = signature(&all);
+    let sig = signature(&all, &secret);
     all.push(("api_sig", &sig));
     all.push(("format", "json"));
     let req = if post { http.post(ROOT).form(&all) } else { http.get(ROOT).query(&all) };
@@ -244,10 +299,19 @@ mod tests {
 
     #[test]
     fn signature_sorts_params_and_appends_the_secret() {
-        let sig = signature(&[("method", "auth.getToken"), ("api_key", API_KEY)]);
+        let sig = signature(&[("method", "auth.getToken"), ("api_key", DEFAULT_API_KEY)], DEFAULT_SECRET);
         let mut h = Md5::new();
-        h.update(format!("api_key{API_KEY}methodauth.getToken{SECRET}"));
+        h.update(format!("api_key{DEFAULT_API_KEY}methodauth.getToken{DEFAULT_SECRET}"));
         let want: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(sig, want);
+    }
+
+    #[test]
+    fn map_auth_error_explains_error_26() {
+        let err = map_auth_error(ApiError(26, "API Key Suspended".into()).into(), false);
+        assert!(err.to_string().contains("error 26"));
+        assert!(err.to_string().contains("ListenBrainz"));
+        let custom_err = map_auth_error(ApiError(26, "API Key Suspended".into()).into(), true);
+        assert!(custom_err.to_string().contains("custom Last.fm API key"));
     }
 }
