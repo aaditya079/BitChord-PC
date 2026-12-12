@@ -30,6 +30,7 @@ mod presence;
 mod queue;
 mod responses;
 mod row_drag;
+mod settings_pages;
 mod shell;
 mod sorts;
 mod storage;

@@ -225,6 +225,13 @@ impl ConnectServer {
                 .ok();
         }
 
+        let mdns_running = Arc::clone(&running);
+        if let IpAddr::V4(v4) = lan_ip
+            && !v4.is_loopback()
+        {
+            mdns::spawn(mdns_running, v4, port);
+        }
+
         Some(Self {
             cmd_rx,
             state_tx,
@@ -1603,5 +1610,250 @@ mod tests {
 
         let parsed: ConnectCmd = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, cmd);
+    }
+
+    #[test]
+    fn test_mdns_announcement_packet_encodes_records() {
+        let ip = Ipv4Addr::new(192, 168, 1, 42);
+        let pkt = mdns::build_announcement(ip, 7474, 120);
+        // Header: ID=0, Flags=0x8400 (QR=1, AA=1), QDCOUNT=0, ANCOUNT=4
+        assert!(pkt.len() > 40);
+        assert_eq!(&pkt[2..4], &[0x84, 0x00]);
+        assert_eq!(u16::from_be_bytes([pkt[4], pkt[5]]), 0);
+        assert_eq!(u16::from_be_bytes([pkt[6], pkt[7]]), 4);
+        // Contains service label, TXT key, port 7474 (0x1D32), and IPv4 octets
+        assert!(pkt.windows(17).any(|w| w == b"_bitchord-connect"));
+        assert!(pkt.windows(3).any(|w| w == b"v=1"));
+        assert!(pkt.windows(2).any(|w| w == 7474u16.to_be_bytes()));
+        assert!(pkt.ends_with(&[192, 168, 1, 42]));
+    }
+
+    #[test]
+    fn test_mdns_goodbye_uses_zero_ttl() {
+        let pkt = mdns::build_announcement(Ipv4Addr::new(10, 0, 0, 5), 7474, 0);
+        assert!(pkt.windows(4).any(|w| w == [0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn test_mdns_query_matching() {
+        let mut query = vec![
+            0x00, 0x00, // ID
+            0x00, 0x00, // Standard query
+            0x00, 0x01, // QDCOUNT = 1
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        mdns::write_qname(&mut query, mdns::SERVICE_TYPE);
+        query.extend_from_slice(&12u16.to_be_bytes()); // PTR
+        query.extend_from_slice(&1u16.to_be_bytes()); // IN
+        assert!(mdns::matches_query(&query));
+
+        let mut other = vec![
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        mdns::write_qname(&mut other, "_googlecast._tcp.local.");
+        other.extend_from_slice(&12u16.to_be_bytes());
+        other.extend_from_slice(&1u16.to_be_bytes());
+        assert!(!mdns::matches_query(&other));
+
+        // Truncated / malformed packets must never panic
+        assert!(!mdns::matches_query(&[]));
+        assert!(!mdns::matches_query(&[0u8; 12]));
+    }
+}
+
+/// Pure-std mDNS / DNS-SD announcer & responder for `_bitchord-connect._tcp.local.`.
+mod mdns {
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    pub(super) const SERVICE_TYPE: &str = "_bitchord-connect._tcp.local.";
+    const DNSSD_META: &str = "_services._dns-sd._udp.local.";
+    const INSTANCE_NAME: &str = "BitChord PC._bitchord-connect._tcp.local.";
+    const HOST_NAME: &str = "bitchord-pc.local.";
+    const MDNS_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+    const MDNS_PORT: u16 = 5353;
+
+    pub(super) fn spawn(running: Arc<AtomicBool>, lan_ip: Ipv4Addr, port: u16) {
+        let _ = std::thread::Builder::new()
+            .name("bitchord-mdns".into())
+            .spawn(move || run(running, lan_ip, port));
+    }
+
+    fn bind_socket(lan_ip: Ipv4Addr) -> Option<(UdpSocket, bool)> {
+        let (sock, bound_5353) = match UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)) {
+            Ok(s) => (s, true),
+            Err(_) => (UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).ok()?, false),
+        };
+        let _ = sock.set_multicast_loop_v4(true);
+        let _ = sock.set_multicast_ttl_v4(255);
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+        if bound_5353 {
+            let _ = sock.join_multicast_v4(&MDNS_ADDR, &lan_ip);
+        }
+        Some((sock, bound_5353))
+    }
+
+    fn run(running: Arc<AtomicBool>, lan_ip: Ipv4Addr, port: u16) {
+        let Some((sock, bound_5353)) = bind_socket(lan_ip) else {
+            return;
+        };
+        let mcast = SocketAddr::V4(SocketAddrV4::new(MDNS_ADDR, MDNS_PORT));
+        let announce = build_announcement(lan_ip, port, 120);
+
+        // Initial announcement burst
+        let _ = sock.send_to(&announce, mcast);
+        std::thread::sleep(Duration::from_millis(250));
+        if running.load(Ordering::Relaxed) {
+            let _ = sock.send_to(&announce, mcast);
+        }
+
+        let mut last_announce = Instant::now();
+        let mut buf = [0u8; 1500];
+        while running.load(Ordering::Relaxed) {
+            if bound_5353 {
+                if let Ok((len, _peer)) = sock.recv_from(&mut buf)
+                    && matches_query(&buf[..len])
+                {
+                    let _ = sock.send_to(&announce, mcast);
+                    last_announce = Instant::now();
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            if last_announce.elapsed() >= Duration::from_secs(30) {
+                let _ = sock.send_to(&announce, mcast);
+                last_announce = Instant::now();
+            }
+        }
+
+        // Goodbye packet (TTL = 0)
+        let goodbye = build_announcement(lan_ip, port, 0);
+        let _ = sock.send_to(&goodbye, mcast);
+    }
+
+    pub(super) fn write_qname(out: &mut Vec<u8>, name: &str) {
+        for label in name.trim_end_matches('.').split('.') {
+            let bytes = label.as_bytes();
+            if bytes.is_empty() || bytes.len() > 63 {
+                continue;
+            }
+            out.push(bytes.len() as u8);
+            out.extend_from_slice(bytes);
+        }
+        out.push(0);
+    }
+
+    fn write_rr_header(out: &mut Vec<u8>, name: &str, rtype: u16, rclass: u16, ttl: u32, rdlen: u16) {
+        write_qname(out, name);
+        out.extend_from_slice(&rtype.to_be_bytes());
+        out.extend_from_slice(&rclass.to_be_bytes());
+        out.extend_from_slice(&ttl.to_be_bytes());
+        out.extend_from_slice(&rdlen.to_be_bytes());
+    }
+
+    pub(super) fn build_announcement(lan_ip: Ipv4Addr, port: u16, ttl: u32) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(256);
+        // DNS Header: ID=0, Flags=0x8400 (Response + Authoritative), QD=0, AN=4, NS=0, AR=0
+        pkt.extend_from_slice(&[0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]);
+
+        // 1. PTR: _bitchord-connect._tcp.local. -> BitChord PC._bitchord-connect._tcp.local.
+        let mut ptr_rdata = Vec::new();
+        write_qname(&mut ptr_rdata, INSTANCE_NAME);
+        write_rr_header(&mut pkt, SERVICE_TYPE, 12, 0x0001, ttl, ptr_rdata.len() as u16);
+        pkt.extend_from_slice(&ptr_rdata);
+
+        // 2. SRV: BitChord PC._bitchord-connect._tcp.local. -> port + bitchord-pc.local.
+        let mut srv_rdata = Vec::new();
+        srv_rdata.extend_from_slice(&0u16.to_be_bytes()); // priority
+        srv_rdata.extend_from_slice(&0u16.to_be_bytes()); // weight
+        srv_rdata.extend_from_slice(&port.to_be_bytes());
+        write_qname(&mut srv_rdata, HOST_NAME);
+        write_rr_header(&mut pkt, INSTANCE_NAME, 33, 0x8001, ttl, srv_rdata.len() as u16);
+        pkt.extend_from_slice(&srv_rdata);
+
+        // 3. TXT: v=1, proto=bitchord-connect-v1, path=/connect/pair
+        let mut txt_rdata = Vec::new();
+        for entry in ["v=1", "proto=bitchord-connect-v1", "path=/connect/pair"] {
+            txt_rdata.push(entry.len() as u8);
+            txt_rdata.extend_from_slice(entry.as_bytes());
+        }
+        write_rr_header(&mut pkt, INSTANCE_NAME, 16, 0x8001, ttl, txt_rdata.len() as u16);
+        pkt.extend_from_slice(&txt_rdata);
+
+        // 4. A: bitchord-pc.local. -> lan_ip
+        write_rr_header(&mut pkt, HOST_NAME, 1, 0x8001, ttl, 4);
+        pkt.extend_from_slice(&lan_ip.octets());
+
+        pkt
+    }
+
+    pub(super) fn matches_query(pkt: &[u8]) -> bool {
+        if pkt.len() < 12 || (pkt[2] & 0x80) != 0 {
+            return false;
+        }
+        let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+        let mut pos = 12;
+        for _ in 0..qdcount.min(32) {
+            let Some((name, next)) = read_qname(pkt, pos) else {
+                return false;
+            };
+            if next + 4 > pkt.len() {
+                return false;
+            }
+            pos = next + 4; // skip QTYPE + QCLASS
+            let lower = name.to_ascii_lowercase();
+            if lower == SERVICE_TYPE.trim_end_matches('.')
+                || lower == DNSSD_META.trim_end_matches('.')
+                || lower == INSTANCE_NAME.trim_end_matches('.')
+                || lower == HOST_NAME.trim_end_matches('.')
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn read_qname(pkt: &[u8], start: usize) -> Option<(String, usize)> {
+        let mut labels = Vec::new();
+        let mut pos = start;
+        let mut jumped = false;
+        let mut end_pos = start;
+        let mut steps = 0usize;
+
+        while pos < pkt.len() && steps < 64 {
+            steps += 1;
+            let len = pkt[pos];
+            if len == 0 {
+                if !jumped {
+                    end_pos = pos + 1;
+                }
+                return Some((labels.join("."), end_pos));
+            }
+            if (len & 0xC0) == 0xC0 {
+                if pos + 1 >= pkt.len() {
+                    return None;
+                }
+                if !jumped {
+                    end_pos = pos + 2;
+                    jumped = true;
+                }
+                let offset = (((len & 0x3F) as usize) << 8) | (pkt[pos + 1] as usize);
+                if offset >= pkt.len() {
+                    return None;
+                }
+                pos = offset;
+                continue;
+            }
+            let label_len = len as usize;
+            pos += 1;
+            if pos + label_len > pkt.len() {
+                return None;
+            }
+            labels.push(String::from_utf8_lossy(&pkt[pos..pos + label_len]).into_owned());
+            pos += label_len;
+        }
+        None
     }
 }
