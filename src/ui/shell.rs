@@ -853,15 +853,20 @@ fn paint_dock_lyrics_pill(app: &mut App, ui: &mut Ui, cap: Rect) {
     }
     let offset = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     let pos_ms = ((app.audio.status.position().as_secs_f64() + offset) * 1000.0).round().max(0.0) as i32;
-    let Some(line) = lyrics.lines.iter().rfind(|l| !l.instrumental && l.start <= pos_ms && !l.text.trim().is_empty()) else {
+    let Some((idx, line)) = lyrics
+        .lines
+        .iter()
+        .enumerate()
+        .rfind(|(_, l)| !l.instrumental && l.start <= pos_ms && !l.text.trim().is_empty())
+    else {
         return;
     };
     let text = line.text.trim();
     let max_w = (cap.width() - 24.0).max(140.0);
     let font = theme::semibold(12.5);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), theme::text());
-    let text_w = galley.size().x.min(max_w - 40.0);
-    let pill_w = (text_w + 40.0).clamp(120.0, max_w);
+    let fg = theme::text();
+    let galley = widgets::galley(ui, text, font, fg, max_w - 40.0);
+    let pill_w = (galley.size().x + 40.0).clamp(120.0, max_w);
     let pill_h = 28.0;
     let pill_rect = Rect::from_min_size(pos2(cap.center().x - pill_w / 2.0, cap.top() - pill_h - 8.0), vec2(pill_w, pill_h));
 
@@ -873,13 +878,16 @@ fn paint_dock_lyrics_pill(app: &mut App, ui: &mut Ui, cap: Rect) {
     ui.painter().rect_stroke(pill_rect, pill_h / 2.0, egui::Stroke::new(1.0, theme::glass(0.18 + 0.12 * h)), egui::StrokeKind::Inside);
     icon_at(ui, pos2(pill_rect.left() + 14.0, pill_rect.center().y), icon::MUSIC, 12.0, app.accent_color());
     let text_pos = pos2(pill_rect.left() + 26.0, pill_rect.center().y - galley.size().y / 2.0);
-    text_at(ui, text_pos, text, font, theme::text(), pill_w - 38.0);
+    ui.painter().galley(text_pos, galley, fg);
     if resp.clicked() {
         app.np_open = true;
         app.np_tab = super::NpTab::Lyrics;
     }
-    if app.playing() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+    if app.playing()
+        && let Some(next) = lyrics.lines[(idx + 1)..].iter().find(|l| !l.instrumental && !l.text.trim().is_empty())
+    {
+        let wait_ms = (next.start - pos_ms).clamp(50, 2000) as u64;
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(wait_ms));
     }
 }
 

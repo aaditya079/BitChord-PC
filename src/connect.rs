@@ -158,73 +158,68 @@ impl ConnectServer {
         let srv_pin = Arc::new(pin.clone());
         let srv_pin_for_thread = Arc::clone(&srv_pin);
         let srv_rl = Arc::clone(&rate_limiter);
-        std::thread::Builder::new()
-            .name("bitchord-cross-control".into())
-            .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        log::error!("failed to create tokio runtime for BitChord Connect: {e}");
-                        return;
+        let serve = async move {
+            let listener = match TcpListener::from_std(std_listener) {
+                Ok(l) => l,
+                Err(e) => {
+                    log::error!("failed to convert std listener for BitChord Connect: {e}");
+                    return;
+                }
+            };
+            log::info!("BitChord Connect running at {log_url}");
+
+            while srv_running.load(Ordering::Relaxed) {
+                let (stream, peer) = tokio::select! {
+                    _ = shutdown_rx.changed() => break,
+                    res = listener.accept() => match res {
+                        Ok(res) => res,
+                        Err(e) => {
+                            if !srv_running.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            log::debug!("accept error in connect: {e}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
                     }
                 };
 
-                rt.block_on(async move {
-                    let listener = match TcpListener::from_std(std_listener) {
-                        Ok(l) => l,
-                        Err(e) => {
-                            log::error!("failed to convert std listener for BitChord Connect: {e}");
-                            return;
-                        }
-                    };
-                    log::info!("BitChord Connect running at {log_url}");
+                let srv_running_conn = Arc::clone(&srv_running);
+                let cmd_tx_conn = cmd_tx.clone();
+                let state_tx_conn = srv_state_tx.clone();
+                let client_count_conn = Arc::clone(&srv_clients);
+                let latest_state_conn = Arc::clone(&srv_latest_for_thread);
+                let pin_conn = Arc::clone(&srv_pin_for_thread);
+                let rl_conn = Arc::clone(&srv_rl);
 
-                    while srv_running.load(Ordering::Relaxed) {
-                        let (stream, peer) = tokio::select! {
-                            _ = shutdown_rx.changed() => break,
-                            res = listener.accept() => match res {
-                                Ok(res) => res,
-                                Err(e) => {
-                                    if !srv_running.load(Ordering::Relaxed) {
-                                        break;
-                                    }
-                                    log::debug!("accept error in connect: {e}");
-                                    tokio::time::sleep(Duration::from_millis(50)).await;
-                                    continue;
-                                }
-                            }
-                        };
-
-                        let srv_running_conn = Arc::clone(&srv_running);
-                        let cmd_tx_conn = cmd_tx.clone();
-                        let state_tx_conn = srv_state_tx.clone();
-                        let client_count_conn = Arc::clone(&srv_clients);
-                        let latest_state_conn = Arc::clone(&srv_latest_for_thread);
-                        let pin_conn = Arc::clone(&srv_pin_for_thread);
-                        let rl_conn = Arc::clone(&srv_rl);
-
-                        tokio::spawn(async move {
-                            handle_connection(
-                                stream,
-                                peer,
-                                srv_running_conn,
-                                cmd_tx_conn,
-                                state_tx_conn,
-                                client_count_conn,
-                                latest_state_conn,
-                                pin_conn,
-                                rl_conn,
-                            )
-                            .await;
-                        });
-                    }
+                tokio::spawn(async move {
+                    handle_connection(
+                        stream,
+                        peer,
+                        srv_running_conn,
+                        cmd_tx_conn,
+                        state_tx_conn,
+                        client_count_conn,
+                        latest_state_conn,
+                        pin_conn,
+                        rl_conn,
+                    )
+                    .await;
                 });
-            })
-            .ok()?;
+            }
+        };
+        if let Some(handle) = crate::backend::runtime_handle() {
+            handle.spawn(serve);
+        } else {
+            std::thread::Builder::new()
+                .name("bitchord-cross-control".into())
+                .spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+                        rt.block_on(serve);
+                    }
+                })
+                .ok();
+        }
 
         Some(Self {
             cmd_rx,

@@ -971,6 +971,12 @@ impl CanvasCache {
     }
 }
 
+static SHARED_RT: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
+
+pub fn runtime_handle() -> Option<tokio::runtime::Handle> {
+    SHARED_RT.get().cloned()
+}
+
 impl Backend {
     pub fn new(
         storage: PathBuf,
@@ -978,11 +984,13 @@ impl Backend {
         audio: AudioHandle,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> anyhow::Result<Self> {
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(workers)
             .thread_name("net")
             .enable_all()
             .build()?;
+        let _ = SHARED_RT.set(rt.handle().clone());
         std::fs::create_dir_all(&storage)?;
         let data_dir = storage;
         let http = crate::proxy::http();

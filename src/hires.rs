@@ -25,7 +25,7 @@ use crate::stream::Format;
 /// release line's agent (`BitChord/v1.x`) and answer `403 UA_BLOCKED` to anything else,
 /// so this build's own name goes first and the release line's is what a refusal falls
 /// back to.
-pub const USER_AGENT: &str = "Bitchord-Desktop-Revived";
+pub const USER_AGENT: &str = "BitChord-PC";
 const RELEASE_AGENT: &str = "BitChord/v1.9";
 /// Set once an addon has refused our own name: it keeps the release line's agent for the
 /// rest of the session instead of being refused on every request.
@@ -430,6 +430,9 @@ impl Client {
         }
         // Some addon URLs only reveal their size once the stream starts; use a placeholder
         // large enough for ranged reads and let the download determine the real end.
+        if size > 0 && size < 1024 {
+            anyhow::bail!("suspiciously small stream ({size} bytes)");
+        }
         if size == 0 {
             log::info!("hi-res: stream size unknown for \"{}\", using ranged placeholder", candidate.title);
             size = UNKNOWN_SIZE;

@@ -313,13 +313,22 @@ impl Updater {
         self.set(State::Checking);
         let this = self.clone();
         std::thread::spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(e) => return this.set(State::Failed(e.to_string())),
+            let shared = crate::backend::runtime_handle();
+            let owned = if shared.is_none() {
+                match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    Ok(rt) => Some(rt),
+                    Err(e) => return this.set(State::Failed(e.to_string())),
+                }
+            } else {
+                None
             };
             loop {
                 let nightly = this.nightly.load(std::sync::atomic::Ordering::Relaxed);
-                let result = rt.block_on(this.run(nightly));
+                let result = match (&shared, &owned) {
+                    (Some(h), _) => h.block_on(this.run(nightly)),
+                    (None, Some(rt)) => rt.block_on(this.run(nightly)),
+                    (None, None) => unreachable!(),
+                };
                 // The channel changed while this ran: check again on the new one.
                 if this.nightly.load(std::sync::atomic::Ordering::Relaxed) != nightly {
                     continue;
@@ -455,7 +464,10 @@ impl Updater {
                             }
 
         let expected = expected_sha256.ok_or_else(|| anyhow::anyhow!("update release {version} is missing a SHA-256 checksum"))?;
-        verify_file_sha256(&path, &expected)?;
+        if let Err(e) = verify_file_sha256(&path, &expected).and_then(|_| verify_magic_bytes(&path)) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
         // Old downloads are no longer needed.
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
             for e in rd.flatten() {
@@ -498,27 +510,33 @@ impl Updater {
         if portable_dir().is_some() {
             return swap_exe(installer, exe, relaunch);
         }
-        // Update the copy that's running: an all-users install lives under Program Files
-        // (and the installer will ask for admin rights); otherwise it's per-user.
+        // Stage the installer in %TEMP%\bitchord-update outside the user profile app dir,
+        // and pass paths via environment variables with `cmd /D /V:OFF /C`.
+        let stage_dir = std::env::temp_dir().join("bitchord-update");
+        let _ = std::fs::create_dir_all(&stage_dir);
+        let staged = stage_dir.join(installer.file_name().unwrap_or_else(|| std::ffi::OsStr::new("bitchord-setup.exe")));
+        let launch_bin = if std::fs::copy(installer, &staged).is_ok() { staged } else { installer.to_path_buf() };
+
         let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
         let scope = if program_files.is_some_and(|p| exe.starts_with(p)) { "/ALLUSERS" } else { "/CURRENTUSER" };
-        // Give this process time to save and fully exit before the installer replaces
-        // it: under /VERYSILENT the installer's Restart Manager closes whatever is
-        // still holding files, and one caught mid-save leaves app.ron half-written
-        // (which reads at the next launch as settings wiped). Five beats of slack.
-        let mut script = format!(
-            "ping -n 6 127.0.0.1 >NUL & \"{}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope}",
-            installer.display()
-        );
+        let mut script = "ping -n 6 127.0.0.1 >NUL & \"%BITCHORD_UPDATER_BIN%\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART %BITCHORD_UPDATER_SCOPE%".to_owned();
         if relaunch {
-            script += &format!(" & start \"\" \"{}\" {}", exe.display(), crate::deeplink::RELAUNCH_FLAG);
+            script += " & start \"\" \"%BITCHORD_UPDATER_EXE%\" %BITCHORD_UPDATER_FLAG%";
         }
         if std::env::var_os("YTM_UPDATE_DRYRUN").is_some() {
-            log::info!("update (dry run): cmd /C {script}");
+            log::info!("update (dry run): cmd /D /V:OFF /C {script}");
             return;
         }
-        log::info!("update: installing {}", installer.display());
-        run_detached(&script);
+        log::info!("update: installing {}", launch_bin.display());
+        run_detached_win(
+            &script,
+            &[
+                ("BITCHORD_UPDATER_BIN", launch_bin.as_os_str()),
+                ("BITCHORD_UPDATER_EXE", exe.as_os_str()),
+                ("BITCHORD_UPDATER_SCOPE", std::ffi::OsStr::new(scope)),
+                ("BITCHORD_UPDATER_FLAG", std::ffi::OsStr::new(crate::deeplink::RELAUNCH_FLAG)),
+            ],
+        );
     }
 }
 
@@ -543,7 +561,13 @@ fn swap_exe(new: &Path, exe: &Path, relaunch: bool) {
     log::info!("update: replaced {}", exe.display());
     if relaunch {
         // Once this process has saved and exited.
-        run_detached(&format!("ping -n 3 127.0.0.1 >NUL & start \"\" \"{}\" {}", exe.display(), crate::deeplink::RELAUNCH_FLAG));
+        run_detached_win(
+            "ping -n 3 127.0.0.1 >NUL & start \"\" \"%BITCHORD_UPDATER_EXE%\" %BITCHORD_UPDATER_FLAG%",
+            &[
+                ("BITCHORD_UPDATER_EXE", exe.as_os_str()),
+                ("BITCHORD_UPDATER_FLAG", std::ffi::OsStr::new(crate::deeplink::RELAUNCH_FLAG)),
+            ],
+        );
     }
 }
 
@@ -664,24 +688,44 @@ fn unzip_exe(zip: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(exe)
 }
 
-/// Run a cmd script detached and windowless, so it outlives this process.
-fn run_detached(script: &str) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        if let Err(e) = std::process::Command::new("cmd").arg("/C").raw_arg(script).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn() {
-            log::warn!("update: couldn't run the update: {e}");
-        }
+fn verify_magic_bytes(path: &Path) -> anyhow::Result<()> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut hdr = [0u8; 4];
+    let n = f.read(&mut hdr)?;
+    anyhow::ensure!(n >= 2, "downloaded update is empty");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "exe" => anyhow::ensure!(&hdr[..2] == b"MZ", "downloaded .exe lacks MZ header"),
+        "zip" => anyhow::ensure!(&hdr[..4] == b"PK\x03\x04", "downloaded .zip lacks PK header"),
+        "gz" | "tgz" => anyhow::ensure!(hdr[..2] == [0x1f, 0x8b], "downloaded archive lacks gzip header"),
+        _ => {}
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own process group, so it isn't taken down with this one.
-        if let Err(e) = std::process::Command::new("sh").arg("-c").arg(script).process_group(0).spawn() {
-            log::warn!("update: couldn't run the update: {e}");
-        }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_detached_win(script: &str, envs: &[(&str, &std::ffi::OsStr)]) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/D", "/V:OFF", "/C"]).raw_arg(script);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    if let Err(e) = cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn() {
+        log::warn!("update: couldn't run the update: {e}");
+    }
+}
+
+/// Run a shell script detached and windowless, so it outlives this process.
+#[cfg(unix)]
+fn run_detached(script: &str) {
+    use std::os::unix::process::CommandExt;
+    // Its own process group, so it isn't taken down with this one.
+    if let Err(e) = std::process::Command::new("sh").arg("-c").arg(script).process_group(0).spawn() {
+        log::warn!("update: couldn't run the update: {e}");
     }
 }
 

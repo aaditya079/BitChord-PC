@@ -14,7 +14,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
         return;
     };
 
-    let (current_line, next_line) = active_lines(app);
+    let (current_line, next_line, wait_ms) = active_lines(app);
     let accent = app.accent_color();
     let locked = app.desktop_lyrics_locked;
     let playing = app.playing();
@@ -136,8 +136,8 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                     );
                 }
             });
-        if playing {
-            vctx.request_repaint_after(std::time::Duration::from_millis(80));
+        if playing && let Some(ms) = wait_ms {
+            vctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
     });
 
@@ -149,15 +149,15 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn active_lines(app: &App) -> (Option<String>, Option<String>) {
+fn active_lines(app: &App) -> (Option<String>, Option<String>, Option<u64>) {
     let Some((id, set)) = &app.lyrics else {
-        return (None, None);
+        return (None, None, None);
     };
     let Some(lyrics) = app.lyric_prefs.choose(id, set).and_then(|p| set.get(p)) else {
-        return (None, None);
+        return (None, None, None);
     };
     if lyrics.sync == crate::lyrics::Sync::None {
-        return (None, None);
+        return (None, None, None);
     }
     let offset = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     let pos_ms = ((app.audio.status.position().as_secs_f64() + offset) * 1000.0).round().max(0.0) as i32;
@@ -168,13 +168,14 @@ fn active_lines(app: &App) -> (Option<String>, Option<String>) {
         .rfind(|(_, l)| !l.instrumental && l.start <= pos_ms && !l.text.trim().is_empty())
         .map(|(i, _)| i);
     let Some(i) = idx else {
-        let first = lyrics.lines.iter().find(|l| !l.instrumental && !l.text.trim().is_empty()).map(|l| l.text.trim().to_owned());
-        return (None, first);
+        let first = lyrics.lines.iter().find(|l| !l.instrumental && !l.text.trim().is_empty());
+        let wait = first.map(|l| (l.start - pos_ms).clamp(50, 2000) as u64);
+        return (None, first.map(|l| l.text.trim().to_owned()), wait);
     };
     let cur = Some(lyrics.lines[i].text.trim().to_owned());
-    let next = lyrics.lines[(i + 1)..]
+    let next_row = lyrics.lines[(i + 1)..]
         .iter()
-        .find(|l| !l.instrumental && !l.text.trim().is_empty())
-        .map(|l| l.text.trim().to_owned());
-    (cur, next)
+        .find(|l| !l.instrumental && !l.text.trim().is_empty());
+    let wait = next_row.map(|l| (l.start - pos_ms).clamp(50, 2000) as u64);
+    (cur, next_row.map(|l| l.text.trim().to_owned()), wait)
 }

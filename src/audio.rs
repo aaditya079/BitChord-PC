@@ -960,6 +960,7 @@ impl LockFreeSink {
     fn open(
         device: &rodio::cpal::Device,
         bridge: Bridge,
+        status: Arc<AudioStatus>,
         on_error: impl FnMut(rodio::cpal::StreamError) + Send + 'static,
         exclusive: bool,
     ) -> Result<(Self, u32, u32), String> {
@@ -990,9 +991,9 @@ impl LockFreeSink {
             rodio::cpal::BufferSize::Default => 0,
         };
 
-        // ~250 ms lock-free SPSC ring buffer capacity so Windows timer granularity
-        // (~15.6 ms) and frame-decode bursts never underrun the OS audio callback.
-        let cap = ((dev_rate as usize) * (dev_channels as usize) / 4).max(8192);
+        // ~75 ms lock-free SPSC ring buffer capacity paired with high-res waitable timer
+        // pacing on Windows for snappy seek/lyric/pause response without underruns.
+        let cap = ((dev_rate as usize) * (dev_channels as usize) * 3 / 40).max(4096);
         let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(cap);
 
         let stream = match sample_format {
@@ -1032,14 +1033,14 @@ impl LockFreeSink {
             .name("audio-feeder".into())
             .spawn(move || {
                 if bridge_channels == dev_channels && bridge_rate == dev_rate {
-                    pump_samples(bridge, &mut producer, &stop_flag);
+                    pump_samples(bridge, &mut producer, &stop_flag, &status);
                 } else {
                     let resampled = rodio::source::UniformSourceIterator::new(
                         bridge,
                         std::num::NonZero::new(dev_channels.max(1)).unwrap(),
                         std::num::NonZero::new(dev_rate.max(1)).unwrap(),
                     );
-                    pump_samples(resampled, &mut producer, &stop_flag);
+                    pump_samples(resampled, &mut producer, &stop_flag, &status);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -1057,11 +1058,75 @@ impl Drop for LockFreeSink {
     }
 }
 
-fn pump_samples(mut source: impl Iterator<Item = f32>, producer: &mut rtrb::Producer<f32>, stop: &AtomicBool) {
+#[cfg(windows)]
+struct HiResTimer {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl HiResTimer {
+    fn new() -> Option<Self> {
+        use windows::Win32::System::Threading::{CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW};
+        const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        }.ok()?;
+        (!handle.is_invalid()).then_some(Self { handle })
+    }
+
+    fn sleep_2ms(&self) {
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
+        // Relative time in 100-ns intervals (negative = relative): -20_000 = 2 ms.
+        let due: i64 = -20_000;
+        let ok = unsafe { SetWaitableTimer(self.handle, &due, 0, None, None, false) }.is_ok();
+        if ok {
+            unsafe {
+                let _ = WaitForSingleObject(self.handle, 20);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HiResTimer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+fn pump_samples(mut source: impl Iterator<Item = f32>, producer: &mut rtrb::Producer<f32>, stop: &AtomicBool, status: &AudioStatus) {
     let mut scratch = [0.0f32; 2048];
+    #[cfg(windows)]
+    let timer = HiResTimer::new();
+    let mut silent_chunks: u32 = 0;
     while !stop.load(Ordering::Acquire) {
+        let playing = status.playing.load(Ordering::Relaxed);
+        if !playing {
+            silent_chunks = silent_chunks.saturating_add(1);
+            if silent_chunks > 10 {
+                // Park feeder while paused so it burns ~0% CPU instead of pumping silence.
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+        } else {
+            silent_chunks = 0;
+        }
         let avail = producer.slots().min(scratch.len());
         if avail < 256 {
+            #[cfg(windows)]
+            if let Some(t) = &timer {
+                t.sleep_2ms();
+                continue;
+            }
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
@@ -1175,7 +1240,7 @@ impl Output {
     }
 
     /// Opens the picked device, or the default one. False if there's none to open.
-    fn open(&mut self, tx: Sender<AudioCmd>, status: &AudioStatus) -> bool {
+    fn open(&mut self, tx: Sender<AudioCmd>, status: &Arc<AudioStatus>) -> bool {
         // The old device's stream gives our mixer back when it's dropped.
         self.sink = None;
         self.device = None;
@@ -1224,14 +1289,14 @@ impl Output {
             eq,
             limiter,
         };
-        let (sink, dev_rate, buffer_ms) = match LockFreeSink::open(&device, bridge, on_error, self.exclusive) {
+        let (sink, dev_rate, buffer_ms) = match LockFreeSink::open(&device, bridge, status.clone(), on_error, self.exclusive) {
             Ok(ok) => ok,
             Err(e) => {
                 log::warn!("audio: couldn't open the output device: {e}");
                 return false;
             }
         };
-        status.latency_ms.store(buffer_ms + 250 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
+        status.latency_ms.store(buffer_ms + 75 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
         status.output_rate_hz.store(dev_rate, Ordering::Relaxed);
         log::info!("audio: lock-free cpal+rtrb output device {:?} at {} Hz", id, dev_rate);
         self.sink = Some(sink);

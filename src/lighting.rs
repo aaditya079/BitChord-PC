@@ -197,16 +197,39 @@ fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
         limiter.last_color = Some((r, g, b));
     }
 
-    std::thread::spawn(move || {
-        if let Ok(mut diag) = diagnostics().lock() {
-            diag.last_rgb = Some((r, g, b));
-        }
-
-        #[cfg(windows)]
-        asus_tuf::set_rgb(r, g, b);
-        openrgb::set_rgb(r, g, b);
-        steelseries::set_rgb(r, g, b);
+    type RgbSlot = std::sync::Arc<(Mutex<Option<(u8, u8, u8)>>, std::sync::Condvar)>;
+    static WORKER: OnceLock<RgbSlot> = OnceLock::new();
+    let shared = WORKER.get_or_init(|| {
+        let pair = std::sync::Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        let bg = pair.clone();
+        std::thread::Builder::new()
+            .name("lighting-rgb".into())
+            .spawn(move || {
+                let (lock, cv) = &*bg;
+                loop {
+                    let color = {
+                        let mut guard = lock.lock().unwrap();
+                        while guard.is_none() {
+                            guard = cv.wait(guard).unwrap();
+                        }
+                        guard.take().unwrap()
+                    };
+                    let (r, g, b) = color;
+                    if let Ok(mut diag) = diagnostics().lock() {
+                        diag.last_rgb = Some((r, g, b));
+                    }
+                    #[cfg(windows)]
+                    asus_tuf::set_rgb(r, g, b);
+                    openrgb::set_rgb(r, g, b);
+                    steelseries::set_rgb(r, g, b);
+                }
+            })
+            .ok();
+        pair
     });
+    let (lock, cv) = &**shared;
+    *lock.lock().unwrap() = Some((r, g, b));
+    cv.notify_one();
 }
 
 #[cfg(windows)]
@@ -336,46 +359,56 @@ pub mod asus_tuf {
         };
 
         unsafe {
-            let handle_res = CreateFileW(
-                w!(r"\\.\ATKACPI"),
-                0x80000000 | 0x40000000, // GENERIC_READ | GENERIC_WRITE
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
-                None,
-            );
-            let raw_handle = match handle_res {
-                Ok(h) => h,
-                Err(err) => {
-                    log::warn!("lighting: CreateFileW(\\\\.\\ATKACPI) failed: {err}");
-                    if let Ok(mut diag) = diagnostics().lock() {
-                        diag.asus_tuf = format!("Driver handle error: {err}");
-                    }
-                    return;
-                }
-            };
-
-            if raw_handle == INVALID_HANDLE_VALUE || raw_handle.is_invalid() {
-                if let Ok(mut diag) = diagnostics().lock() {
-                    diag.asus_tuf = "Invalid driver device handle".to_owned();
-                }
-                return;
+            thread_local! {
+                static CACHED_HANDLE: std::cell::RefCell<Option<SafeHandle>> = const { std::cell::RefCell::new(None) };
             }
-            let handle = SafeHandle(raw_handle);
-
-            let mut out_buf = [0u8; 16];
-            let mut returned: u32 = 0;
-            let ok = DeviceIoControl(
-                handle.0,
-                IOCTL_ASUS_ATK,
-                Some(packet.as_ptr() as *const _),
-                packet.len() as u32,
-                Some(out_buf.as_mut_ptr() as *mut _),
-                out_buf.len() as u32,
-                Some(&mut returned),
-                None,
-            );
+            let ok = CACHED_HANDLE.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.is_none() {
+                    let handle_res = CreateFileW(
+                        w!(r"\\.\ATKACPI"),
+                        0x80000000 | 0x40000000, // GENERIC_READ | GENERIC_WRITE
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        None,
+                        OPEN_EXISTING,
+                        FILE_FLAGS_AND_ATTRIBUTES(0),
+                        None,
+                    );
+                    match handle_res {
+                        Ok(h) if h != INVALID_HANDLE_VALUE && !h.is_invalid() => *slot = Some(SafeHandle(h)),
+                        Ok(_) => {
+                            if let Ok(mut diag) = diagnostics().lock() {
+                                diag.asus_tuf = "Invalid driver device handle".to_owned();
+                            }
+                            return Err(windows::core::Error::from_thread());
+                        }
+                        Err(err) => {
+                            log::warn!("lighting: CreateFileW(\\\\.\\ATKACPI) failed: {err}");
+                            if let Ok(mut diag) = diagnostics().lock() {
+                                diag.asus_tuf = format!("Driver handle error: {err}");
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+                let raw = slot.as_ref().unwrap().0;
+                let mut out_buf = [0u8; 16];
+                let mut returned: u32 = 0;
+                let res = DeviceIoControl(
+                    raw,
+                    IOCTL_ASUS_ATK,
+                    Some(packet.as_ptr() as *const _),
+                    packet.len() as u32,
+                    Some(out_buf.as_mut_ptr() as *mut _),
+                    out_buf.len() as u32,
+                    Some(&mut returned),
+                    None,
+                );
+                if res.is_err() {
+                    *slot = None;
+                }
+                res
+            });
 
             if let Err(err) = ok {
                 static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -394,42 +427,133 @@ pub mod asus_tuf {
 
 mod openrgb {
     use super::diagnostics;
-    use std::io::Write;
+    use std::cell::RefCell;
+    use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::time::Duration;
 
-    pub fn set_rgb(r: u8, g: u8, b: u8) {
-        let Ok(addr) = "127.0.0.1:6742".parse::<SocketAddr>() else { return };
-        match TcpStream::connect_timeout(&addr, Duration::from_millis(40)) {
-            Ok(mut stream) => {
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(40)));
-                // OpenRGB protocol packet
-                // Magic: 'ORGB', device_idx: 0, command: 1050 (Set Color), length: 4
-                let mut packet = Vec::with_capacity(20);
-                packet.extend_from_slice(b"ORGB");
-                packet.extend_from_slice(&0u32.to_le_bytes());
-                packet.extend_from_slice(&1050u32.to_le_bytes());
-                packet.extend_from_slice(&4u32.to_le_bytes());
-                packet.push(r);
-                packet.push(g);
-                packet.push(b);
-                packet.push(0);
+    const CMD_REQUEST_CONTROLLER_COUNT: u32 = 0;
+    const CMD_REQUEST_CONTROLLER_DATA: u32 = 1;
+    const CMD_REQUEST_PROTOCOL_VERSION: u32 = 40;
+    const CMD_SET_CLIENT_NAME: u32 = 50;
+    const CMD_RGBCONTROLLER_UPDATELEDS: u32 = 1050;
+    const PROTOCOL_VERSION: u32 = 2;
 
-                if let Err(err) = stream.write_all(&packet) {
-                    log::debug!("lighting: OpenRGB write failed: {err}");
-                    if let Ok(mut diag) = diagnostics().lock() {
-                        diag.openrgb = format!("Write error: {err}");
-                    }
-                } else if let Ok(mut diag) = diagnostics().lock() {
-                    diag.openrgb = format!("Active: Synced RGB({r}, {g}, {b}) to localhost:6742");
-                }
-            }
-            Err(err) => {
-                if let Ok(mut diag) = diagnostics().lock() {
-                    diag.openrgb = format!("Offline ({err})");
-                }
-            }
+    struct Client {
+        stream: TcpStream,
+        controllers: Vec<(u32, usize)>,
+    }
+
+    fn frame(dev_idx: u32, cmd: u32, payload: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(16 + payload.len());
+        pkt.extend_from_slice(b"ORGB");
+        pkt.extend_from_slice(&dev_idx.to_le_bytes());
+        pkt.extend_from_slice(&cmd.to_le_bytes());
+        pkt.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        pkt.extend_from_slice(payload);
+        pkt
+    }
+
+    fn read_packet(stream: &mut TcpStream) -> std::io::Result<(u32, u32, Vec<u8>)> {
+        let mut hdr = [0u8; 16];
+        stream.read_exact(&mut hdr)?;
+        if &hdr[0..4] != b"ORGB" {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid ORGB magic"));
         }
+        let dev_idx = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+        let cmd = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+        let len = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+        if len > 1024 * 1024 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "packet too large"));
+        }
+        let mut payload = vec![0u8; len];
+        stream.read_exact(&mut payload)?;
+        Ok((dev_idx, cmd, payload))
+    }
+
+    pub(super) fn update_leds_payload(led_count: usize, r: u8, g: u8, b: u8) -> Vec<u8> {
+        let count = led_count.clamp(1, 512);
+        let data_size = 2 + count * 4;
+        let mut payload = Vec::with_capacity(4 + data_size);
+        payload.extend_from_slice(&(data_size as u32).to_le_bytes());
+        payload.extend_from_slice(&(count as u16).to_le_bytes());
+        for _ in 0..count {
+            payload.push(r);
+            payload.push(g);
+            payload.push(b);
+            payload.push(0);
+        }
+        payload
+    }
+
+    fn connect() -> Result<Client, String> {
+        let addr: SocketAddr = "127.0.0.1:6742".parse().map_err(|e| format!("{e}"))?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(60)).map_err(|e| format!("{e}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(60)));
+        let _ = stream.set_nodelay(true);
+
+        stream.write_all(&frame(0, CMD_SET_CLIENT_NAME, b"BitChord\0")).map_err(|e| format!("{e}"))?;
+        stream.write_all(&frame(0, CMD_REQUEST_PROTOCOL_VERSION, &PROTOCOL_VERSION.to_le_bytes())).map_err(|e| format!("{e}"))?;
+        let _ = read_packet(&mut stream);
+
+        stream.write_all(&frame(0, CMD_REQUEST_CONTROLLER_COUNT, &[])).map_err(|e| format!("{e}"))?;
+        let (_, _, count_bytes) = read_packet(&mut stream).map_err(|e| format!("{e}"))?;
+        let count = if count_bytes.len() >= 4 {
+            u32::from_le_bytes(count_bytes[0..4].try_into().unwrap()).min(32)
+        } else {
+            0
+        };
+        let mut controllers = Vec::with_capacity(count as usize);
+        for dev_idx in 0..count {
+            let _ = stream.write_all(&frame(dev_idx, CMD_REQUEST_CONTROLLER_DATA, &PROTOCOL_VERSION.to_le_bytes()));
+            let led_count = match read_packet(&mut stream) {
+                Ok((_, _, data)) if data.len() > 16 => 64,
+                _ => 16,
+            };
+            controllers.push((dev_idx, led_count));
+        }
+        Ok(Client { stream, controllers })
+    }
+
+    pub fn set_rgb(r: u8, g: u8, b: u8) {
+        thread_local! {
+            static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+        }
+        CLIENT.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                match connect() {
+                    Ok(c) => *slot = Some(c),
+                    Err(err) => {
+                        if let Ok(mut diag) = diagnostics().lock() {
+                            diag.openrgb = format!("Offline ({err})");
+                        }
+                        return;
+                    }
+                }
+            }
+            let client = slot.as_mut().unwrap();
+            let mut wrote = 0usize;
+            let mut write_err = None;
+            for &(dev_idx, led_count) in &client.controllers {
+                let payload = update_leds_payload(led_count, r, g, b);
+                if let Err(err) = client.stream.write_all(&frame(dev_idx, CMD_RGBCONTROLLER_UPDATELEDS, &payload)) {
+                    write_err = Some(err);
+                    break;
+                }
+                wrote += 1;
+            }
+            if let Some(err) = write_err {
+                *slot = None;
+                log::debug!("lighting: OpenRGB write failed: {err}");
+                if let Ok(mut diag) = diagnostics().lock() {
+                    diag.openrgb = format!("Write error: {err}");
+                }
+            } else if let Ok(mut diag) = diagnostics().lock() {
+                diag.openrgb = format!("Active: Synced RGB({r}, {g}, {b}) to {wrote} device(s)");
+            }
+        });
     }
 }
 
@@ -438,21 +562,32 @@ mod steelseries {
     use std::io::Write;
     use std::net::{SocketAddr, TcpStream};
     use std::path::PathBuf;
+    use std::sync::OnceLock;
     use std::time::Duration;
 
+    fn endpoint() -> Option<(SocketAddr, String)> {
+        static ENDPOINT: OnceLock<Option<(SocketAddr, String)>> = OnceLock::new();
+        ENDPOINT
+            .get_or_init(|| {
+                let program_data = std::env::var("PROGRAMDATA").unwrap_or_else(|_| "C:\\ProgramData".into());
+                let path = PathBuf::from(program_data).join(r"SteelSeries\SteelSeries Engine 3\coreProps.json");
+                let content = std::fs::read_to_string(path).ok()?;
+                let json = serde_json::from_str::<serde_json::Value>(&content).ok()?;
+                let raw_addr = json.get("address").and_then(|a| a.as_str())?;
+                let clean_addr = raw_addr.replace("localhost", "127.0.0.1");
+                let addr = clean_addr.parse::<SocketAddr>().ok()?;
+                Some((addr, clean_addr))
+            })
+            .clone()
+    }
+
     pub fn set_rgb(r: u8, g: u8, b: u8) {
-        let program_data = std::env::var("PROGRAMDATA").unwrap_or_else(|_| "C:\\ProgramData".into());
-        let path = PathBuf::from(program_data).join(r"SteelSeries\SteelSeries Engine 3\coreProps.json");
-        let Ok(content) = std::fs::read_to_string(path) else {
+        let Some((addr, clean_addr)) = endpoint() else {
             if let Ok(mut diag) = diagnostics().lock() {
                 diag.steelseries = "SteelSeries Engine 3 not found".to_owned();
             }
             return;
         };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else { return };
-        let Some(raw_addr) = json.get("address").and_then(|a| a.as_str()) else { return };
-        let clean_addr = raw_addr.replace("localhost", "127.0.0.1");
-        let Ok(addr) = clean_addr.parse::<SocketAddr>() else { return };
 
         match TcpStream::connect_timeout(&addr, Duration::from_millis(40)) {
             Ok(mut stream) => {
