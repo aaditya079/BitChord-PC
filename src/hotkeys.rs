@@ -3,6 +3,7 @@
 
 use crossbeam_channel::Receiver;
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalKey {
     TogglePlay,

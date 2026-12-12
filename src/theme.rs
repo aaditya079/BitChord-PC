@@ -972,6 +972,7 @@ const HEAVIER: &[(&str, [(&str, u32); 2])] = &[
     ("C:\\Windows\\Fonts\\ebrima.ttf", [("C:\\Windows\\Fonts\\ebrimabd.ttf", 0), ("C:\\Windows\\Fonts\\ebrimabd.ttf", 0)]),
 ];
 #[cfg(not(windows))]
+#[allow(dead_code)]
 const HEAVIER: &[(&str, [(&str, u32); 2])] = &[];
 
 #[cfg(target_os = "macos")]

@@ -175,6 +175,7 @@ fn tooltip(song: Option<&str>) -> String {
 
 /// The song line at the top of the menu. The menu is as wide as its widest item, so a
 /// long title would stretch it across the screen; past 60 letters it ends in "…".
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn menu_song(song: &str) -> String {
     cut(song, 60, |_| 1)
 }
