@@ -1921,7 +1921,7 @@ fn audio_info_menu(app: &mut App, ui: &mut Ui, info: &crate::hires::Info) {
     info_row(ui, "Equalizer", if eq_active { "10-Band EQ active" } else if app.eq_on { "Flat (0 dB)" } else { "Bypassed" });
     info_row(ui, "Peak limiter", if app.eq_no_clip { "Active (soft clip)" } else { "Off" });
     let rate_hz = app.audio.status.output_rate_hz();
-    let mode = if app.audio.status.exclusive.load(std::sync::atomic::Ordering::Relaxed) { "High-Rate Shared" } else { "Shared" };
+    let mode = if app.audio.status.exclusive.load(std::sync::atomic::Ordering::Relaxed) { "WASAPI Exclusive" } else { "Shared" };
     let out_str = if rate_hz > 0 {
         format!("{mode} · {} ({} ms)", rate_text(rate_hz), app.audio.status.latency_ms())
     } else {

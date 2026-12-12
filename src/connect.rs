@@ -322,18 +322,45 @@ fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-fn generate_pin() -> String {
+fn csprng_bytes(buf: &mut [u8]) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+        let status = unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status.is_ok() {
+            return;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+            && f.read_exact(buf).is_ok()
+        {
+            return;
+        }
+    }
+    // Last-resort fallback only if OS CSPRNG is somehow unavailable
     use std::hash::{BuildHasher, Hasher};
-    let h = std::collections::hash_map::RandomState::new().build_hasher().finish();
-    format!("{:04}", 1000 + (h % 9000))
+    for chunk in buf.chunks_mut(8) {
+        let w = std::collections::hash_map::RandomState::new().build_hasher().finish().to_le_bytes();
+        chunk.copy_from_slice(&w[..chunk.len()]);
+    }
+}
+
+fn generate_pin() -> String {
+    let mut b = [0u8; 4];
+    csprng_bytes(&mut b);
+    let n = u32::from_le_bytes(b);
+    format!("{:04}", 1000 + (n % 9000))
 }
 
 fn generate_bearer_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
+    let mut b = [0u8; 32];
+    csprng_bytes(&mut b);
     let mut out = String::with_capacity(64);
-    for _ in 0..4 {
-        let w = std::collections::hash_map::RandomState::new().build_hasher().finish();
-        out.push_str(&format!("{w:016x}"));
+    for byte in b {
+        out.push_str(&format!("{byte:02x}"));
     }
     out
 }

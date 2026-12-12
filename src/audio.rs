@@ -948,13 +948,18 @@ fn show_norm(status: &AudioStatus, shared: Option<&Shared>) {
     status.norm_db.store(total_db.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
 }
 
-/// Lock-free real-time output sink backed by `cpal` + `rtrb` SPSC ring buffer.
-/// The OS audio callback performs zero heap allocations and zero mutex locks.
+/// Lock-free real-time output sink backed by `cpal` (or WASAPI exclusive `IAudioClient`)
+/// and an `rtrb` SPSC ring buffer. The OS audio callback/render thread performs zero
+/// heap allocations and zero mutex locks.
 struct LockFreeSink {
-    _stream: rodio::cpal::Stream,
+    _stream: Option<rodio::cpal::Stream>,
     stop: Arc<AtomicBool>,
     feeder: Option<std::thread::JoinHandle<()>>,
+    render: Option<std::thread::JoinHandle<()>>,
 }
+
+#[cfg(target_os = "windows")]
+type ExclusiveOpen = Result<(LockFreeSink, u32, u32), (String, Bridge)>;
 
 impl LockFreeSink {
     fn open(
@@ -965,22 +970,26 @@ impl LockFreeSink {
         exclusive: bool,
     ) -> Result<(Self, u32, u32), String> {
         #[cfg(target_os = "windows")]
-        let chosen = if exclusive {
-            device
-                .supported_output_configs()
-                .ok()
-                .and_then(|configs| configs.max_by_key(|c| c.max_sample_rate()))
-                .map(|best| best.with_max_sample_rate())
-                .map_or_else(|| device.default_output_config(), Ok)
+        let bridge = if exclusive {
+            match Self::open_wasapi_exclusive(bridge, status.clone()) {
+                Ok(Ok(res)) => {
+                    status.exclusive.store(true, Ordering::Relaxed);
+                    return Ok(res);
+                }
+                Ok(Err((e, returned_bridge))) => {
+                    log::warn!("WASAPI exclusive mode unavailable ({e}); falling back to shared mode");
+                    returned_bridge
+                }
+                Err(e) => return Err(e),
+            }
         } else {
-            device.default_output_config()
-        }
-        .map_err(|e| e.to_string())?;
-        #[cfg(not(target_os = "windows"))]
-        let chosen = {
-            let _ = exclusive;
-            device.default_output_config().map_err(|e| e.to_string())?
+            bridge
         };
+        #[cfg(not(target_os = "windows"))]
+        let _ = exclusive;
+
+        status.exclusive.store(false, Ordering::Relaxed);
+        let chosen = device.default_output_config().map_err(|e| e.to_string())?;
 
         let dev_rate = chosen.sample_rate();
         let dev_channels = chosen.channels();
@@ -1045,13 +1054,226 @@ impl LockFreeSink {
             })
             .map_err(|e| e.to_string())?;
 
-        Ok((Self { _stream: stream, stop, feeder: Some(feeder) }, dev_rate, buffer_ms as u32))
+        Ok((Self { _stream: Some(stream), stop, feeder: Some(feeder), render: None }, dev_rate, buffer_ms as u32))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_wasapi_exclusive(bridge: Bridge, status: Arc<AudioStatus>) -> Result<ExclusiveOpen, String> {
+        use windows::Win32::Media::Audio::{
+            AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient, IAudioRenderClient,
+            IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eConsole, eRender,
+        };
+        use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+        use windows::Win32::System::Threading::{
+            CreateEventW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
+        };
+
+        const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
+        const WAVE_FORMAT_PCM: u16 = 0x0001;
+        const AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED: i32 = -2004287463; // 0x88890019
+
+        let bridge_channels = rodio::Source::channels(&bridge).get().clamp(1, 2);
+        let bridge_rate = rodio::Source::sample_rate(&bridge).get().max(44_100);
+        let cap = ((bridge_rate as usize) * (bridge_channels as usize) * 3 / 40).max(4096);
+        let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(cap);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_render = stop.clone();
+
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(u32, u32), String>>(1);
+
+        let render_res = std::thread::Builder::new()
+            .name("bitchord-wasapi-exclusive".into())
+            .spawn(move || {
+                struct ComGuard;
+                impl Drop for ComGuard {
+                    fn drop(&mut self) {
+                        unsafe { CoUninitialize() };
+                    }
+                }
+                if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+                    let _ = ready_tx.send(Err("CoInitializeEx failed".into()));
+                    return;
+                }
+                let _com = ComGuard;
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                }
+
+                let init_client = || -> Result<(IAudioClient, IAudioRenderClient, windows::Win32::Foundation::HANDLE, u32, bool, u32), String> {
+                    let enumerator: IMMDeviceEnumerator =
+                        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(|e| e.to_string())?;
+                    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|e| e.to_string())?;
+                    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(|e| e.to_string())?;
+
+                    let make_fmt = |float: bool| -> WAVEFORMATEX {
+                        let bits = if float { 32u16 } else { 16u16 };
+                        let block_align = bridge_channels * (bits / 8);
+                        WAVEFORMATEX {
+                            wFormatTag: if float { WAVE_FORMAT_IEEE_FLOAT } else { WAVE_FORMAT_PCM },
+                            nChannels: bridge_channels,
+                            nSamplesPerSec: bridge_rate,
+                            nAvgBytesPerSec: bridge_rate * block_align as u32,
+                            nBlockAlign: block_align,
+                            wBitsPerSample: bits,
+                            cbSize: 0,
+                        }
+                    };
+
+                    let fmt_f32 = make_fmt(true);
+                    let fmt_i16 = make_fmt(false);
+                    let (fmt, is_float) = if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt_f32, None) }.is_ok() {
+                        (fmt_f32, true)
+                    } else if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt_i16, None) }.is_ok() {
+                        (fmt_i16, false)
+                    } else {
+                        return Err(format!("device rejected exclusive {bridge_rate}Hz/{bridge_channels}ch"));
+                    };
+
+                    let mut default_period = 0i64;
+                    let mut min_period = 0i64;
+                    unsafe { client.GetDevicePeriod(Some(&mut default_period), Some(&mut min_period)) }.map_err(|e| e.to_string())?;
+                    let period = min_period.max(100_000); // >= 10 ms
+
+                    let hr = unsafe {
+                        client.Initialize(
+                            AUDCLNT_SHAREMODE_EXCLUSIVE,
+                            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                            period,
+                            period,
+                            &fmt,
+                            None,
+                        )
+                    };
+                    let (client, buf_frames) = if let Err(e) = hr {
+                        if e.code().0 == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
+                            let aligned_frames = unsafe { client.GetBufferSize() }.map_err(|e| e.to_string())?;
+                            let aligned_period = ((aligned_frames as f64 * 10_000_000.0) / bridge_rate as f64).round() as i64;
+                            let client2: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(|e| e.to_string())?;
+                            unsafe {
+                                client2.Initialize(
+                                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                    aligned_period,
+                                    aligned_period,
+                                    &fmt,
+                                    None,
+                                )
+                            }
+                            .map_err(|e| e.to_string())?;
+                            let frames = unsafe { client2.GetBufferSize() }.map_err(|e| e.to_string())?;
+                            (client2, frames)
+                        } else {
+                            return Err(e.to_string());
+                        }
+                    } else {
+                        let frames = unsafe { client.GetBufferSize() }.map_err(|e| e.to_string())?;
+                        (client, frames)
+                    };
+
+                    let event = unsafe { CreateEventW(None, false, false, None) }.map_err(|e| e.to_string())?;
+                    if let Err(e) = unsafe { client.SetEventHandle(event) } {
+                        unsafe { let _ = windows::Win32::Foundation::CloseHandle(event); }
+                        return Err(e.to_string());
+                    }
+                    let render_client: IAudioRenderClient = match unsafe { client.GetService() } {
+                        Ok(r) => r,
+                        Err(e) => {
+                            unsafe { let _ = windows::Win32::Foundation::CloseHandle(event); }
+                            return Err(e.to_string());
+                        }
+                    };
+                    if let Err(e) = unsafe { client.Start() } {
+                        unsafe { let _ = windows::Win32::Foundation::CloseHandle(event); }
+                        return Err(e.to_string());
+                    }
+                    let buf_ms = (buf_frames as u64 * 1000 / bridge_rate.max(1) as u64) as u32;
+                    Ok((client, render_client, event, buf_frames, is_float, buf_ms))
+                };
+
+                let (client, render_client, event, buf_frames, is_float, _buf_ms) = match init_client() {
+                    Ok(v) => {
+                        let _ = ready_tx.send(Ok((bridge_rate, v.5)));
+                        v
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+
+                let ch = bridge_channels as usize;
+                while !stop_render.load(Ordering::Acquire) {
+                    let wait = unsafe { WaitForSingleObject(event, 100) };
+                    if stop_render.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if wait != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                        continue;
+                    }
+                    let Ok(ptr) = (unsafe { render_client.GetBuffer(buf_frames) }) else {
+                        break;
+                    };
+                    let total = buf_frames as usize * ch;
+                    if is_float {
+                        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, total) };
+                        fill_f32(slice, &mut consumer);
+                    } else {
+                        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut i16, total) };
+                        fill_i16(slice, &mut consumer);
+                    }
+                    if unsafe { render_client.ReleaseBuffer(buf_frames, 0) }.is_err() {
+                        break;
+                    }
+                }
+                unsafe {
+                    let _ = client.Stop();
+                    let _ = windows::Win32::Foundation::CloseHandle(event);
+                }
+            });
+        let render = match render_res {
+            Ok(h) => h,
+            Err(e) => return Ok(Err((e.to_string(), bridge))),
+        };
+
+        let (dev_rate, buffer_ms) = match ready_rx.recv() {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                stop.store(true, Ordering::Release);
+                let _ = render.join();
+                return Ok(Err((e, bridge)));
+            }
+            Err(e) => {
+                stop.store(true, Ordering::Release);
+                let _ = render.join();
+                return Ok(Err((e.to_string(), bridge)));
+            }
+        };
+
+        let stop_flag = stop.clone();
+        let feeder_res = std::thread::Builder::new()
+            .name("audio-feeder".into())
+            .spawn(move || {
+                pump_samples(bridge, &mut producer, &stop_flag, &status);
+            });
+        let feeder = match feeder_res {
+            Ok(h) => h,
+            Err(e) => {
+                stop.store(true, Ordering::Release);
+                let _ = render.join();
+                return Err(e.to_string());
+            }
+        };
+
+        Ok(Ok((Self { _stream: None, stop, feeder: Some(feeder), render: Some(render) }, dev_rate, buffer_ms)))
     }
 }
 
 impl Drop for LockFreeSink {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.render.take() {
+            let _ = h.join();
+        }
         if let Some(h) = self.feeder.take() {
             let _ = h.join();
         }

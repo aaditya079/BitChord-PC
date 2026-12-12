@@ -101,10 +101,60 @@ pub struct HlsSource {
     duration: Option<Duration>,
 }
 
+/// If `data` is an MPEG-TS stream (188-byte packets starting with `0x47`), demux
+/// audio PES payloads (`0xC0..=0xDF`) into contiguous ADTS bytes; otherwise return as-is.
+fn unwrap_mpeg_ts(data: Bytes) -> Bytes {
+    if data.len() < 188 || data[0] != 0x47 || (data.len() >= 376 && data[188] != 0x47) {
+        return data;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    let mut audio_pid: Option<u16> = None;
+    for pkt in data.as_chunks::<188>().0 {
+        if pkt[0] != 0x47 {
+            continue;
+        }
+        let pusi = (pkt[1] & 0x40) != 0;
+        let pid = (((pkt[1] & 0x1F) as u16) << 8) | pkt[2] as u16;
+        if pid == 0 || pid == 0x1FFF {
+            continue;
+        }
+        let afc = (pkt[3] >> 4) & 0x03;
+        if afc == 0 || afc == 2 {
+            continue;
+        }
+        let mut off = 4usize;
+        if afc == 3 {
+            let af_len = pkt[4] as usize;
+            off = 5 + af_len;
+            if off >= 188 {
+                continue;
+            }
+        }
+        let payload = &pkt[off..];
+        if pusi {
+            // Look for PES start code 0x000001 followed by an audio stream_id (0xC0..=0xDF)
+            if payload.len() >= 9 && payload[0] == 0x00 && payload[1] == 0x00 && payload[2] == 0x01 {
+                let stream_id = payload[3];
+                if (0xC0..=0xDF).contains(&stream_id) {
+                    audio_pid = Some(pid);
+                    let hdr_len = payload[8] as usize;
+                    let es_start = 9 + hdr_len;
+                    if es_start < payload.len() {
+                        out.extend_from_slice(&payload[es_start..]);
+                    }
+                }
+            }
+        } else if audio_pid == Some(pid) {
+            out.extend_from_slice(payload);
+        }
+    }
+    if out.is_empty() { data } else { Bytes::from(out) }
+}
+
 impl HlsSource {
     /// Reads the first segment for the stream's format, so it opens once that's here.
     pub fn new(mut reader: StreamReader, starts: Arc<[f64]>, duration_ms: u64) -> anyhow::Result<Self> {
-        let data = reader.block_at(0)?;
+        let data = unwrap_mpeg_ts(reader.block_at(0)?);
         let (off, base) = id3(&data);
         let first = (off..data.len().min(off + 4096)).find_map(|o| adts_at(&data, o)).ok_or_else(|| anyhow::anyhow!("no AAC frames in the first HLS segment"))?;
         let (rate, channels) = (first.rate, first.channels);
@@ -134,7 +184,7 @@ impl HlsSource {
     /// time, or None when it won't arrive (the download failed or stopped).
     fn load(&mut self, k: usize) -> Option<f64> {
         if k != self.seg || self.data.is_empty() {
-            self.data = self.reader.block_at(k).ok()?;
+            self.data = unwrap_mpeg_ts(self.reader.block_at(k).ok()?);
             self.seg = k;
         }
         let (off, ts) = id3(&self.data);

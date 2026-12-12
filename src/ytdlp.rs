@@ -154,9 +154,32 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
             }
         }
     };
-    let data_dir = data_dir.to_owned();
+    let data_dir_owned = data_dir.to_owned();
     let (cookie, video_id) = (cookie.to_owned(), video_id.to_owned());
-    let mut s = tokio::task::spawn_blocking(move || run(&bin, qjs.as_deref(), &data_dir, &video_id, &cookie)).await??;
+    let run_res = {
+        let bin = bin.clone();
+        let qjs = qjs.clone();
+        let data_dir_owned = data_dir_owned.clone();
+        let video_id = video_id.clone();
+        let cookie = cookie.clone();
+        tokio::task::spawn_blocking(move || run(&bin, qjs.as_deref(), None, &data_dir_owned, &video_id, &cookie)).await?
+    };
+    let mut s = match run_res {
+        Ok(s) => s,
+        Err(err) if !has_runtime() => {
+            log::info!("yt-dlp with QuickJS failed ({err:#}); trying managed Node.js LTS fallback");
+            match crate::node::ensure(http, data_dir).await {
+                Ok(node_bin) => {
+                    tokio::task::spawn_blocking(move || run(&bin, qjs.as_deref(), Some(&node_bin), &data_dir_owned, &video_id, &cookie)).await??
+                }
+                Err(ne) => {
+                    log::warn!("Node.js fallback failed: {ne:#}");
+                    return Err(err);
+                }
+            }
+        }
+        Err(err) => return Err(err),
+    };
     // The range downloader needs the exact size; yt-dlp sometimes only estimates it.
     if s.size == 0 {
         // Errors leave the URL out: it carries the client's IP address and signatures (logs).
@@ -168,7 +191,7 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     Ok(s)
 }
 
-fn run(bin: &Path, qjs: Option<&Path>, data_dir: &Path, video_id: &str, cookie: &str) -> anyhow::Result<Stream> {
+fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path, video_id: &str, cookie: &str) -> anyhow::Result<Stream> {
     // Unique name per call; removed on every exit path by the guard below.
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let jar = data_dir.join(format!("cookies-{nonce}.txt"));
@@ -188,7 +211,8 @@ fn run(bin: &Path, qjs: Option<&Path>, data_dir: &Path, video_id: &str, cookie: 
     std::fs::write(&jar, txt)?;
 
     let mut cmd = Command::new(bin);
-    cmd.args(["--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", "140/bestaudio[ext=m4a]", "-j", "--cookies"])
+    let node_arg = node_bin.map_or_else(|| "node".to_owned(), |p| format!("node:{}", p.display()));
+    cmd.args(["--js-runtimes", &node_arg, "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", "140/bestaudio[ext=m4a]", "-j", "--cookies"])
         .arg(&jar)
         .args(qjs.map(|p| format!("quickjs:{}", p.display())).into_iter().flat_map(|q| ["--js-runtimes".to_owned(), q]))
         .args(crate::proxy::ytdlp_args())
@@ -240,7 +264,7 @@ fn run(bin: &Path, qjs: Option<&Path>, data_dir: &Path, video_id: &str, cookie: 
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().rfind(|l| l.contains("ERROR")).unwrap_or("yt-dlp failed");
         // No runtime to solve the challenges with: only the video's preview images were left.
-        if line.contains("Requested format is not available") && qjs.is_none() && !has_runtime() {
+        if line.contains("Requested format is not available") && qjs.is_none() && node_bin.is_none() && !has_runtime() {
             anyhow::bail!("this song needs Node.js (nodejs.org) installed to play");
         }
         anyhow::bail!("{}", line.trim_start_matches("ERROR: ").trim());

@@ -38,6 +38,7 @@ mod m3u;
 mod media;
 mod model;
 mod motion;
+mod node;
 mod notify;
 mod opus;
 mod party;

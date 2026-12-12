@@ -441,8 +441,8 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         #[cfg(target_os = "windows")]
         {
             divider(ui);
-            setting_row(ui, "High-Rate Output Mode", Some("Open the Windows audio device at its highest supported sample rate instead of the default system rate (shared mode)."), |ui| {
-                if toggle(ui, &mut app.wasapi_exclusive, "High-Rate Output Mode").changed() {
+            setting_row(ui, "Exclusive Mode (WASAPI)", Some("Bypass the Windows audio mixer for bit-perfect playback at the track's native sample rate (mutes other apps while playing; falls back to shared mode if unsupported)."), |ui| {
+                if toggle(ui, &mut app.wasapi_exclusive, "Exclusive Mode (WASAPI)").changed() {
                     app.audio.set_exclusive(app.wasapi_exclusive);
                 }
             });

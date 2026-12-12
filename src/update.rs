@@ -125,15 +125,33 @@ pub fn pacman() -> bool {
     *PACMAN.get_or_init(|| cfg!(target_os = "linux") && std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("pacman.txt").exists())).unwrap_or(false))
 }
 
-/// Whether a package manager owns this copy (the .deb or the Arch package): it only
-/// says a new version is out.
+/// Whether this copy is running inside a Flatpak sandbox (`/.flatpak-info` exists).
+pub fn flatpak() -> bool {
+    static FLATPAK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLATPAK.get_or_init(|| cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists())
+}
+
+/// Path to the running AppImage file when launched from an AppImage (`$APPIMAGE`).
+pub fn appimage() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Whether a package manager owns this copy (the .deb, Arch package, or Flatpak):
+/// it only says a new version is out.
 pub fn packaged() -> bool {
-    deb() || pacman()
+    deb() || pacman() || flatpak()
 }
 
 /// What to do with the new version, for a copy a package manager owns.
 pub fn package_step() -> &'static str {
-    if pacman() {
+    if flatpak() {
+        "Update BitChord via Flatpak (flatpak update)."
+    } else if pacman() {
         "Download the new package and install it over this one with sudo pacman -U."
     } else {
         "Download the new .deb and open it to install it over this one."
@@ -175,6 +193,9 @@ fn asset_name(version: &str) -> String {
     if cfg!(target_os = "linux") && deb() {
         let arch = if arch == "x86_64" { "amd64" } else if arch == "aarch64" { "arm64" } else { arch };
         return format!("bitchord_{}_{arch}.deb", deb_version(version));
+    }
+    if cfg!(target_os = "linux") && appimage().is_some() {
+        return format!("bitchord-{version}-linux-{arch}.AppImage");
     }
     if cfg!(target_os = "linux") {
         let kind = if portable { "portable-" } else { "" };
@@ -481,6 +502,8 @@ impl Updater {
         let ready = if cfg!(target_os = "macos") {
             // The macOS release ships a dmg (installed copies and portable ones alike).
             open_dmg(&path, &unpacked)?
+        } else if cfg!(target_os = "linux") && appimage().is_some() {
+            path
         } else if portable || cfg!(unix) {
             unzip_exe(&path, &unpacked)?
         } else {
@@ -500,7 +523,10 @@ impl Updater {
             return replace_bundle(new, app, relaunch);
         }
         #[cfg(unix)]
-        replace_binary(&installer, &exe, relaunch);
+        {
+            let target = appimage().unwrap_or(exe);
+            replace_binary(&installer, &target, relaunch);
+        }
         #[cfg(windows)]
         self.run_installer(&installer, &exe, relaunch);
     }
