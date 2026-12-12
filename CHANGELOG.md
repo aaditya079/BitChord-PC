@@ -2,6 +2,19 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.5.0] - 2026-12-13
+
+### Added
+- **True WASAPI Exclusive Mode** (`src/audio.rs`): `LockFreeSink::open_wasapi_exclusive` uses `IAudioClient` + `IAudioRenderClient` (`AUDCLNT_SHAREMODE_EXCLUSIVE`, event-driven callback) for bit-perfect playback with automatic fallback to shared mode if unsupported.
+- **Cross Control mDNS & Bearer Auth Hardening** (`src/connect.rs`): Added pure-`std` `_bitchord-connect._tcp.local.` mDNS announcer/responder, 256-bit bearer token swap (`POST /connect/pair`), `16 KB` header cap, `10s` request deadline, per-IP PIN rate limiting, and OS CSPRNG (`BCryptGenRandom` / `/dev/urandom`) generation.
+- **Managed Node.js LTS Fallback** (`src/node.rs`, `src/ytdlp.rs`): Automatic SHA-256-verified Node.js v22 LTS fallback when `yt-dlp` encounters JS challenges without a system `node`/`deno` runtime.
+- **Linux AppImage & Flatpak Updater Support** (`src/update.rs`): Added `$APPIMAGE` self-replacement and `/.flatpak-info` package-manager detection.
+- **HLS MPEG-TS Recovery** (`src/hls.rs`): Added `unwrap_mpeg_ts` to demux 188-byte MPEG-TS audio PES payloads into ADTS frames.
+
+### Changed
+- **Performance & DSP**: Replaced fixed `sleep(2ms)` with Windows high-resolution waitable timer + `75 ms` `rtrb` ring + pause auto-park (`src/audio.rs`), moved spectrum analysis off-thread behind `SpectrumTap` (`src/audio/spectrum.rs`), unified persistent lighting worker + OpenRGB handshake (`src/lighting.rs`), shared Tokio runtime, exact-line lyrics repaint scheduling (`src/ui/shell.rs`, `src/ui/desktop_lyrics.rs`), and extracted `src/ui/settings_pages.rs` from `src/ui/pages.rs`.
+- **Security**: Fail-closed SHA-256 verification and magic-byte/env-var staged installer execution in `src/update.rs` and `src/ytdlp.rs`, plus `hires::Info::rung()` quality ladder and `BitChord-PC` `USER_AGENT`.
+
 ## [2.4.3] - 2026-12-07
 
 ### Added
