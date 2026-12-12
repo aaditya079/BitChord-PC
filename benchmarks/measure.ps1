@@ -18,28 +18,41 @@ if (-not (Test-Path $ExePath)) {
 }
 
 Write-Host "Benchmarking: $ExePath" -ForegroundColor Cyan
+Get-Process -Name "bitchord" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 200
+
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $proc = Start-Process -FilePath $ExePath -PassThru
 
 # Wait for the main window handle to appear (first GUI frame / window creation)
-while ($proc.MainWindowHandle -eq 0 -and -not $proc.HasExited) {
+while (-not $proc.HasExited) {
+    $proc.Refresh()
+    if ($proc.MainWindowHandle -ne 0) { break }
     Start-Sleep -Milliseconds 10
 }
 $sw.Stop()
-Write-Host ("Window ready in: {0:N0} ms" -f $sw.Elapsed.TotalMilliseconds) -ForegroundColor Green
+if ($proc.HasExited) {
+    $live = Get-Process -Name "bitchord" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($live) { $proc = $live }
+}
+Write-Host ("Window ready in: {0:N0} ms (exited={1})" -f $sw.Elapsed.TotalMilliseconds, $proc.HasExited) -ForegroundColor Green
 
 Write-Host "Waiting ${WarmupSeconds}s for idle settle..."
 Start-Sleep -Seconds $WarmupSeconds
+if ($proc.HasExited) {
+    $live = Get-Process -Name "bitchord" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($live) { $proc = $live }
+}
 $proc.Refresh()
-$idleWs = $proc.WorkingSet64 / 1MB
-$idlePriv = $proc.PrivateMemorySize64 / 1MB
+$idleWs = if (-not $proc.HasExited) { $proc.WorkingSet64 / 1MB } else { 0.0 }
+$idlePriv = if (-not $proc.HasExited) { $proc.PrivateMemorySize64 / 1MB } else { 0.0 }
 Write-Host ("Idle RAM ({0}s): Working Set = {1:N1} MB | Private = {2:N1} MB" -f $WarmupSeconds, $idleWs, $idlePriv)
 
 Write-Host "Sampling for ${SampleSeconds}s (start playback manually if measuring active playback)..."
 Start-Sleep -Seconds $SampleSeconds
 $proc.Refresh()
-$activeWs = $proc.WorkingSet64 / 1MB
-$activePriv = $proc.PrivateMemorySize64 / 1MB
+$activeWs = if (-not $proc.HasExited) { $proc.WorkingSet64 / 1MB } else { 0.0 }
+$activePriv = if (-not $proc.HasExited) { $proc.PrivateMemorySize64 / 1MB } else { 0.0 }
 Write-Host ("Active RAM ({0}s): Working Set = {1:N1} MB | Private = {2:N1} MB" -f ($WarmupSeconds + $SampleSeconds), $activeWs, $activePriv)
 
 if (-not $proc.HasExited) {
