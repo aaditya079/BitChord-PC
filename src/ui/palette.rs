@@ -458,12 +458,11 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
     }
     match cmd {
         Command::Go(page) => {
-            if page == Page::Transfer {
-                if let Some(sp) = crate::spotify::parse_spotify_link(&app.palette.query) {
+            if page == Page::Transfer
+                && let Some(sp) = crate::spotify::parse_spotify_link(&app.palette.query) {
                     app.xfer.link = sp.clean_url;
                     app.xfer.picked = None;
                 }
-            }
             app.actions.push(Action::Go(page));
         }
         Command::NowPlaying => app.actions.push(Action::OpenNowPlaying(true)),

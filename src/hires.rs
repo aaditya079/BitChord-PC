@@ -505,7 +505,7 @@ impl Client {
                     Ok(n) => {
                         let ms = t0.elapsed().as_millis();
                         let suffix = if n == 1 { "result" } else { "results" };
-                        Health::Ok(format!("{} · {ms} ms · search works{}", name.unwrap_or_else(|| self.host()), (n > 0).then(|| format!(" · {n} {suffix}")).unwrap_or_default()))
+                        Health::Ok(format!("{} · {ms} ms · search works{}", name.unwrap_or_else(|| self.host()), if n > 0 { format!(" · {n} {suffix}") } else { Default::default() }))
                     }
                     Err(e) => Health::Rejected(format!("search failed: {e:#}")),
                 }
@@ -734,7 +734,7 @@ pub fn normalize_base(raw: &str) -> String {
     // Split off any `?...` / `#...` tail before inspecting the last path
     // segment; otherwise `manifest.json?sources=…` never matches `.json`
     // and every endpoint built from the base 404s.
-    let cut = trimmed.find(|c| c == '?' || c == '#').unwrap_or(trimmed.len());
+    let cut = trimmed.find(['?', '#']).unwrap_or(trimmed.len());
     let (head, tail) = trimmed.split_at(cut);
     let last = head.rsplit('/').next().unwrap_or("");
     if last.to_ascii_lowercase().ends_with(".json") && head.contains("://") {
@@ -982,7 +982,7 @@ fn number_before(text: &str, unit: &str) -> Option<f64> {
 
 fn rank(mut candidates: Vec<Candidate>, title: &str, artist: &str, duration: Option<u32>, prefer_atmos: bool) -> Vec<Candidate> {
     let mut scored: Vec<(Candidate, i32)> = candidates.drain(..).filter_map(|c| score(&c, title, artist, duration, prefer_atmos).map(|s| (c, s))).collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.1));
     scored.into_iter().map(|(c, _)| c).collect()
 }
 
@@ -1061,9 +1061,6 @@ fn title_parts(raw: &str, artist: &str) -> TitleParts {
         if is_artist_name(&head, artist) {
             classify(&head, &mut versions);
             text = tail;
-        } else if is_artist_name(&tail, artist) {
-            classify(&tail, &mut versions);
-            text = head;
         } else {
             classify(&tail, &mut versions);
             text = head;

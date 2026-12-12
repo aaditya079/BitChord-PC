@@ -62,6 +62,7 @@ impl Rng {
     }
 
     /// A seed, for the tests and any place that wants the same picks twice.
+    #[allow(dead_code)]
     pub fn seeded(seed: u64) -> Self {
         Self(seed | 1).warmed()
     }
@@ -624,7 +625,7 @@ mod tests {
         assert!(!seeds.is_empty());
         let mut artists: HashSet<Option<String>> = HashSet::new();
         for s in &seeds {
-            assert!(artists.insert(s.artists.first().map(|a| a.id.clone()).flatten()));
+            assert!(artists.insert(s.artists.first().and_then(|a| a.id.clone())));
         }
         assert_eq!(artists.len(), seeds.len(), "one seed per artist");
         // a liked song made it in, or a most-played one — pools overlapped

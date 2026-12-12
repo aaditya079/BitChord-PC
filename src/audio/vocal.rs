@@ -95,7 +95,7 @@ mod tests {
         for i in 0..4800 {
             let t = i as f64 / 48000.0;
             let sample = (2.0 * PI * 1000.0 * t).sin() as f32;
-            let (l, r) = vf.process(sample, sample);
+            let (l, _r) = vf.process(sample, sample);
             if i > 2400 {
                 total_in += sample.abs();
                 total_out += l.abs();

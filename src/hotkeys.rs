@@ -76,11 +76,10 @@ impl HotkeysManager {
                             8 => Some(GlobalKey::CycleEq),
                             _ => None,
                         };
-                        if let Some(k) = key {
-                            if tx.send(k).is_err() {
+                        if let Some(k) = key
+                            && tx.send(k).is_err() {
                                 break;
                             }
-                        }
                     }
                 }
 
@@ -151,13 +150,14 @@ mod win {
     pub const VK_L: u32 = 0x4C;
 
     #[repr(C)]
+    #[allow(clippy::upper_case_acronyms)]
     pub struct POINT {
         pub x: i32,
         pub y: i32,
     }
 
     #[repr(C)]
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, clippy::upper_case_acronyms)]
     pub struct MSG {
         pub hwnd: *mut c_void,
         pub message: u32,

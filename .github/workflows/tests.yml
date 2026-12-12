@@ -56,3 +56,13 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Version parity
+        if: runner.os == 'Linux'
+        run: |
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          echo "Cargo.toml version: $ver"
+          grep -Fq "#define AppVersion \"$ver\"" installer/bitchord.iss
+          grep -Fq "pkgver=$ver" packaging/PKGBUILD
+          grep -Fq "v$ver" site/index.html
+          grep -Fq "$ver" site/main.js

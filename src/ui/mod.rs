@@ -1778,7 +1778,7 @@ impl App {
             // visit, and the uploads above them only ask when signed in.
             Page::Library(LibTab::Uploads) => {
                 self.read_local();
-                self.logged_in.then(|| Req::Uploads)
+                self.logged_in.then_some(Req::Uploads)
             }
             // On this computer: no request, and the files are read again on each visit.
             Page::Downloads => {
@@ -1985,7 +1985,7 @@ impl App {
         // One decoder per cover. The strip and the player ask for different sizes, and
         // replacing it per caller would restart the clip every frame and never show a
         // frame: a bigger view takes over only when it needs a wider decode.
-        let stale = self.motion_views.get(id).map_or(true, |v| v.width < max_width);
+        let stale = self.motion_views.get(id).is_none_or(|v| v.width < max_width);
         if stale {
             // At the cap, the least recently used view makes way for the new one.
             if self.motion_views.len() >= MOTION_VIEWS
@@ -2826,7 +2826,7 @@ impl eframe::App for App {
             // on_exit), so the backup goes into the update carrying this session's
             // every setting — the launch-time copy could be a whole session old,
             // and a restore from it read as "my addons are gone".
-            crate::guard_settings(&self.backend.data_dir());
+            crate::guard_settings(self.backend.data_dir());
         }
         if let Some(u) = &self.updater
             && update_ready

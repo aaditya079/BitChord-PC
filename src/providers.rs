@@ -664,7 +664,7 @@ fn songs_in(text: &str) -> Vec<Song> {
             let id = string_at(song, &["id"])?;
             let title = string_at(song, &["title"]).map(|t| unescape(&t))?;
             let artists = more.get("artistMap").and_then(|m| m.get("primary_artists")).and_then(Value::as_array).map(|list| {
-                list.iter().filter_map(|a| a.get("name").and_then(Value::as_str).map(|n| unescape(n))).collect::<Vec<_>>().join(", ")
+                list.iter().filter_map(|a| a.get("name").and_then(Value::as_str).map(unescape)).collect::<Vec<_>>().join(", ")
             });
             let album = string_at(more, &["album"]).map(|a| unescape(&a));
             let duration_ms = string_at(more, &["duration"]).and_then(|d| d.parse::<u64>().ok()).map(|s| s * 1000);
@@ -685,7 +685,7 @@ fn decrypt_media_url(encrypted: &str) -> Option<String> {
     use ecb::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyInit};
     type DesEcb = ecb::Decryptor<des::Des>;
     let mut text: String = encrypted.trim().chars().filter(|c| !c.is_whitespace()).collect();
-    while text.len() % 4 != 0 {
+    while !text.len().is_multiple_of(4) {
         text.push('=');
     }
     let data = base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).ok()?;
@@ -898,7 +898,7 @@ impl Monochrome {
                     Err(_) => return None,
                 };
                 let tracks = tracks_in(server.kind, &text);
-                let Some(best) = ranked(query, tracks).into_iter().next() else { return None };
+                let best = ranked(query, tracks).into_iter().next()?;
                 drop(text);
                 MEMORY.lock().unwrap().remember(&key, best.clone());
                 best
@@ -925,9 +925,7 @@ impl Monochrome {
                 _ => return None,
             },
         };
-        let Some((bits, rate)) = flac_info(&head) else {
-            return None;
-        };
+        let (bits, rate) = flac_info(&head)?;
         let hi_res = bits > 16 || rate > 48_000;
         let duration_ms = catalog.duration_ms.unwrap_or(0);
         let info = Info {

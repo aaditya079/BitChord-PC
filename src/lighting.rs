@@ -186,11 +186,10 @@ fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
     {
         let mut limiter = rate_limiter().lock().unwrap();
         let now = Instant::now();
-        if let Some(last) = limiter.last_color {
-            if last == (r, g, b) {
+        if let Some(last) = limiter.last_color
+            && last == (r, g, b) {
                 return; // Duplicate color; skip dispatch
             }
-        }
         if now.duration_since(limiter.last_send) < Duration::from_millis(250) {
             return; // Throttle: minimum 250ms between hardware writes
         }

@@ -463,6 +463,7 @@ pub fn anim_bool(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug
 
 /// [`anim_bool`] for a transition whose length the theme sets itself, so `ui_fade_secs`
 /// leaves it alone (BitChord's `anim_bool` carries no such fade yet: the two agree).
+#[allow(dead_code)]
 pub fn anim_bool_timed(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, on: bool, secs: f32) -> f32 {
     ease_out(ctx.animate_bool_with_time(egui::Id::unique(id), on, secs * speed()))
 }

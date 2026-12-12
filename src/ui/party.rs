@@ -127,7 +127,7 @@ impl Session {
 /// (or the device), never the login itself.
 fn identity(app: &App) -> party::JoinRequest {
     let account = app.account_name.clone().unwrap_or_default();
-    let device = party::device_id(&app.backend.data_dir());
+    let device = party::device_id(app.backend.data_dir());
     let seed = if account.trim().is_empty() {
         device.clone()
     } else {
@@ -185,7 +185,7 @@ pub fn join(app: &mut App, code_or_link: &str) {
         ));
         return;
     };
-    if let Some(message) = party::kicked_message(&app.backend.data_dir(), &code) {
+    if let Some(message) = party::kicked_message(app.backend.data_dir(), &code) {
         app.party.error = Some(message);
         return;
     }
@@ -786,7 +786,7 @@ fn reconcile(app: &mut App, ctx: &egui::Context) {
             if let Some(conn) = &app.party.conn {
                 conn.set_awaiting(true);
             }
-            let deadline = wait.min(DEFERRED_PLAY_TIMEOUT_MS).max(50);
+            let deadline = wait.clamp(50, DEFERRED_PLAY_TIMEOUT_MS);
             app.party.start_at = Some(Instant::now() + Duration::from_millis(deadline as u64));
             ctx.request_repaint_after(Duration::from_millis(deadline as u64 + 100));
             return;
@@ -1242,7 +1242,7 @@ fn look_up(app: &mut App, code_or_link: &str) {
         ));
         return;
     };
-    if let Some(message) = party::kicked_message(&app.backend.data_dir(), &code) {
+    if let Some(message) = party::kicked_message(app.backend.data_dir(), &code) {
         app.party.error = Some(message);
         return;
     }

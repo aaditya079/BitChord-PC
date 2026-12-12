@@ -859,6 +859,7 @@ fn art_side(cs: &crate::preset::CoverStyle, col: Rect) -> f32 {
 /// transport — the order the reference keeps them in. `heard`: what's heard (the song
 /// version of the video on show, the outgoing song of a handoff), for its star and
 /// menus. `px`: the size to fetch the image at (fixed while the column glides).
+#[allow(clippy::too_many_arguments)]
 fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track, heard: &crate::model::Track, no_lyrics: bool, now: f64, px: u32) {
     use crate::preset::Shape;
     // A handoff's outgoing song is still what's heard: its seek is its own.
@@ -912,7 +913,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let chip_w = 98.0;
         let chip_h = 24.0;
         let chip_r = Rect::from_min_size(pos2(art.right() - chip_w - 12.0, art.bottom() - chip_h - 12.0), vec2(chip_w, chip_h));
-        let cresp = ui.interact(chip_r, ui.id().with("np_art_best_part"), Sense::click())
+        let cresp = ui.interact(chip_r, ui.scope_id().with("np_art_best_part"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("Jump to Best Part ({})", super::fmt_time(best_sec as u32)));
         let ch = theme::anim_bool(ui.ctx(), cresp.id.with("ch"), cresp.hovered(), 0.15);
@@ -1049,7 +1050,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let bx = x0 + w * best_frac;
         let tick = Rect::from_min_size(pos2(bx - 2.0, bar.top() - 2.0), vec2(4.0, thick + 4.0));
         let tick_hit = tick.expand2(vec2(4.0, 6.0));
-        let resp = ui.interact(tick_hit, ui.id().with("np_best_part_marker"), Sense::click())
+        let resp = ui.interact(tick_hit, ui.scope_id().with("np_best_part_marker"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("Jump to Best Part ({})", super::fmt_time(best_sec as u32)));
         if resp.clicked() {
@@ -1072,7 +1073,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let g = widgets::galley(ui, &right_time, theme::semibold(11.0), tc, 80.0);
     let right_pos = pos2(x0 + w - g.size().x, hit.bottom() + 2.0);
     let right_rect = Rect::from_min_size(right_pos - vec2(4.0, 2.0), g.size() + vec2(8.0, 4.0));
-    let time_resp = ui.interact(right_rect, ui.id().with("np_time_toggle"), Sense::click())
+    let time_resp = ui.interact(right_rect, ui.scope_id().with("np_time_toggle"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if app.show_total_duration { "Click to show remaining time" } else { "Click to show total length" });
     if time_resp.clicked() {
@@ -1496,7 +1497,7 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
         // while the lyrics are up. Collapsed under a header by default, since these
         // settings only matter while the lyrics are up and the menu is tight.
         if lyrics {
-            let key = ui.id().with("np-lyrics-expanded");
+            let key = ui.scope_id().with("np-lyrics-expanded");
             let mut expanded: bool = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
             if lyrics_options_header(ui, expanded) {
                 expanded = !expanded;
@@ -1514,11 +1515,10 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
         // No Like here: the star under the cover does the liking, and this menu
         // keeps to what a playing song's ⋯ is for.
         widgets::song_actions(ui, track, false, None, &mut app.actions, false);
-        if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0) {
-            if widgets::menu_action(ui, Some(theme::icon::SPARKLES), &format!("Jump to best part ({})", super::fmt_time(best_sec as u32))) {
+        if let Some(best_sec) = app.most_replayed.filter(|&s| s > 0.0)
+            && widgets::menu_action(ui, Some(theme::icon::SPARKLES), &format!("Jump to best part ({})", super::fmt_time(best_sec as u32))) {
                 app.actions.push(Action::Seek(best_sec));
             }
-        }
         menu_divider(ui);
         // No "Play next" / "Add to queue" here: the song is already playing, and the
         // loop button on the player bar is the right tool for what comes next. Each
@@ -1553,11 +1553,10 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
         let any_upgrade_source = addons_ready || app.mono_servers_on || app.monochrome || app.jiosaavn;
         if hires_playing || any_upgrade_source {
             menu_divider(ui);
-            if hires_playing {
-                if widgets::menu_action(ui, Some(icon::MUSIC), "Revert quality") {
+            if hires_playing
+                && widgets::menu_action(ui, Some(icon::MUSIC), "Revert quality") {
                     app.actions.push(Action::RevertQuality);
                 }
-            }
             // Upgrade stays visible even on a hi-res track: the listener may want to try
             // another source. Before, `Upgrade quality` was the else-branch of `hires_playing`,
             // so any song that already played in hi-res looked as if the option had gone
@@ -1679,7 +1678,7 @@ fn quality_mark_aspect(atmos: bool) -> f32 {
 /// The icon as white pixels with its own alpha, so it takes the badge's tint.
 fn quality_icon_texture(ui: &Ui, atmos: bool, mark: bool) -> egui::TextureHandle {
     let ctx = ui.ctx();
-    let id = egui::Id::new(("quality-icon", atmos, mark));
+    let id = egui::Id::unique(("quality-icon", atmos, mark));
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return tex;
     }
@@ -1827,7 +1826,7 @@ pub(super) fn audio_badge_icon_width(app: &App, small: bool) -> f32 {
     if app.audio_info.is_none() && app.upgrading_quality {
         return glyph_side(small);
     }
-    let Some(info) = active_audio_info(app).filter(|i| has_quality_glyph(i)) else { return 0.0 };
+    let Some(info) = active_audio_info(app).filter(has_quality_glyph) else { return 0.0 };
     glyph_side(small) * quality_mark_aspect(info.atmos)
 }
 
@@ -1843,7 +1842,7 @@ pub(super) fn audio_badge_icon(app: &mut App, ui: &mut Ui, center: egui::Pos2, s
         super::glyphs::draw(ui, center, gh, super::glyphs::WAVE, mark);
         return;
     }
-    let Some(info) = active_audio_info(app).filter(|i| has_quality_glyph(i)) else { return };
+    let Some(info) = active_audio_info(app).filter(has_quality_glyph) else { return };
     let gh = glyph_side(small);
     let rect = Rect::from_center_size(center, vec2(gh * quality_mark_aspect(info.atmos), gh));
     let resp = ui.interact(rect, ui.scope_id().with("audio-badge"), Sense::click());
@@ -1922,7 +1921,7 @@ fn audio_info_menu(app: &mut App, ui: &mut Ui, info: &crate::hires::Info) {
     info_row(ui, "Equalizer", if eq_active { "10-Band EQ active" } else if app.eq_on { "Flat (0 dB)" } else { "Bypassed" });
     info_row(ui, "Peak limiter", if app.eq_no_clip { "Active (soft clip)" } else { "Off" });
     let rate_hz = app.audio.status.output_rate_hz();
-    let mode = if app.audio.status.exclusive.load(std::sync::atomic::Ordering::Relaxed) { "Exclusive" } else { "Shared" };
+    let mode = if app.audio.status.exclusive.load(std::sync::atomic::Ordering::Relaxed) { "High-Rate Shared" } else { "Shared" };
     let out_str = if rate_hz > 0 {
         format!("{mode} · {} ({} ms)", rate_text(rate_hz), app.audio.status.latency_ms())
     } else {
@@ -1988,7 +1987,7 @@ fn thousands(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -1997,7 +1996,7 @@ fn thousands(n: u32) -> String {
 }
 
 fn rate_text(hz: u32) -> String {
-    if hz % 1000 == 0 { format!("{} kHz", hz / 1000) } else { format!("{:.1} kHz", hz as f64 / 1000.0) }
+    if hz.is_multiple_of(1000) { format!("{} kHz", hz / 1000) } else { format!("{:.1} kHz", hz as f64 / 1000.0) }
 }
 
 fn size_text(bytes: u64) -> String {

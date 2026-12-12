@@ -118,12 +118,9 @@ impl ConnectServer {
         std_listener.set_nonblocking(true).ok()?;
 
         let lan_ip = Self::get_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(4242);
-        let pin = format!("{:04}", 1000 + ((nanos ^ std::process::id()) % 9000));
+        let pin = generate_pin();
         let url = format!("http://{lan_ip}:{port}/?pin={pin}");
+        let rate_limiter = Arc::new(PinRateLimiter::default());
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (state_tx, _) = broadcast::channel(32);
@@ -160,6 +157,7 @@ impl ConnectServer {
         let log_url = url.clone();
         let srv_pin = Arc::new(pin.clone());
         let srv_pin_for_thread = Arc::clone(&srv_pin);
+        let srv_rl = Arc::clone(&rate_limiter);
         std::thread::Builder::new()
             .name("bitchord-cross-control".into())
             .spawn(move || {
@@ -207,6 +205,7 @@ impl ConnectServer {
                         let client_count_conn = Arc::clone(&srv_clients);
                         let latest_state_conn = Arc::clone(&srv_latest_for_thread);
                         let pin_conn = Arc::clone(&srv_pin_for_thread);
+                        let rl_conn = Arc::clone(&srv_rl);
 
                         tokio::spawn(async move {
                             handle_connection(
@@ -218,6 +217,7 @@ impl ConnectServer {
                                 client_count_conn,
                                 latest_state_conn,
                                 pin_conn,
+                                rl_conn,
                             )
                             .await;
                         });
@@ -316,6 +316,49 @@ fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
+fn generate_pin() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let h = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:04}", 1000 + (h % 9000))
+}
+
+#[derive(Default)]
+struct PinRateLimiter {
+    attempts: std::sync::Mutex<std::collections::HashMap<IpAddr, (u32, std::time::Instant)>>,
+}
+
+impl PinRateLimiter {
+    const MAX_FAILURES: u32 = 5;
+    const WINDOW: Duration = Duration::from_secs(60);
+
+    fn is_blocked(&self, ip: IpAddr) -> bool {
+        let mut map = self.attempts.lock().unwrap();
+        if let Some(&(count, since)) = map.get(&ip) {
+            if since.elapsed() >= Self::WINDOW {
+                map.remove(&ip);
+                return false;
+            }
+            return count >= Self::MAX_FAILURES;
+        }
+        false
+    }
+
+    fn record_failure(&self, ip: IpAddr) {
+        let mut map = self.attempts.lock().unwrap();
+        let entry = map.entry(ip).or_insert((0, std::time::Instant::now()));
+        if entry.1.elapsed() >= Self::WINDOW {
+            *entry = (1, std::time::Instant::now());
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
+    }
+
+    fn clear(&self, ip: IpAddr) {
+        self.attempts.lock().unwrap().remove(&ip);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     mut stream: TcpStream,
     peer: SocketAddr,
@@ -325,6 +368,7 @@ async fn handle_connection(
     client_count: Arc<AtomicUsize>,
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     pin: Arc<String>,
+    rate_limiter: Arc<PinRateLimiter>,
 ) {
     let mut peek_buf = [0u8; 2048];
     let mut n = 0;
@@ -357,12 +401,20 @@ async fn handle_connection(
             .next()
             .and_then(|l| l.split_whitespace().nth(1))
             .unwrap_or("/");
+        if rate_limiter.is_blocked(peer.ip()) {
+            let resp = "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+            return;
+        }
         if query_param(req_path, "pin") != Some(pin.as_str()) {
+            rate_limiter.record_failure(peer.ip());
             let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.flush().await;
             return;
         }
+        rate_limiter.clear(peer.ip());
         match tokio_tungstenite::accept_async(stream).await {
             Ok(ws_stream) => {
                 client_count.fetch_add(1, Ordering::Relaxed);
@@ -377,7 +429,7 @@ async fn handle_connection(
         }
     } else {
         // Handle regular HTTP GET/POST requests.
-        handle_http_client(&mut stream, &peek_str, cmd_tx, latest_state, &pin).await;
+        handle_http_client(&mut stream, peer.ip(), &peek_str, cmd_tx, latest_state, &pin, &rate_limiter).await;
     }
 }
 
@@ -420,11 +472,10 @@ async fn handle_ws_client(
             res = state_rx.recv() => {
                 match res {
                     Ok(state) => {
-                        if let Ok(json) = serde_json::to_string(&state) {
-                            if ws_sink.send(Message::Text(json.into())).await.is_err() {
+                        if let Ok(json) = serde_json::to_string(&state)
+                            && ws_sink.send(Message::Text(json.into())).await.is_err() {
                                 break;
                             }
-                        }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -436,10 +487,12 @@ async fn handle_ws_client(
 
 async fn handle_http_client(
     stream: &mut TcpStream,
+    peer_ip: IpAddr,
     peek_str: &str,
     cmd_tx: Sender<ConnectCmd>,
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     pin: &str,
+    rate_limiter: &PinRateLimiter,
 ) {
     let mut lines = peek_str.lines();
     let first_line = lines.next().unwrap_or("");
@@ -448,11 +501,33 @@ async fn handle_http_client(
     let path = parts.next().unwrap_or("/");
     let route = path.split('?').next().unwrap_or("/");
 
+    let check_pin = |path: &str| -> Result<(), String> {
+        if rate_limiter.is_blocked(peer_ip) {
+            let resp = "{\"error\":\"too many failed attempts, try again later\"}";
+            return Err(format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.len(),
+                resp
+            ));
+        }
+        if query_param(path, "pin") != Some(pin) {
+            rate_limiter.record_failure(peer_ip);
+            let resp = "{\"error\":\"invalid pin\"}";
+            return Err(format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.len(),
+                resp
+            ));
+        }
+        rate_limiter.clear(peer_ip);
+        Ok(())
+    };
+
     let response = match (method, route) {
         ("GET", "/") | ("GET", "/index.html") => {
             let html = INDEX_HTML;
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 html.len(),
                 html
             )
@@ -465,50 +540,32 @@ async fn handle_http_client(
                 manifest
             )
         }
-        ("GET", "/api/auth") => {
-            if query_param(path, "pin") == Some(pin) {
+        ("GET", "/api/auth") => match check_pin(path) {
+            Ok(()) => {
                 let resp = "{\"ok\":true}";
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
-                    resp.len(),
-                    resp
-                )
-            } else {
-                let resp = "{\"error\":\"invalid pin\"}";
-                format!(
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     resp.len(),
                     resp
                 )
             }
-        }
-        ("GET", "/api/state") => {
-            if query_param(path, "pin") != Some(pin) {
-                let resp = "{\"error\":\"invalid pin\"}";
-                format!(
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
-                    resp.len(),
-                    resp
-                )
-            } else {
+            Err(err_resp) => err_resp,
+        },
+        ("GET", "/api/state") => match check_pin(path) {
+            Err(err_resp) => err_resp,
+            Ok(()) => {
                 let state = latest_state.read().map(|l| l.clone()).unwrap_or_default();
                 let json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     json.len(),
                     json
                 )
             }
-        }
-        ("POST", "/api/cmd") => {
-            if query_param(path, "pin") != Some(pin) {
-                let resp = "{\"error\":\"invalid pin\"}";
-                format!(
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
-                    resp.len(),
-                    resp
-                )
-            } else {
+        },
+        ("POST", "/api/cmd") => match check_pin(path) {
+            Err(err_resp) => err_resp,
+            Ok(()) => {
                 let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
                 let params: std::collections::HashMap<_, _> = query
                     .split('&')
@@ -586,20 +643,20 @@ async fn handle_http_client(
                 if handled {
                     let resp = "{\"ok\":true}";
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         resp.len(),
                         resp
                     )
                 } else {
                     let resp = "{\"error\":\"unsupported action\"}";
                     format!(
-                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         resp.len(),
                         resp
                     )
                 }
             }
-        }
+        },
         _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
     };
 

@@ -241,7 +241,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
                         st.session = None;
                         st.queue.clear();
                         save_queue(&st);
-                        let _ = crate::vault::delete(VAULT, &st.data_dir);
+                        crate::vault::delete(VAULT, &st.data_dir);
                         st.session_gen = st.session_gen.wrapping_add(1);
                     }
                 }

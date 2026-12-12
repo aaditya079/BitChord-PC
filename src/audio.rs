@@ -103,6 +103,9 @@ pub struct AudioStatus {
     level: AtomicU32,
     /// 16-band real-time spectrum magnitudes 0..1 (f32 bits) for visualizers and beat sync.
     spectrum: [AtomicU32; spectrum::BANDS],
+    /// True while a UI visualizer has polled `spectrum()` within the last ~500 ms.
+    spectrum_active: AtomicBool,
+    spectrum_ttl: AtomicU8,
     /// How far the output device runs behind the position (its buffer), in ms.
     latency_ms: AtomicU32,
     /// Actual OS output sample rate in Hz once LockFreeSink opens; 0 before first open.
@@ -225,15 +228,15 @@ impl AudioStatus {
     }
 
     pub fn spectrum(&self) -> [f32; spectrum::BANDS] {
+        self.spectrum_ttl.store(25, Ordering::Relaxed);
+        self.spectrum_active.store(true, Ordering::Relaxed);
         std::array::from_fn(|i| f32::from_bits(self.spectrum[i].load(Ordering::Relaxed)))
     }
 
     /// Average normalized energy in the sub-bass / kick bands (60–135 Hz).
+    #[allow(dead_code)]
     pub fn bass_energy(&self) -> f32 {
-        let mut sum = 0.0;
-        for i in 0..3 {
-            sum += f32::from_bits(self.spectrum[i].load(Ordering::Relaxed));
-        }
+        let sum: f32 = self.spectrum[..3].iter().map(|a| f32::from_bits(a.load(Ordering::Relaxed))).sum();
         sum / 3.0
     }
 
@@ -363,7 +366,7 @@ impl MixFx {
         let mut result = input;
         let mut history = input;
         if let Some((x, outgoing)) = blend {
-            if c == 0 && self.ticks % 32 == 0 {
+            if c == 0 && self.ticks.is_multiple_of(32) {
                 let handoff = mix_handoff(x);
                 self.bass = if outgoing { 1.0 - 0.85 * smoothstep((x - 0.35) / 0.3) } else { 0.15 + 0.85 * smoothstep((x - 0.58) / 0.25) };
                 self.treble = if outgoing { 1.0 - 0.5 * handoff } else { 0.7 + 0.3 * handoff };
@@ -579,10 +582,18 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                 Ramp::Out { at, .. } | Ramp::MixOut { at, .. } => *at += 1,
             }
         }
-        self.spectrum.push(s, (self.seen_out == 0).then_some(&self.status.spectrum));
+        if self.status.spectrum_active.load(Ordering::Relaxed) {
+            self.spectrum.push(s, (self.seen_out == 0).then_some(&self.status.spectrum));
+        }
         self.acc += s * s;
         self.n += 1;
         if self.n == 2048 {
+            if self.status.spectrum_active.load(Ordering::Relaxed) {
+                let prev = self.status.spectrum_ttl.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
+                if matches!(prev, Ok(0 | 1)) {
+                    self.status.spectrum_active.store(false, Ordering::Relaxed);
+                }
+            }
             let rms = (self.acc / 2048.0).sqrt();
             // Fast attack, slow release, like a VU meter.
             let k = if rms > self.smooth { 0.6 } else { 0.08 };
@@ -663,6 +674,7 @@ impl AudioHandle {
         self.send(AudioCmd::Volume(self.volume()));
     }
 
+    #[allow(dead_code)]
     pub fn preamp_db(&self) -> f32 {
         f32::from_bits(self.status.preamp_db.load(Ordering::Relaxed))
     }
@@ -1071,8 +1083,8 @@ fn pump_samples(mut source: impl Iterator<Item = f32>, producer: &mut rtrb::Prod
 fn fill_f32(data: &mut [f32], consumer: &mut rtrb::Consumer<f32>) {
     let mut written = 0;
     let avail = consumer.slots().min(data.len());
-    if avail > 0 {
-        if let Ok(chunk) = consumer.read_chunk(avail) {
+    if avail > 0
+        && let Ok(chunk) = consumer.read_chunk(avail) {
             let (first, second) = chunk.as_slices();
             let n1 = first.len();
             data[..n1].copy_from_slice(first);
@@ -1082,7 +1094,6 @@ fn fill_f32(data: &mut [f32], consumer: &mut rtrb::Consumer<f32>) {
             written = n1 + second.len();
             chunk.commit_all();
         }
-    }
     if written < data.len() {
         data[written..].fill(0.0);
     }
@@ -1091,8 +1102,8 @@ fn fill_f32(data: &mut [f32], consumer: &mut rtrb::Consumer<f32>) {
 fn fill_i16(data: &mut [i16], consumer: &mut rtrb::Consumer<f32>) {
     let mut written = 0;
     let avail = consumer.slots().min(data.len());
-    if avail > 0 {
-        if let Ok(chunk) = consumer.read_chunk(avail) {
+    if avail > 0
+        && let Ok(chunk) = consumer.read_chunk(avail) {
             let (first, second) = chunk.as_slices();
             for (dst, &src) in data[..first.len()].iter_mut().zip(first) {
                 *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -1104,7 +1115,6 @@ fn fill_i16(data: &mut [i16], consumer: &mut rtrb::Consumer<f32>) {
             written = n1 + second.len();
             chunk.commit_all();
         }
-    }
     if written < data.len() {
         data[written..].fill(0);
     }
@@ -1113,8 +1123,8 @@ fn fill_i16(data: &mut [i16], consumer: &mut rtrb::Consumer<f32>) {
 fn fill_u16(data: &mut [u16], consumer: &mut rtrb::Consumer<f32>) {
     let mut written = 0;
     let avail = consumer.slots().min(data.len());
-    if avail > 0 {
-        if let Ok(chunk) = consumer.read_chunk(avail) {
+    if avail > 0
+        && let Ok(chunk) = consumer.read_chunk(avail) {
             let (first, second) = chunk.as_slices();
             for (dst, &src) in data[..first.len()].iter_mut().zip(first) {
                 *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
@@ -1126,7 +1136,6 @@ fn fill_u16(data: &mut [u16], consumer: &mut rtrb::Consumer<f32>) {
             written = n1 + second.len();
             chunk.commit_all();
         }
-    }
     if written < data.len() {
         data[written..].fill(u16::MAX / 2);
     }

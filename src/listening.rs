@@ -174,7 +174,7 @@ impl Listening {
                 sums[i].1 += e.played as u64;
             }
         }
-        sums.sort_by(|a, b| b.1.cmp(&a.1));
+        sums.sort_by_key(|a| std::cmp::Reverse(a.1));
         sums.into_iter().skip(offset).take(limit).map(|(t, _)| t.clone()).collect()
     }
 
@@ -190,7 +190,7 @@ impl Listening {
             }
         }
         let mut out: Vec<_> = sums.into_values().collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out.sort_by_key(|a| std::cmp::Reverse(a.1));
         out.into_iter().take(limit).collect()
     }
 
@@ -209,7 +209,7 @@ impl Listening {
                 sums[i].1 += e.played as u64;
             }
         }
-        sums.sort_by(|a, b| b.1.cmp(&a.1));
+        sums.sort_by_key(|a| std::cmp::Reverse(a.1));
         sums.into_iter().skip(offset).take(limit).map(|(a, _, t)| (a, t)).collect()
     }
 
@@ -360,6 +360,7 @@ fn year_of(ts: u64) -> u32 {
 }
 
 impl Listening {
+    #[allow(dead_code)]
     pub fn stats_summary(&self) -> StatsSummary {
         self.stats_summary_filtered(None)
     }
@@ -371,11 +372,10 @@ impl Listening {
         let mut artists: HashMap<String, (u32, u32)> = HashMap::new();
         let mut count = 0;
         for ev in &self.events {
-            if let Some(y) = year {
-                if year_of(ev.at) != y {
+            if let Some(y) = year
+                && year_of(ev.at) != y {
                     continue;
                 }
-            }
             count += 1;
             total_secs += ev.played as u64;
             tracks.insert(ev.track.id.as_str());

@@ -22,7 +22,7 @@ pub struct SpotifyLink {
 #[derive(Clone, Debug)]
 pub enum ResolvedSpotify {
     Track { title: String, artist: String },
-    Collection { title: String, kind: SpotifyKind, tracks: Vec<(String, String)> },
+    Collection { title: String, #[allow(dead_code)] kind: SpotifyKind, #[allow(dead_code)] tracks: Vec<(String, String)> },
 }
 
 /// Detects and parses a Spotify URL or URI if valid.
@@ -87,8 +87,8 @@ pub async fn resolve(http: &reqwest::Client, link: &SpotifyLink) -> anyhow::Resu
         let json_start = start + "<script id=\"__NEXT_DATA__\" type=\"application/json\">".len();
         if let Some(json_end) = resp[json_start..].find("</script>") {
             let json_str = &resp[json_start..json_start + json_end];
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
-                if let Some(entity) = val.pointer("/props/pageProps/state/data/entity") {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str)
+                && let Some(entity) = val.pointer("/props/pageProps/state/data/entity") {
                     match link.kind {
                         SpotifyKind::Track => {
                             let title = entity["name"].as_str().or_else(|| entity["title"].as_str()).unwrap_or("Unknown Track").to_owned();
@@ -123,7 +123,6 @@ pub async fn resolve(http: &reqwest::Client, link: &SpotifyLink) -> anyhow::Resu
                         }
                     }
                 }
-            }
         }
     }
 
@@ -133,9 +132,9 @@ pub async fn resolve(http: &reqwest::Client, link: &SpotifyLink) -> anyhow::Resu
         title: Option<String>,
     }
     let oembed_url = format!("https://open.spotify.com/oembed?url={}", link.clean_url);
-    if let Ok(oe) = http.get(&oembed_url).send().await {
-        if let Ok(data) = oe.json::<OEmbed>().await {
-            if let Some(title) = data.title {
+    if let Ok(oe) = http.get(&oembed_url).send().await
+        && let Ok(data) = oe.json::<OEmbed>().await
+            && let Some(title) = data.title {
                 match link.kind {
                     SpotifyKind::Track => {
                         let (t, a) = title.split_once(" - ").unwrap_or((&title, ""));
@@ -153,8 +152,6 @@ pub async fn resolve(http: &reqwest::Client, link: &SpotifyLink) -> anyhow::Resu
                     }
                 }
             }
-        }
-    }
 
     anyhow::bail!("Could not resolve Spotify link")
 }

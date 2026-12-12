@@ -33,6 +33,7 @@ pub const PROJECT_BUTTON: &str = "Get BitChord PC";
 
 /// The project's Discord server: the Join server button in Settings and the update
 /// catalogue both open this.
+#[allow(dead_code)]
 pub const DISCORD_INVITE: &str = "https://discord.gg/bn2u89xUeH";
 
 /// Discord fetches the public image. The app renders its own bundled copy.

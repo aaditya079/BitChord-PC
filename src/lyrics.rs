@@ -745,7 +745,7 @@ impl Client {
                     })
                 })
                 .collect();
-            scored.sort_by(|x, y| y.0.cmp(&x.0));
+            scored.sort_by_key(|x| std::cmp::Reverse(x.0));
             let Some((_, url)) = scored.first() else { continue };
             if url.is_empty() {
                 continue;
@@ -772,11 +772,10 @@ impl Client {
 /// PaxSenix's answer as lyrics: its structured Apple payload first, whatever shape
 /// it hands over second (`paxResponse`).
 fn pax_response(body: &str, dur_ms: i32) -> Vec<Lyrics> {
-    if let Some(lines) = parse_paxsenix_timed(body, dur_ms) {
-        if let Some(l) = Lyrics::new(Provider::PaxsenixRich, lines, None, vec![]) {
+    if let Some(lines) = parse_paxsenix_timed(body, dur_ms)
+        && let Some(l) = Lyrics::new(Provider::PaxsenixRich, lines, None, vec![]) {
             return vec![l];
         }
-    }
     match parse_provider_any(body, dur_ms) {
         Some(lines) => Lyrics::new(Provider::PaxsenixRich, lines, None, vec![]).into_iter().collect(),
         None => vec![],
@@ -851,11 +850,10 @@ fn find_timed_rows(v: &Value) -> Option<&Vec<Value>> {
         return items.iter().find_map(find_timed_rows);
     }
     let o = v.as_object()?;
-    if let Some(content) = o.get("content").and_then(Value::as_array) {
-        if content.iter().any(|c| c.as_object().is_some_and(|c| c.contains_key("timestamp"))) {
+    if let Some(content) = o.get("content").and_then(Value::as_array)
+        && content.iter().any(|c| c.as_object().is_some_and(|c| c.contains_key("timestamp"))) {
             return Some(content);
         }
-    }
     o.values().find_map(find_timed_rows)
 }
 
@@ -928,7 +926,7 @@ fn from_lyricsplus(v: &Value, song_ms: i32) -> Vec<Line> {
     let mut lines: Vec<Line> = rows
         .iter()
         .filter_map(|l| {
-            let Some(time) = l["time"].as_i64().map(|t| t as i32) else { return None };
+            let time = l["time"].as_i64().map(|t| t as i32)?;
             let parts: Vec<Part> = l["syllabus"]
                 .as_array()
                 .map(|syll| {
@@ -1078,7 +1076,7 @@ fn genius_lines(container_html: &str) -> Vec<Line> {
     static ALSO_LIKE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\d*You might also like").unwrap());
     let with_breaks = BR.replace_all(container_html, "\n").into_owned();
     let no_tags = TAG.replace_all(&with_breaks, "").into_owned();
-    let decoded = decode_entities(&no_tags.replace('\u{feff}', " ").replace('\u{200b}', " "));
+    let decoded = decode_entities(&no_tags.replace(['\u{feff}', '\u{200b}'], " "));
     let mut out: Vec<Line> = Vec::new();
     for raw in decoded.split('\n') {
         let t = collapse_spaces(&ALSO_LIKE.replace_all(raw, " "));

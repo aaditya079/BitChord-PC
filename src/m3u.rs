@@ -31,12 +31,11 @@ pub fn export<P: AsRef<Path>>(path: P, name: &str, tracks: &[Track]) -> anyhow::
         let artist = t.artist_line();
         let artist = if artist.is_empty() { "Unknown Artist" } else { &artist };
         out.push_str(&format!("#EXTINF:{sec},{artist} - {}\n", t.title));
-        if crate::local::is_local(&t.id) {
-            if let Some(p) = crate::local::path(&t.id) {
+        if crate::local::is_local(&t.id)
+            && let Some(p) = crate::local::path(&t.id) {
                 out.push_str(&format!("{}\n", p.display()));
                 continue;
             }
-        }
         out.push_str(&format!("https://music.youtube.com/watch?v={}\n", t.id));
     }
     std::fs::write(path.as_ref(), out.as_bytes()).with_context(|| format!("couldn't write M3U8 to {}", path.as_ref().display()))?;

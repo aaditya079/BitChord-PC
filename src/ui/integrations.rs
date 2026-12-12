@@ -20,6 +20,7 @@ const TRAY_REREGISTER: Duration = Duration::from_secs(15);
 const SHOW_ASSERTS: u8 = 8;
 
 /// The Discord sign-in window's outcome, handed over from its thread.
+#[allow(clippy::type_complexity)]
 static LINK_RESULT: std::sync::Mutex<Option<Result<(String, Option<crate::discord_link::User>), String>>> = std::sync::Mutex::new(None);
 
 impl App {
@@ -249,7 +250,7 @@ impl App {
             backend.spawn(async move {
                 match outcome {
                     crate::login::Outcome::Token(token) => {
-                        if let Err(e) = crate::vault::set("discord token", &b.data_dir(), token.as_bytes()) {
+                        if let Err(e) = crate::vault::set("discord token", b.data_dir(), token.as_bytes()) {
                             log::warn!("saving the Discord sign-in: {e}");
                         }
                         let service = crate::discord_link::Service::new(&b);
@@ -280,7 +281,7 @@ impl App {
         if let Some(link) = self.discord_link.take() {
             link.shutdown();
         }
-        crate::vault::delete("discord token", &self.backend.data_dir());
+        crate::vault::delete("discord token", self.backend.data_dir());
         self.discord_link_token = None;
         self.discord_link_user = None;
         self.discord_sent = None;

@@ -85,6 +85,7 @@ impl Bezier {
 }
 
 pub const EASE: Bezier = Bezier(0.25, 0.1, 0.25, 1.0);
+#[allow(dead_code)]
 pub const EASE_IN: Bezier = Bezier(0.42, 0.0, 1.0, 1.0);
 pub const EASE_OUT: Bezier = Bezier(0.0, 0.0, 0.58, 1.0);
 pub const EASE_IN_OUT: Bezier = Bezier(0.42, 0.0, 0.58, 1.0);
@@ -292,6 +293,7 @@ impl Cfg {
 /// One animated word (`.blyrics--word`), relative to its line's content box.
 #[derive(Clone)]
 struct Word {
+    #[allow(dead_code)]
     text: String,
     font: FontId,
     /// Laid out once, here at relayout: the paint path reads it every frame while the
@@ -1087,7 +1089,7 @@ impl View {
         // The light renderer (Settings › Appearance › Lyrics renderer): Sonora's way,
         // for older computers — whole words, a clipped sweep, one eased scroll.
         if f.light {
-            let (seek, moving) = light_paint(ui, &f, &cfg, layout, &mut self.states, &mut self.glow, &self.light_scroll, t, active_line, credits_focused, user);
+            let (seek, moving) = light_paint(ui, &f, &cfg, layout, &self.states, &mut self.glow, &self.light_scroll, t, active_line, credits_focused, user);
             animating |= moving || self.light_scroll.moving(f.now) || f.playing;
             return Out { seek, animating, user_scrolling: user };
         }
@@ -2104,6 +2106,7 @@ fn paint_words(
 ) {
     let no_cut: [f32; 0] = [];
     let mut base = Mesh::with_texture(TextureId::default());
+    #[allow(clippy::type_complexity)]
     let mut per_word: Vec<(std::ops::Range<usize>, Option<(f32, f32, f32)>)> = Vec::with_capacity(words.len());
     quads.clear();
     for w in words {
@@ -2222,6 +2225,7 @@ struct Glow {
     atlas: Option<Arc<Coverage>>,
     /// Per glowing word: its texture, when it was last drawn, the content rect its image
     /// covers, and the phase that image was rasterized at (see `finish`).
+    #[allow(clippy::type_complexity)]
     textures: HashMap<(u64, usize, u32, u32), (Slot, f64, Rect, u64)>,
     /// Per line: its blurred image, the radius (in 1/4 px) and scale (in 1/1000) it was
     /// drawn at, where it goes.
@@ -2610,6 +2614,7 @@ fn convolve(src: &[f32], dst: &mut [f32], w: usize, h: usize, k: &[f32], horizon
 
 /// A romanization pill into an alpha bitmap, anti-aliased like egui's rect: the 5% fill
 /// with its 1-point 10% border inside (`min`/`size`/`radius` in bitmap pixels).
+#[allow(clippy::too_many_arguments)]
 fn paint_pill(buf: &mut [f32], w: usize, h: usize, min: Vec2, size: Vec2, radius: f32, ppp: f32, alpha: f32) {
     if alpha <= 0.0 {
         return;
@@ -3053,7 +3058,7 @@ mod tests {
         };
         let lines = (0..3)
             .map(|i| Line {
-                start: 3000 + i as i32 * 3000,
+                start: 3000 + i * 3000,
                 dur: 2000,
                 text: "word word word".into(),
                 parts: word_parts(&[3000 + i * 3000, 3500 + i * 3000, 4000 + i * 3000]),
@@ -3061,18 +3066,15 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let lyrics = Lyrics { lines, sync: Sync::Word, provider: crate::lyrics::Provider::LrclibSynced, language: None, songwriters: vec![] };
-        let mut style = crate::preset::LyricStyle::default();
-        style.blur = 2.0; // the lines ahead get a picture; the sweep stays sharp
+        let style = crate::preset::LyricStyle { blur: 2.0, ..Default::default() }; // the lines ahead get a picture; the sweep stays sharp
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 400.0));
         let mut view = View::default();
         let mut blurred_meshes = 0;
         let show = |view: &mut View, now: f64, t: f64| {
             let mut moving = false;
-            let mut full = ctx.run_ui({
-                let mut input = egui::RawInput::default();
-                input.time = Some(now);
-                input
-            }, |ui| {
+            let mut full = ctx.run_ui(
+                egui::RawInput { time: Some(now), ..Default::default() },
+                |ui| {
                 let f = Frame { lyrics: &lyrics, key: 7, roman: vec![], trans: vec![], t, playing: true, now, rect, style: &style, accent: Color32::WHITE, centered: false, scale: 1.0, glow_boost: 0.0, light: true };
                 moving = view.show(ui, f).animating;
             });

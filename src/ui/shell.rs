@@ -449,12 +449,11 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     if let Some(id) = hide {
         app.hidden_playlists.insert(id);
     }
-    if let Some((dragged, target)) = reorder {
-        if let (Some(from), Some(to)) = (app.playlist_order.iter().position(|x| x == &dragged), app.playlist_order.iter().position(|x| x == &target)) {
+    if let Some((dragged, target)) = reorder
+        && let (Some(from), Some(to)) = (app.playlist_order.iter().position(|x| x == &dragged), app.playlist_order.iter().position(|x| x == &target)) {
             let id = app.playlist_order.remove(from);
             app.playlist_order.insert(to.min(app.playlist_order.len()), id);
         }
-    }
     // A downloaded update (Restart), or for the .deb a new one that's out (its notes).
     let (ready, available) = match app.updater.as_ref().map(|u| u.state()) {
         Some(crate::update::State::Ready { version, .. }) => (Some(version), false),
@@ -1164,7 +1163,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         let g = widgets::galley(ui, &right_time, theme::semibold(11.5), theme::text(), 80.0);
         let right_pos = pos2(text_r - g.size().x, cy + 2.0);
         let right_rect = Rect::from_min_size(right_pos - vec2(4.0, 2.0), g.size() + vec2(8.0, 4.0));
-        let time_resp = ui.interact(right_rect, ui.id().with("shell_time_toggle"), Sense::click())
+        let time_resp = ui.interact(right_rect, ui.scope_id().with("shell_time_toggle"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(if app.show_total_duration { "Click to show remaining time" } else { "Click to show total length" });
         if time_resp.clicked() {
@@ -1370,7 +1369,7 @@ fn paint_player_glow(ctx: &egui::Context, painter: &egui::Painter, cap: Rect, ac
 
 /// The bundled app icon fitted into the sidebar and the idle player sleeve.
 fn app_logo(ui: &Ui, r: Rect, tint: Color32, icon_id: &str) {
-    let key = egui::Id::new(("bitchord-logo", icon_id));
+    let key = egui::Id::unique(("bitchord-logo", icon_id));
     let tex = match ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(key)) {
         Some(t) => t,
         None => {
@@ -1402,7 +1401,7 @@ fn app_logo(ui: &Ui, r: Rect, tint: Color32, icon_id: &str) {
 /// Where Mute keeps the volume to go back to (the player bar's, the mini player's and
 /// the keyboard's — one slot, not one per caller).
 pub fn unmute_id() -> egui::Id {
-    egui::Id::new("unmute")
+    egui::Id::unique("unmute")
 }
 
 /// Mute and back, from the player bar, the mini strip or the keyboard. What the volume
@@ -1507,7 +1506,7 @@ fn sleep_timer_button(app: &mut App, ui: &mut Ui) {
     let label = if app.sleep_after_track {
         "End".to_owned()
     } else if let Some(until) = app.sleep_until {
-        let mins = (until.saturating_duration_since(std::time::Instant::now()).as_secs() + 59) / 60;
+        let mins = until.saturating_duration_since(std::time::Instant::now()).as_secs().div_ceil(60);
         format!("{mins}m")
     } else {
         "Sleep".to_owned()

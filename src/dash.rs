@@ -390,7 +390,7 @@ fn downmix(channels: &[Vec<f32>], pcm: &mut Vec<u8>) {
     const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
     match channels.len() {
         0 => {}
-        1 => for i in 0..n { push(channels[0][i], channels[0][i]); },
+        1 => for &s in &channels[0][..n] { push(s, s); },
         2 => for i in 0..n { push(channels[0][i], channels[1][i]); },
         // L R C
         3 => for i in 0..n { push(channels[0][i] + C * channels[2][i], channels[1][i] + C * channels[2][i]); },
@@ -403,6 +403,7 @@ fn downmix(channels: &[Vec<f32>], pcm: &mut Vec<u8>) {
     }
 }
 
+#[allow(dead_code)]
 fn wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     let data = pcm.len() as u32;
     let mut out = Vec::with_capacity(44 + pcm.len());

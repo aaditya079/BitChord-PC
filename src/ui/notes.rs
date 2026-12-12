@@ -286,7 +286,7 @@ fn img_from(tag: &Tag) -> Option<Img> {
         url: url.to_owned(),
         alt: attr("alt").map_or_else(String::new, unescape),
         width: attr("width").and_then(width_of),
-        link: attr("href").and_then(|h| safe_url(h)),
+        link: attr("href").and_then(safe_url),
     })
 }
 
@@ -518,11 +518,9 @@ fn spans(s: &str) -> Vec<Span> {
             flush(&mut out, &mut text, style);
             style.strike = !style.strike;
             rest = r;
-        } else if rest.starts_with('*') && rest[1..].chars().next().is_some_and(|c| !c.is_whitespace()) {
-            flush(&mut out, &mut text, style);
-            style.italic = !style.italic;
-            rest = &rest[1..];
-        } else if rest.starts_with('_') && underscore(&text, &rest[1..], style.italic) {
+        } else if (rest.starts_with('*') && rest[1..].chars().next().is_some_and(|c| !c.is_whitespace()))
+            || (rest.starts_with('_') && underscore(&text, &rest[1..], style.italic))
+        {
             flush(&mut out, &mut text, style);
             style.italic = !style.italic;
             rest = &rest[1..];
@@ -548,7 +546,7 @@ fn spans(s: &str) -> Vec<Span> {
             && let Some((label, url, r2)) = link_at(r)
         {
             flush(&mut out, &mut text, style);
-            match safe_url(&url) {
+            match safe_url(url) {
                 // A link that would go nowhere is its label, kept apart from the text
                 // around it.
                 Some(url) => out.push(Span::Link { text: unescape(label), url, style }),

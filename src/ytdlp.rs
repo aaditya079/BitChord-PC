@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 #[cfg(windows)]
 const BIN: &str = "yt-dlp.exe";
@@ -58,9 +59,9 @@ pub struct Stream {
     pub replaced: Vec<String>,
 }
 
-/// Path to an up-to-date `name` in the data folder, downloading it from `url` if missing
-/// or older than `max_age`.
-async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, url: &str, max_age: Duration) -> anyhow::Result<PathBuf> {
+/// Path to an up-to-date `name` in the data folder, downloading it from GitHub
+/// releases and verifying its SHA-256 digest before saving.
+async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, url: &str, repo: &str, max_age: Duration) -> anyhow::Result<PathBuf> {
     let bin = data_dir.join(name);
     let fresh = std::fs::metadata(&bin)
         .and_then(|m| m.modified())
@@ -68,9 +69,16 @@ async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, url: &str, 
     if fresh {
         return Ok(bin);
     }
+    let asset_name = url.rsplit('/').next().unwrap_or(name);
+    let expected_sha256 = fetch_github_sha256(http, repo, asset_name).await?;
     log::info!("downloading {name}");
     let bytes = http.get(url).timeout(Duration::from_secs(120)).send().await?.error_for_status()?.bytes().await?;
     anyhow::ensure!(bytes.len() > 1_000_000, "{name} download looks truncated ({} bytes)", bytes.len());
+    let actual_sha256: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    anyhow::ensure!(
+        actual_sha256 == expected_sha256,
+        "{name} SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}"
+    );
     let tmp = bin.with_extension("part");
     std::fs::write(&tmp, &bytes)?;
     #[cfg(unix)]
@@ -82,6 +90,49 @@ async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, url: &str, 
     Ok(bin)
 }
 
+async fn fetch_github_sha256(http: &reqwest::Client, repo: &str, asset_name: &str) -> anyhow::Result<String> {
+    let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let release: Value = http
+        .get(&api_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", concat!("BitChord/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let assets = release["assets"].as_array().ok_or_else(|| anyhow::anyhow!("missing assets in {repo} release"))?;
+    if let Some(hex) = assets
+        .iter()
+        .find(|a| a["name"].as_str() == Some(asset_name))
+        .and_then(|a| a["digest"].as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok(hex.to_ascii_lowercase());
+    }
+    if let Some(sum_url) = assets
+        .iter()
+        .find(|a| {
+            let n = a["name"].as_str().unwrap_or_default();
+            n == "SHA2-256SUMS" || n == "SHA256SUMS" || n == "SHA256SUMS.txt" || n == format!("{asset_name}.sha256")
+        })
+        .and_then(|a| a["browser_download_url"].as_str())
+        .filter(|u| u.starts_with("https://"))
+    {
+        let text = http.get(sum_url).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?;
+        for line in text.lines() {
+            if line.contains(asset_name)
+                && let Some(hex) = line.split_whitespace().next().filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Ok(hex.to_ascii_lowercase());
+            }
+        }
+    }
+    anyhow::bail!("no SHA-256 checksum published for {asset_name} in {repo}")
+}
+
 /// Whether yt-dlp will find a JavaScript runtime of its own: Node or Deno on the `PATH`.
 fn has_runtime() -> bool {
     let exe = |name: &str| if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
@@ -90,12 +141,12 @@ fn has_runtime() -> bool {
 }
 
 pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str) -> anyhow::Result<Stream> {
-    let bin = ensure(http, data_dir, BIN, URL, MAX_AGE).await?;
+    let bin = ensure(http, data_dir, BIN, URL, "yt-dlp/yt-dlp", MAX_AGE).await?;
     // Signed in, yt-dlp can't get at the audio without solving YouTube's challenges.
     let qjs = if has_runtime() {
         None
     } else {
-        match ensure(http, data_dir, QJS, QJS_URL, QJS_MAX_AGE).await {
+        match ensure(http, data_dir, QJS, QJS_URL, "quickjs-ng/quickjs", QJS_MAX_AGE).await {
             Ok(p) => Some(p),
             Err(e) => {
                 log::warn!("no Node or Deno, and QuickJS couldn't be fetched: {e:#}");

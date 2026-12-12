@@ -493,7 +493,7 @@ fn parse_search_tracks(root: &Value) -> Vec<SearchHit> {
                     let data = entry.pointer("/item/data").filter(|d| d.is_object()).unwrap_or(entry);
                     let id = data["uri"].as_str().and_then(|u| u.strip_prefix("spotify:track:"))?.to_owned();
                     let track = parse_track(entry)?;
-                    (!id.is_empty()).then(|| SearchHit { track, id })
+                    (!id.is_empty()).then_some(SearchHit { track, id })
                 })
                 .collect()
         })

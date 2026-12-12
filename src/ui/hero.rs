@@ -407,7 +407,7 @@ pub(super) fn draw(app: &mut App, ui: &mut Ui, now: f64) {
     if gw >= 280.0 {
         let (grid_label, rows) = grid_items(app, kind.as_ref(), ((height - 96.0) / 56.0).floor().clamp(2.0, 5.0) as usize);
         let gy0 = band.top() + 26.0;
-        ui.painter().text(pos2(gx, gy0 + 7.0), Align2::LEFT_CENTER, &grid_label.to_uppercase(), theme::semibold(10.5), theme::with_alpha(Color32::WHITE, 0.55));
+        ui.painter().text(pos2(gx, gy0 + 7.0), Align2::LEFT_CENTER, grid_label.to_uppercase(), theme::semibold(10.5), theme::with_alpha(Color32::WHITE, 0.55));
         let mut y = gy0 + 22.0;
         let acts = &mut app.actions;
         for r in &rows {

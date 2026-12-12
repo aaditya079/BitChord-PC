@@ -19,6 +19,7 @@ use crate::model::{self, Card, Target, Thumb, Track, sized};
 use crate::stream::{self, Shared};
 use crate::{hires, innertube, jsc, providers, webmusic, ytdlp, ytm, ytmapi};
 
+#[allow(clippy::large_enum_variant)]
 pub enum Req {
     /// Home feed, optionally filtered by a mood chip's params.
     Home(Option<String>),
@@ -935,6 +936,7 @@ pub struct Backend {
     batch: Arc<std::sync::Mutex<DownloadQueue>>,
     /// Spotify's web-player client for canvas lookups, kept for the sign-in it was built
     /// with: its tokens and query hashes cost several round trips.
+    #[allow(clippy::type_complexity)]
     canvas_spotify: Arc<tokio::sync::Mutex<Option<(String, Arc<crate::transfer::spotify::Client>)>>>,
     /// Canvas answers per song (`None`: Spotify has none, or nobody's signed in),
     /// shedding the oldest when full rather than everything at once.
@@ -1350,7 +1352,6 @@ impl Backend {
                     let hide = taste.hide_explicit;
                     let found = futures_util::future::join_all(seeds.iter().map(|seed| {
                         let heard = &heard;
-                        let hidden = hidden;
                         async move {
                             let queue = ytm::radio(api, &seed.id, me, 25).await.ok()?;
                             let candidates: Vec<&Track> = queue
@@ -1395,7 +1396,7 @@ impl Backend {
                         .flatten()
                         .flat_map(|p| p.playlists.clone())
                         .filter(|c| {
-                            let author = c.subtitle.split('•').last().map(str::trim).unwrap_or_default();
+                            let author = c.subtitle.split('•').next_back().map(str::trim).unwrap_or_default();
                             let a = author.to_lowercase();
                             !a.is_empty()
                                 && a != "youtube music"
@@ -1439,7 +1440,7 @@ impl Backend {
                     );
                     let live_ids: std::collections::HashSet<&str> = dealt.iter().filter_map(|c| match &c.target { Target::Song(t) => Some(t.id.as_str()), _ => None }).collect();
                     let videos = interleave(
-                        per_artist.iter().map(|(l, v)| v.iter().filter(|c| !live_ids.contains(match &c.target { Target::Song(t) => t.id.as_str(), _ => "" })).cloned()).collect(),
+                        per_artist.iter().map(|(_l, v)| v.iter().filter(|c| !live_ids.contains(match &c.target { Target::Song(t) => t.id.as_str(), _ => "" })).cloned()).collect(),
                         12,
                     );
                     Resp::ArtistVideos { live: dealt, videos }
@@ -1752,7 +1753,7 @@ impl Backend {
             *weights.entry(i).or_default() += secs.max(1);
         }
         let mut top: Vec<(usize, u64)> = weights.into_iter().collect();
-        top.sort_by(|a, b| b.1.cmp(&a.1));
+        top.sort_by_key(|a| std::cmp::Reverse(a.1));
         let yours: Vec<usize> = top.into_iter().take(3).map(|(i, _)| i).collect();
         let mut fresh: Vec<usize> = (0..genres.len()).filter(|i| !yours.contains(i) && crate::recommend::is_genre(&titles[*i])).collect();
         crate::recommend::Rng::new().shuffle(&mut fresh);
@@ -1780,7 +1781,7 @@ impl Backend {
                 crate::recommend::Rng::new().shuffle(&mut songs);
                 let tracks = crate::recommend::pick(songs, taste, hide, 9, 2, &mut crate::recommend::Rng::new());
                 let title = page.title;
-                (!tracks.is_empty()).then(|| crate::recommend::Row { kind: *kind, title, tracks, thumb: None, endpoint: Some(crate::recommend::Endpoint::Mood(params)) })
+                (!tracks.is_empty()).then_some(crate::recommend::Row { kind: *kind, title, tracks, thumb: None, endpoint: Some(crate::recommend::Endpoint::Mood(params)) })
             }
         }))
         .await
@@ -1812,7 +1813,7 @@ impl Backend {
             };
             id.map(|id| seen.insert(id.to_owned())).unwrap_or(true)
         });
-        releases.sort_by(|a, b| card_year(b).cmp(&card_year(a)));
+        releases.sort_by_key(|a| std::cmp::Reverse(card_year(a)));
         releases.truncate(12);
         Ok((releases.len() >= 3).then_some(releases))
     }
@@ -1966,7 +1967,7 @@ impl Backend {
         let generation = self.audio.status.wanted_gen.load(Ordering::Relaxed);
         // Looked up now, so the play doesn't wait for it.
         let song = self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await;
-        let meta = song.clone().or_else(|| song_of.clone()).or_else(|| track);
+        let meta = song.clone().or_else(|| song_of.clone()).or(track);
         let video_id = song.map_or(video_id, |s| s.id);
         let moot = || {
             self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation
@@ -2081,6 +2082,7 @@ impl Backend {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn start_playback(&self, listed: &str, song_of: Option<&Track>, carried: Option<Track>, track: Option<&Track>, generation: u64, at: std::time::Duration, report: bool) -> anyhow::Result<()> {
         let t0 = std::time::Instant::now();
         // A music video plays as its song when one is found in time (or goes on as the
@@ -2893,6 +2895,7 @@ impl Backend {
         prefetch: bool,
         wait: std::time::Duration,
     ) -> Option<(MusicSource, Source, ResolvedStream)> {
+        #[allow(clippy::type_complexity)]
         let mut candidates: Vec<(MusicSource, std::pin::Pin<Box<dyn std::future::Future<Output = Option<(Source, ResolvedStream)>> + Send + '_>>)> = Vec::new();
         for &(kind, on) in sources {
             if !on || kind == MusicSource::Youtube {
@@ -2958,6 +2961,7 @@ impl Backend {
         first_by_priority(futs).await.map(|(idx, (source, stream))| (kinds[idx], source, stream))
     }
 
+    #[allow(clippy::wrong_self_convention)]
     async fn from_hires(&self, sources: &[Arc<hires::Client>], track: &Track, prefetch: bool) -> Option<ResolvedStream> {
         let atmos = self.atmos.load(Ordering::Relaxed);
         let http = self.http();
@@ -2982,12 +2986,14 @@ impl Backend {
     /// Monochrome's copy of `track` from the servers `which` names: the ones the
     /// listener added, or its own track streamer. `None`: it has none — a miss rather
     /// than a fault.
+    #[allow(clippy::wrong_self_convention)]
     async fn from_mono(&self, which: providers::Which, track: &Track) -> Option<ResolvedStream> {
         let http = self.http();
         self.monochrome.find_on(&http, which, &providers::Query::of(track)).await.ok().flatten().map(provider_stream)
     }
 
     /// JioSaavn's copy of `track`, `None` when it has none (a miss, not a fault).
+    #[allow(clippy::wrong_self_convention)]
     async fn from_jiosaavn(&self, track: &Track) -> Option<ResolvedStream> {
         let http = self.http();
         self.jiosaavn.find(&http, &providers::Query::of(track)).await.ok().flatten().map(provider_stream)
@@ -2995,6 +3001,7 @@ impl Backend {
 
     /// The first provider that holds `track`, in the order Settings › Music sources
     /// lists them: the re-resolve a download whose URL expired takes.
+    #[allow(clippy::wrong_self_convention)]
     async fn from_providers_ordered(&self, track: &Track) -> Option<ResolvedStream> {
         // Snapshotted first: this future has to stay Send (a download's refresher calls it
         // through resolve_from), and a for loop keeps its iterator expression's guard alive
@@ -3449,6 +3456,7 @@ enum Source {
     Provider,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Found {
     Saved(Arc<Shared>),
     Url(Source, ResolvedStream),
@@ -3571,6 +3579,7 @@ fn needs_account(e: &anyhow::Error) -> bool {
 /// The anonymous visionOS player says the video isn't there ("ERROR: This video is not
 /// available"), which is also its answer for an episode of a podcast added by RSS.
 /// Nothing in that answer tells the two apart.
+#[allow(dead_code)]
 fn not_available(e: &anyhow::Error) -> bool {
     e.downcast_ref::<innertube::Refused>().is_some_and(|r| matches!(r.status.as_str(), "ERROR" | "UNPLAYABLE"))
 }
@@ -3648,7 +3657,7 @@ fn interleave<I: Iterator<Item = Card>>(lists: Vec<I>, limit: usize) -> Vec<Card
                     Target::Album(i) | Target::Playlist(i) | Target::Artist(i) => Some(i.clone()),
                     Target::Song(t) => Some(t.id.clone()),
                 };
-                if id.map_or(true, |id| seen.insert(id)) {
+                if id.is_none_or(|id| seen.insert(id)) {
                     out.push(c);
                 }
             }

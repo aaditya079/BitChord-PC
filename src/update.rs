@@ -436,33 +436,26 @@ impl Updater {
             .and_then(|d| d.strip_prefix("sha256:"))
             .map(|s| s.to_ascii_lowercase());
 
-        if expected_sha256.is_none() {
-            if let Some(assets) = release["assets"].as_array() {
-                if let Some(sum_asset) = assets.iter().find(|a| {
+        if expected_sha256.is_none()
+            && let Some(assets) = release["assets"].as_array()
+                && let Some(sum_asset) = assets.iter().find(|a| {
                     let name = a["name"].as_str().unwrap_or_default();
                     name == "SHA256SUMS" || name == "SHA256SUMS.txt" || name == format!("{want}.sha256")
-                }) {
-                    if let Some(sum_url) = sum_asset["browser_download_url"].as_str().filter(|u| u.starts_with("https://")) {
-                        if let Ok(resp) = http.get(sum_url).send().await {
-                            if let Ok(text) = resp.error_for_status()?.text().await {
+                })
+                    && let Some(sum_url) = sum_asset["browser_download_url"].as_str().filter(|u| u.starts_with("https://"))
+                        && let Ok(resp) = http.get(sum_url).send().await
+                            && let Ok(text) = resp.error_for_status()?.text().await {
                                 for line in text.lines() {
-                                    if line.contains(&want) {
-                                        if let Some(hex) = line.split_whitespace().next().filter(|h| h.len() == 64) {
+                                    if line.contains(&want)
+                                        && let Some(hex) = line.split_whitespace().next().filter(|h| h.len() == 64) {
                                             expected_sha256 = Some(hex.to_ascii_lowercase());
                                             break;
                                         }
-                                    }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
 
-        if let Some(expected) = expected_sha256 {
-            verify_file_sha256(&path, &expected)?;
-        }
+        let expected = expected_sha256.ok_or_else(|| anyhow::anyhow!("update release {version} is missing a SHA-256 checksum"))?;
+        verify_file_sha256(&path, &expected)?;
         // Old downloads are no longer needed.
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
             for e in rd.flatten() {

@@ -80,19 +80,16 @@ pub fn init(data_dir: &Path, folder: &str) {
 /// Extract embedded or sibling album artwork for an audio file, saving it into `covers`.
 fn extract_cover(path: &Path, covers: &Path) -> Option<crate::model::Thumb> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ext == "m4a" {
-        if let Ok(tag) = mp4ameta::Tag::read_from_path(path) {
-            if let Some(data) = tag.artwork().map(|a| a.data) {
-                if let Some(name) = crate::local::save_cover(covers, data) {
+    if ext == "m4a"
+        && let Ok(tag) = mp4ameta::Tag::read_from_path(path)
+            && let Some(data) = tag.artwork().map(|a| a.data)
+                && let Some(name) = crate::local::save_cover(covers, data) {
                     return Some(crate::model::Thumb {
                         url: format!("{}{name}", crate::local::COVER),
                         width: 500,
                         height: 500,
                     });
                 }
-            }
-        }
-    }
     // Sibling artwork files: "{stem}.jpg", "{stem}.png", "cover.jpg", "folder.jpg"
     if let Some(stem) = path.file_stem() {
         let parent = path.parent().unwrap_or(path);
@@ -106,17 +103,15 @@ fn extract_cover(path: &Path, covers: &Path) -> Option<crate::model::Thumb> {
             "folder.jpg".to_string(),
         ] {
             let sibling = parent.join(sibling_name);
-            if sibling.is_file() {
-                if let Ok(bytes) = std::fs::read(&sibling) {
-                    if let Some(name) = crate::local::save_cover(covers, &bytes) {
+            if sibling.is_file()
+                && let Ok(bytes) = std::fs::read(&sibling)
+                    && let Some(name) = crate::local::save_cover(covers, &bytes) {
                         return Some(crate::model::Thumb {
                             url: format!("{}{name}", crate::local::COVER),
                             width: 500,
                             height: 500,
                         });
                     }
-                }
-            }
         }
     }
     None
@@ -152,14 +147,12 @@ pub fn sync_external_files(data_dir: &Path) {
         }
 
         if let Some((_, existing)) = st.index.iter_mut().find(|(_, e)| e.path == path) {
-            if existing.song.as_ref().map_or(true, |s| s.thumbs.is_empty()) {
-                if let Some(thumb) = extract_cover(&path, &covers) {
-                    if let Some(song) = existing.song.as_mut() {
+            if existing.song.as_ref().is_none_or(|s| s.thumbs.is_empty())
+                && let Some(thumb) = extract_cover(&path, &covers)
+                    && let Some(song) = existing.song.as_mut() {
                         song.thumbs = vec![thumb];
                         updated = true;
                     }
-                }
-            }
             continue;
         }
 
@@ -175,8 +168,8 @@ pub fn sync_external_files(data_dir: &Path) {
         let mut final_album = None;
         let mut duration_ms = 0;
 
-        if ext == "m4a" {
-            if let Ok(tag) = mp4ameta::Tag::read_from_path(&path) {
+        if ext == "m4a"
+            && let Ok(tag) = mp4ameta::Tag::read_from_path(&path) {
                 if let Some(t) = tag.title() {
                     final_title = t.to_owned();
                 }
@@ -191,7 +184,6 @@ pub fn sync_external_files(data_dir: &Path) {
                     duration_ms = d.as_millis() as u64;
                 }
             }
-        }
 
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

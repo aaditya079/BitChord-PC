@@ -482,11 +482,10 @@ impl App {
                 // request out now, with the More link the page carries.
                 let pending = self.shelf_pending.take_if(|(id, _)| *id == a.id);
                 self.artist = Some(a);
-                if let Some((id, title)) = pending {
-                    if let Some(req) = self.open_shelf(&id, &title) {
+                if let Some((id, title)) = pending
+                    && let Some(req) = self.open_shelf(&id, &title) {
                         self.backend.request(req);
                     }
-                }
             }
             Resp::ArtistShelf { artist, title, cards } => {
                 // Only the shelf that asked shows the answer: its key rode with the

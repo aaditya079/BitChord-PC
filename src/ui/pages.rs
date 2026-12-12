@@ -1221,11 +1221,10 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     {
                         acts.push(Action::SaveCollection(save_id, !saved));
                     }
-                    if app.logged_in && !auto && !tracks.is_empty() {
-                        if widgets::menu_action(ui, Some(icon::LIST_CHECKS), if selecting { "Done selecting" } else { "Select" }) {
+                    if app.logged_in && !auto && !tracks.is_empty()
+                        && widgets::menu_action(ui, Some(icon::LIST_CHECKS), if selecting { "Done selecting" } else { "Select" }) {
                             if selecting { stop_select = true } else { start_select = true }
                         }
-                    }
                     if app.logged_in && !auto && (save_id.is_some() || owned) {
                         ui.separator();
                     }
@@ -1580,9 +1579,8 @@ fn artist_shelf(app: &mut App, ui: &mut Ui, artist: &str, title: &str, now: f64)
         let mut sel = std::mem::take(&mut app.selection);
         let page = app.page.clone();
         let cx = ListCtx { sel: &mut sel, page: &page, own: false };
-        let clicked = list(ui, &rows, liked, tracks, None, true, plain, cx, &mut app.row_drag, egui::Id::unique(("shelf", app.page.clone())), acts);
+        list(ui, &rows, liked, tracks, None, true, plain, cx, &mut app.row_drag, egui::Id::unique(("shelf", app.page.clone())), acts);
         app.selection = sel;
-        let _ = clicked;
     } else if !s.cards.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
@@ -1711,14 +1709,12 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                         if pill(ui, "New playlist", None, false).clicked() {
                             app.actions.push(Action::NewPlaylist(Vec::new()));
                         }
-                        if pill(ui, "Import M3U8", Some(icon::FOLDER_OPEN), false).clicked() {
-                            if let Some(path) = rfd::FileDialog::new().add_filter("M3U Playlist", &["m3u8", "m3u"]).pick_file() {
-                                if let Ok(pl) = crate::m3u::parse(&path) {
+                        if pill(ui, "Import M3U8", Some(icon::FOLDER_OPEN), false).clicked()
+                            && let Some(path) = rfd::FileDialog::new().add_filter("M3U Playlist", &["m3u8", "m3u"]).pick_file()
+                                && let Ok(pl) = crate::m3u::parse(&path) {
                                     let tracks: Vec<crate::model::Track> = pl.entries.iter().map(crate::m3u::entry_to_track).collect();
                                     app.actions.push(Action::NewPlaylistNamed(pl.name, tracks));
                                 }
-                            }
-                        }
                         if pill(ui, "Import from Spotify", Some(icon::UPLOAD), false).clicked() {
                             app.actions.push(Action::Go(Page::Transfer));
                         }
@@ -1766,17 +1762,15 @@ fn listening_stats_card(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill(ui, "Export", Some(icon::DOWNLOAD), false).clicked() {
-                        if let Ok(json) = app.listening.export_json() {
-                            if let Some(path) = rfd::FileDialog::new().set_file_name("bitchord-listening-history.json").add_filter("JSON", &["json"]).save_file() {
+                    if pill(ui, "Export", Some(icon::DOWNLOAD), false).clicked()
+                        && let Ok(json) = app.listening.export_json()
+                            && let Some(path) = rfd::FileDialog::new().set_file_name("bitchord-listening-history.json").add_filter("JSON", &["json"]).save_file() {
                                 let _ = std::fs::write(&path, json);
                                 app.toast("Listening history exported");
                             }
-                        }
-                    }
-                    if pill(ui, "Import", Some(icon::UPLOAD), false).clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
-                            if let Ok(content) = std::fs::read_to_string(&path) {
+                    if pill(ui, "Import", Some(icon::UPLOAD), false).clicked()
+                        && let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
+                            && let Ok(content) = std::fs::read_to_string(&path) {
                                 match app.listening.import_json(&content) {
                                     Ok(n) => {
                                         app.save_listening();
@@ -1785,8 +1779,6 @@ fn listening_stats_card(app: &mut App, ui: &mut Ui) {
                                     Err(e) => app.toast(format!("Import failed: {e}")),
                                 }
                             }
-                        }
-                    }
                 });
             });
             ui.add_space(8.0);
@@ -1862,8 +1854,8 @@ fn uploads_tab(app: &mut App, ui: &mut Ui, now: f64, rows: &Rows) {
         if pill(ui, "Add folder", Some(icon::FOLDER_OPEN), false).clicked() {
             app.pick_local_folder(ui.ctx());
         }
-        if let Some(dir) = app.local_music_dir.clone() {
-            if pill(ui, "Sync folder", Some(icon::SPARKLES), false).clicked() {
+        if let Some(dir) = app.local_music_dir.clone()
+            && pill(ui, "Sync folder", Some(icon::SPARKLES), false).clicked() {
                 let ctx = ui.ctx().clone();
                 std::thread::Builder::new().name("local-sync".into()).spawn(move || {
                     let _ = crate::local::add_folder_recursive(&dir);
@@ -1871,7 +1863,6 @@ fn uploads_tab(app: &mut App, ui: &mut Ui, now: f64, rows: &Rows) {
                 }).ok();
                 app.toast("Scanning synced music folder…");
             }
-        }
         if !empty {
             if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
                 // All of them from the top, in the order it's sorted.
@@ -2401,8 +2392,8 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         #[cfg(target_os = "windows")]
         {
             divider(ui);
-            setting_row(ui, "WASAPI Exclusive Mode", Some("Bypass the Windows audio mixer and resampler for bit-perfect output directly to your DAC. (Requires supported audio hardware)."), |ui| {
-                if toggle(ui, &mut app.wasapi_exclusive, "WASAPI Exclusive Mode").changed() {
+            setting_row(ui, "High-Rate Output Mode", Some("Open the Windows audio device at its highest supported sample rate instead of the default system rate (shared mode)."), |ui| {
+                if toggle(ui, &mut app.wasapi_exclusive, "High-Rate Output Mode").changed() {
                     app.audio.set_exclusive(app.wasapi_exclusive);
                 }
             });
@@ -2866,7 +2857,7 @@ fn hires_test_line(app: &App, ui: &mut Ui, link: &str) {
     let Some(state) = app.hires_tests.get(link).and_then(|s| s.lock().unwrap().clone()) else { return };
     let Some((good, msg)) = state else { return };
     let color = if good { theme::GREEN } else { theme::RED };
-    let label = if good { format!("{msg}") } else { format!("Didn't work: {msg}") };
+    let label = if good { msg.to_string() } else { format!("Didn't work: {msg}") };
     ui.label(RichText::new(label).font(theme::regular(12.5)).color(color));
 }
 
@@ -3243,7 +3234,7 @@ fn mono_test_button(app: &mut App, ui: &mut Ui, link: &str) {
 fn test_line(ui: &mut Ui, state: &Option<Option<(bool, String)>>) {
     let Some(Some((good, msg))) = state else { return };
     let color = if *good { theme::GREEN } else { theme::RED };
-    let label = if *good { format!("{msg}") } else { format!("Didn't work: {msg}") };
+    let label = if *good { msg.to_string() } else { format!("Didn't work: {msg}") };
     ui.label(RichText::new(label).font(theme::regular(12.5)).color(color));
 }
 
@@ -3318,11 +3309,10 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
             ui.add_enabled_ui(super::updatable(), |ui| {
                 check = pill(ui, "Check for updates", None, false).clicked();
             });
-            if update_ready {
-                if pill(ui, "Restart to update", None, true).clicked() {
+            if update_ready
+                && pill(ui, "Restart to update", None, true).clicked() {
                     app.restart_to_update(ui.ctx());
                 }
-            }
             if pill(ui, "What's new", Some(icon::SPARKLES), false).clicked() {
                 view_notes = true;
             }
@@ -3333,12 +3323,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
                 ready: false,
             });
         }
-        if check {
-            if let Some(u) = &app.updater {
+        if check
+            && let Some(u) = &app.updater {
                 u.set_nightly(app.update_nightly);
                 u.check();
             }
-        }
     });
     if let Some(nightly) = channel {
         app.set_update_nightly(nightly);
@@ -3390,8 +3379,8 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
             |d| format!("{}\nDeep recursive scan on launch for .flac, .mp3, .wav, .m4a.", d.display())
         );
         setting_row(ui, "Local music folder", Some(&local_desc), |ui| {
-            if pill(ui, if app.local_music_dir.is_some() { "Change" } else { "Choose" }, None, false).clicked() {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Select Local Music Folder").pick_folder() {
+            if pill(ui, if app.local_music_dir.is_some() { "Change" } else { "Choose" }, None, false).clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_title("Select Local Music Folder").pick_folder() {
                     let d = dir.clone();
                     app.local_music_dir = Some(dir);
                     let ctx = ui.ctx().clone();
@@ -3401,7 +3390,6 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                     }).ok();
                     app.toast("Scanning local music folder…");
                 }
-            }
             if let Some(dir) = app.local_music_dir.clone() {
                 ui.add_space(6.0);
                 if pill(ui, "Sync now", Some(icon::SPARKLES), false).clicked() {

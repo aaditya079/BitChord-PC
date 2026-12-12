@@ -1,10 +1,4 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![allow(
-    deprecated,
-    dead_code,
-    unused_variables,
-    clippy::all
-)]
 
 mod appicon;
 mod artist_signature;
@@ -229,6 +223,7 @@ fn main() -> eframe::Result {
 
             // Jam links from later launches arrive over the channel claimed at startup:
             // this is where their wake-up meets the UI.
+            #[allow(clippy::redundant_closure)]
             deeplink::set_wake(Arc::new(move || wake()));
             // Before the first frame, which then draws in the desktop's light or dark style.
             #[cfg(target_os = "linux")]

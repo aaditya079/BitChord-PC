@@ -224,7 +224,7 @@ pub fn sanitize_server_url(raw: &str) -> Option<String> {
         format!("https://{trimmed}")
     };
     let url = url::Url::parse(&with_scheme).ok()?;
-    (!url.host_str().unwrap_or_default().is_empty()).then(|| with_scheme)
+    (!url.host_str().unwrap_or_default().is_empty()).then_some(with_scheme)
 }
 
 /// The server parties are made on: the custom one if set, else BitChord's.
@@ -239,7 +239,7 @@ pub fn parse_invite(value: &str) -> Option<(String, Option<String>)> {
     let (scheme, rest) = value.split_once("://")?;
     let rest = rest.split('#').next().unwrap_or("");
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let server = sanitize_server_url(&query_param(query, "server").unwrap_or_default());
+    let server = sanitize_server_url(query_param(query, "server").unwrap_or_default());
     if scheme.eq_ignore_ascii_case("bitchord") {
         // `party/CODE` — everything after `bitchord://`.
         let (host, code) = path.split_once('/').unwrap_or((path, ""));
@@ -252,7 +252,7 @@ pub fn parse_invite(value: &str) -> Option<(String, Option<String>)> {
                 .or_else(|| query_param(query, "c"))
                 .unwrap_or_default()
         };
-        let code = clean_code(if code.is_empty() { &named() } else { code })?;
+        let code = clean_code(if code.is_empty() { named() } else { code })?;
         return Some((code, server));
     }
     if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
@@ -272,7 +272,7 @@ pub fn parse_invite(value: &str) -> Option<(String, Option<String>)> {
 /// The link to share (JamInviteLink.url): a custom server's own invite page, else
 /// the public site's.
 pub fn invite_url(code: &str, custom_server: Option<&str>) -> String {
-    let origin = match custom_server.map(sanitize_server_url).flatten() {
+    let origin = match custom_server.and_then(sanitize_server_url) {
         Some(base) if !base.eq_ignore_ascii_case(INVITE_ORIGIN) => base,
         _ => INVITE_ORIGIN.to_owned(),
     };
@@ -418,14 +418,17 @@ pub fn controls_locked(state: &State) -> bool {
 
 /// Fills what an older server leaves out, as kotlinx's defaults do: a decoded frame
 /// with missing fields reads as an empty one rather than failing.
+#[allow(dead_code)]
 pub fn playback_of(raw: &Value) -> PartyPlayback {
     serde_json::from_value(raw.clone()).unwrap_or_default()
 }
 
+#[allow(dead_code)]
 pub fn queue_of(raw: &Value) -> PartyQueue {
     serde_json::from_value(raw.clone()).unwrap_or_default()
 }
 
+#[allow(dead_code)]
 pub fn snapshot_of(raw: &Value) -> PartySnapshot {
     serde_json::from_value(raw.clone()).unwrap_or_default()
 }
@@ -1167,7 +1170,7 @@ impl Inner {
                         .clone()
                         .unwrap_or_else(|| self.code.lock().unwrap().clone());
                     drop(state);
-                    record_kick(&self.backend.data_dir(), &code);
+                    record_kick(self.backend.data_dir(), &code);
                     state = self.state.lock().unwrap();
                 }
                 if kicked {

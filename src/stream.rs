@@ -221,6 +221,7 @@ impl Shared {
     }
 
     /// A buffer that already holds the whole file (a downloaded song).
+    #[allow(dead_code)]
     pub fn from_bytes(data: Vec<u8>, duration_ms: u64, loudness_db: Option<f32>) -> Arc<Self> {
         // Saved songs are AAC (downloads take that stream).
         Self::from_bytes_with_format(data, duration_ms, loudness_db, Format::Aac, None)
@@ -417,12 +418,11 @@ pub type Ahead = Arc<dyn Fn() -> Option<Arc<Shared>> + Send + Sync>;
 pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, shared: Arc<Shared>, refresh: Option<Refresh>, ranging: Ranging, ahead: Option<Ahead>) {
     // Addon servers may ignore ranges and answer 200 with the whole file: then one
     // sequential download fills the buffer, rather than every worker pulling the file.
-    if let Media::File(url) = &media {
-        if ranging == Ranging::Header && !ranges_supported(&http, url, &ua).await {
+    if let Media::File(url) = &media
+        && ranging == Ranging::Header && !ranges_supported(&http, url, &ua).await {
             download_whole(&http, url, &ua, &shared).await;
             return;
         }
-    }
     let segments = shared.segments.as_ref().map(|s| s.len());
     let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((media, 0)), refresh, segments });
     let mut set = tokio::task::JoinSet::new();
@@ -550,11 +550,10 @@ fn retry_after_from_err(e: &anyhow::Error) -> Option<Duration> {
     if let Some(r) = e.downcast_ref::<RateLimited>() {
         return Some(r.0);
     }
-    if let Some(req_err) = e.downcast_ref::<reqwest::Error>() {
-        if req_err.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
+    if let Some(req_err) = e.downcast_ref::<reqwest::Error>()
+        && req_err.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
             return Some(Duration::from_secs(10));
         }
-    }
     None
 }
 
@@ -863,8 +862,7 @@ pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecod
                 .with_hint("m4a");
             Ok(TrackDecoder::Rodio(builder.build()?))
         }
-        Format::File { ref hint, ref mime } => {
-            let hint = *hint;
+        Format::File { hint, ref mime } => {
             let mime = mime.clone();
             let builder = rodio::Decoder::builder()
                 .with_data(StreamReader::new(shared))

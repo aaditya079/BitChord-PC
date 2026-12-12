@@ -10,6 +10,7 @@ use crate::model::{Card, Target, Track};
 use super::lists::{LIKED_MUSIC, Taken, Unliked};
 use super::{App, LibTab, Page, queue};
 
+#[allow(clippy::large_enum_variant)]
 pub enum Undo {
     Queue(queue::Saved),
     /// Likes taken away: the songs liked before, what to put back in Liked Music, and the

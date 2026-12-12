@@ -2262,11 +2262,10 @@ fn lyrics_browse(v: &Value) -> Option<String> {
     let tabs = &find_key(v, "watchNextTabbedResultsRenderer")?["tabs"];
     for tab in arr(tabs) {
         let t = &tab["tabRenderer"];
-        if t["title"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("lyrics")) {
-            if let Some(id) = t["endpoint"]["browseEndpoint"]["browseId"].as_str().filter(|s| !s.is_empty()) {
+        if t["title"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("lyrics"))
+            && let Some(id) = t["endpoint"]["browseEndpoint"]["browseId"].as_str().filter(|s| !s.is_empty()) {
                 return Some(id.to_owned());
             }
-        }
     }
     browse_starting_with(v, "MPADb")
 }

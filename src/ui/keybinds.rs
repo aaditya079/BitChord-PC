@@ -178,12 +178,11 @@ impl Bindings {
         let mut taken = false;
         ctx.input_mut(|i| {
             i.events.retain_mut(|e| {
-                if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e {
-                    if *key == want_key && same_mods(*modifiers) {
+                if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e
+                    && *key == want_key && same_mods(*modifiers) {
                         taken = true;
                         return false;
                     }
-                }
                 true
             });
         });

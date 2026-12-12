@@ -373,7 +373,7 @@ impl App {
                 std::thread::Builder::new().name("m3u8-export".into()).spawn(move || {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("M3U8 Playlist", &["m3u8", "m3u"])
-                        .set_file_name(&format!("{title}.m3u8"))
+                        .set_file_name(format!("{title}.m3u8"))
                         .save_file()
                     {
                         let _ = crate::m3u::export(path, &title, &tracks);
