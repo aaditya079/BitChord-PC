@@ -1,7 +1,8 @@
 //! Zero-allocation 16-band real-time audio spectrum analyzer using biquad bandpass filters.
 
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub const BANDS: usize = 16;
 
@@ -108,6 +109,67 @@ impl SpectrumBank {
                 }
             }
             self.frames = 0;
+        }
+    }
+}
+
+/// Lock-free SPSC tap that offloads `SpectrumBank` DSP onto a parked background thread.
+pub struct SpectrumTap {
+    producer: rtrb::Producer<f32>,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    pushed: u32,
+}
+
+impl SpectrumTap {
+    pub fn new(sample_rate: u32, channels: u16, out: Arc<[AtomicU32; BANDS]>) -> Self {
+        let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(8192);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let worker = std::thread::Builder::new()
+            .name("spectrum-analyzer".into())
+            .spawn(move || {
+                let mut bank = SpectrumBank::new(sample_rate, channels);
+                while !stop_bg.load(Ordering::Relaxed) {
+                    let avail = consumer.slots();
+                    if avail == 0 {
+                        std::thread::park_timeout(std::time::Duration::from_millis(50));
+                        continue;
+                    }
+                    if let Ok(chunk) = consumer.read_chunk(avail) {
+                        let (first, second) = chunk.as_slices();
+                        for &s in first {
+                            bank.push(s, Some(&out));
+                        }
+                        for &s in second {
+                            bank.push(s, Some(&out));
+                        }
+                        chunk.commit_all();
+                    }
+                }
+            })
+            .ok();
+        Self { producer, stop, worker, pushed: 0 }
+    }
+
+    #[inline]
+    pub fn push_sample(&mut self, sample: f32) {
+        let _ = self.producer.push(sample);
+        self.pushed = self.pushed.wrapping_add(1);
+        if self.pushed.is_multiple_of(1024)
+            && let Some(w) = &self.worker
+        {
+            w.thread().unpark();
+        }
+    }
+}
+
+impl Drop for SpectrumTap {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = self.worker.take() {
+            w.thread().unpark();
+            let _ = w.join();
         }
     }
 }

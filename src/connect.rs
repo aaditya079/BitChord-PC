@@ -121,6 +121,7 @@ impl ConnectServer {
         let pin = generate_pin();
         let url = format!("http://{lan_ip}:{port}/?pin={pin}");
         let rate_limiter = Arc::new(PinRateLimiter::default());
+        let tokens = Arc::new(std::sync::RwLock::new(std::collections::HashSet::<String>::new()));
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (state_tx, _) = broadcast::channel(32);
@@ -158,6 +159,7 @@ impl ConnectServer {
         let srv_pin = Arc::new(pin.clone());
         let srv_pin_for_thread = Arc::clone(&srv_pin);
         let srv_rl = Arc::clone(&rate_limiter);
+        let srv_tokens = Arc::clone(&tokens);
         let serve = async move {
             let listener = match TcpListener::from_std(std_listener) {
                 Ok(l) => l,
@@ -191,6 +193,7 @@ impl ConnectServer {
                 let latest_state_conn = Arc::clone(&srv_latest_for_thread);
                 let pin_conn = Arc::clone(&srv_pin_for_thread);
                 let rl_conn = Arc::clone(&srv_rl);
+                let tokens_conn = Arc::clone(&srv_tokens);
 
                 tokio::spawn(async move {
                     handle_connection(
@@ -203,6 +206,7 @@ impl ConnectServer {
                         latest_state_conn,
                         pin_conn,
                         rl_conn,
+                        tokens_conn,
                     )
                     .await;
                 });
@@ -317,6 +321,19 @@ fn generate_pin() -> String {
     format!("{:04}", 1000 + (h % 9000))
 }
 
+fn generate_bearer_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::with_capacity(64);
+    for _ in 0..4 {
+        let w = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        out.push_str(&format!("{w:016x}"));
+    }
+    out
+}
+
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 struct PinRateLimiter {
     attempts: std::sync::Mutex<std::collections::HashMap<IpAddr, (u32, std::time::Instant)>>,
@@ -364,24 +381,27 @@ async fn handle_connection(
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     pin: Arc<String>,
     rate_limiter: Arc<PinRateLimiter>,
+    tokens: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
 ) {
-    let mut peek_buf = [0u8; 2048];
+    let mut peek_buf = vec![0u8; MAX_HEADER_BYTES];
     let mut n = 0;
-    let started = tokio::time::Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
-        match stream.peek(&mut peek_buf).await {
-            Ok(bytes) if bytes > 0 => {
-                n = bytes;
-                let s = String::from_utf8_lossy(&peek_buf[..n]);
-                if s.contains("\r\n\r\n") || s.contains("\n\n") {
-                    break;
+    let peek_res = tokio::time::timeout(REQUEST_DEADLINE, async {
+        loop {
+            match stream.peek(&mut peek_buf).await {
+                Ok(bytes) if bytes > 0 => {
+                    n = bytes;
+                    let s = String::from_utf8_lossy(&peek_buf[..n]);
+                    if s.contains("\r\n\r\n") || s.contains("\n\n") || n >= MAX_HEADER_BYTES {
+                        break;
+                    }
                 }
+                _ => break,
             }
-            _ => break,
+            tokio::time::sleep(Duration::from_millis(15)).await;
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
-    if n == 0 {
+    })
+    .await;
+    if peek_res.is_err() || n == 0 {
         return;
     }
     let peek_str = String::from_utf8_lossy(&peek_buf[..n]);
@@ -402,7 +422,9 @@ async fn handle_connection(
             let _ = stream.flush().await;
             return;
         }
-        if query_param(req_path, "pin") != Some(pin.as_str()) {
+        let token_ok = query_param(req_path, "token").is_some_and(|t| tokens.read().unwrap().contains(t));
+        let pin_ok = query_param(req_path, "pin") == Some(pin.as_str());
+        if !token_ok && !pin_ok {
             rate_limiter.record_failure(peer.ip());
             let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(resp.as_bytes()).await;
@@ -423,8 +445,12 @@ async fn handle_connection(
             }
         }
     } else {
-        // Handle regular HTTP GET/POST requests.
-        handle_http_client(&mut stream, peer.ip(), &peek_str, cmd_tx, latest_state, &pin, &rate_limiter).await;
+        // Handle regular HTTP GET/POST requests under a shared deadline.
+        let _ = tokio::time::timeout(
+            REQUEST_DEADLINE,
+            handle_http_client(&mut stream, peer.ip(), &peek_str, cmd_tx, latest_state, &pin, &rate_limiter, &tokens),
+        )
+        .await;
     }
 }
 
@@ -480,6 +506,7 @@ async fn handle_ws_client(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_http_client(
     stream: &mut TcpStream,
     peer_ip: IpAddr,
@@ -488,6 +515,7 @@ async fn handle_http_client(
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     pin: &str,
     rate_limiter: &PinRateLimiter,
+    tokens: &std::sync::RwLock<std::collections::HashSet<String>>,
 ) {
     let mut lines = peek_str.lines();
     let first_line = lines.next().unwrap_or("");
@@ -495,6 +523,15 @@ async fn handle_http_client(
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
     let route = path.split('?').next().unwrap_or("/");
+
+    let bearer = peek_str
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("authorization").then(|| v.trim())
+        })
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim);
 
     let check_pin = |path: &str| -> Result<(), String> {
         if rate_limiter.is_blocked(peer_ip) {
@@ -518,6 +555,16 @@ async fn handle_http_client(
         Ok(())
     };
 
+    let check_auth = |path: &str| -> Result<(), String> {
+        let token_ok = bearer
+            .or_else(|| query_param(path, "token"))
+            .is_some_and(|t| tokens.read().unwrap().contains(t));
+        if token_ok {
+            return Ok(());
+        }
+        check_pin(path)
+    };
+
     let response = match (method, route) {
         ("GET", "/") | ("GET", "/index.html") => {
             let html = INDEX_HTML;
@@ -535,9 +582,11 @@ async fn handle_http_client(
                 manifest
             )
         }
-        ("GET", "/api/auth") => match check_pin(path) {
+        ("POST", "/connect/pair") | ("GET", "/api/auth") => match check_pin(path) {
             Ok(()) => {
-                let resp = "{\"ok\":true}";
+                let tok = generate_bearer_token();
+                tokens.write().unwrap().insert(tok.clone());
+                let resp = format!("{{\"ok\":true,\"token\":\"{tok}\"}}");
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     resp.len(),
@@ -546,7 +595,7 @@ async fn handle_http_client(
             }
             Err(err_resp) => err_resp,
         },
-        ("GET", "/api/state") => match check_pin(path) {
+        ("GET", "/api/state") => match check_auth(path) {
             Err(err_resp) => err_resp,
             Ok(()) => {
                 let state = latest_state.read().map(|l| l.clone()).unwrap_or_default();
@@ -558,7 +607,7 @@ async fn handle_http_client(
                 )
             }
         },
-        ("POST", "/api/cmd") => match check_pin(path) {
+        ("POST", "/api/cmd") => match check_auth(path) {
             Err(err_resp) => err_resp,
             Ok(()) => {
                 let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
@@ -1359,12 +1408,14 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
         ws.send(JSON.stringify(cmdObj));
       } else {
         // Fallback to HTTP
-        const act = cmdObj.cmd;
-        let url = `/api/cmd?action=${act}&pin=${encodeURIComponent(pairingPin)}`;
+        let act = cmdObj.cmd;
+        let mut url = `/api/cmd?action=${act}`;
+        if (!bearerToken && pairingPin) url += `&pin=${encodeURIComponent(pairingPin)}`;
         if (cmdObj.position_secs !== undefined) url += `&pos=${cmdObj.position_secs}`;
         if (cmdObj.volume !== undefined) url += `&val=${cmdObj.volume}`;
         if (cmdObj.index !== undefined) url += `&index=${cmdObj.index}`;
-        fetch(url, { method: 'POST' }).catch(() => {});
+        const headers = bearerToken ? { 'Authorization': `Bearer ${bearerToken}` } : {};
+        fetch(url, { method: 'POST', headers }).catch(() => {});
       }
     }
 
@@ -1375,15 +1426,36 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       err.textContent = errMsg || '';
     }
 
-    function connectWs() {
-      if (!pairingPin) {
+    let bearerToken = sessionStorage.getItem('cc_token') || '';
+    async function ensureToken() {
+      if (bearerToken) return true;
+      if (!pairingPin) return false;
+      try {
+        const res = await fetch(`/connect/pair?pin=${encodeURIComponent(pairingPin)}`, { method: 'POST' });
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (data && data.token) {
+          bearerToken = data.token;
+          sessionStorage.setItem('cc_token', bearerToken);
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    async function connectWs() {
+      if (!bearerToken && !pairingPin) {
         showPinPrompt('');
         return;
+      }
+      if (!bearerToken) {
+        await ensureToken();
       }
       const badge = document.getElementById('conn-badge');
       const badgeText = document.getElementById('conn-text');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws?pin=${encodeURIComponent(pairingPin)}`);
+      const authQ = bearerToken ? `token=${encodeURIComponent(bearerToken)}` : `pin=${encodeURIComponent(pairingPin)}`;
+      ws = new WebSocket(`${proto}//${window.location.host}/ws?${authQ}`);
 
       ws.onopen = () => {
         document.getElementById('pin-overlay').classList.remove('open');
@@ -1477,13 +1549,20 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       const err = document.getElementById('pin-err');
       err.textContent = '';
       try {
-        const res = await fetch(`/api/auth?pin=${encodeURIComponent(val)}`);
+        const res = await fetch(`/connect/pair?pin=${encodeURIComponent(val)}`, { method: 'POST' });
+        if (res.status === 429) {
+          err.textContent = 'Too many attempts — wait 60s';
+          return;
+        }
         if (!res.ok) {
           err.textContent = 'Invalid 4-digit PIN';
           return;
         }
+        const data = await res.json();
         pairingPin = val;
+        bearerToken = (data && data.token) ? data.token : '';
         sessionStorage.setItem('cc_pin', val);
+        if (bearerToken) sessionStorage.setItem('cc_token', bearerToken);
         document.getElementById('pin-overlay').classList.remove('open');
         connectWs();
       } catch (_) {

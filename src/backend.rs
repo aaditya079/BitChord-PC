@@ -941,6 +941,8 @@ pub struct Backend {
     /// Canvas answers per song (`None`: Spotify has none, or nobody's signed in),
     /// shedding the oldest when full rather than everything at once.
     canvas_cache: Arc<tokio::sync::Mutex<CanvasCache>>,
+    /// Quality rung (0..=4) of the currently playing stream so upgrades only swap upward.
+    current_rung: Arc<std::sync::atomic::AtomicU8>,
 }
 
 /// Spotify canvas answers by song, remembering arrival order so a full cache sheds its
@@ -1003,7 +1005,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), clean: Default::default(), visionos_hls: Arc::new(std::sync::atomic::AtomicBool::new(true)), hires: Default::default(), monochrome: Arc::new(providers::Monochrome::new()), jiosaavn: Arc::new(providers::JioSaavn::new()), sources: Arc::new(std::sync::RwLock::new(DEFAULT_SOURCES.to_vec())), atmos: Default::default(), disable_direct: Default::default(), reverted: Default::default(), songs: Default::default(), batch: Default::default(), canvas_spotify: Default::default(), canvas_cache: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), clean: Default::default(), visionos_hls: Arc::new(std::sync::atomic::AtomicBool::new(true)), hires: Default::default(), monochrome: Arc::new(providers::Monochrome::new()), jiosaavn: Arc::new(providers::JioSaavn::new()), sources: Arc::new(std::sync::RwLock::new(DEFAULT_SOURCES.to_vec())), atmos: Default::default(), disable_direct: Default::default(), reverted: Default::default(), songs: Default::default(), batch: Default::default(), canvas_spotify: Default::default(), canvas_cache: Default::default(), current_rung: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -2222,6 +2224,8 @@ impl Backend {
             }
             Ok(d)
         };
+        self.current_rung.store(0, Ordering::Relaxed);
+        let current_rung = self.current_rung.clone();
         tokio::task::spawn_blocking(move || match open() {
             Ok(decoder) => {
                 log::debug!("play gen {generation}: decoder ready at {at:?} in {:?}", t0.elapsed());
@@ -2230,6 +2234,7 @@ impl Backend {
                 if let Some(mut info) = shared2.info.clone() {
                     info.sample_rate = Some(rodio::Source::sample_rate(&decoder).get());
                     info.channels = Some(rodio::Source::channels(&decoder).get() as u8);
+                    current_rung.store(info.rung(), Ordering::Relaxed);
                     let _ = tx.send(Resp::AudioInfo { generation, info });
                 }
                 wake();
@@ -3239,6 +3244,11 @@ impl Backend {
         }
 
         if let Some(info) = stream_res.info.as_ref() {
+            let cur = self.current_rung.load(Ordering::Relaxed);
+            if info.rung() <= cur {
+                log::info!("{video_id}: skipping redundant upgrade ({} rung {} <= current rung {cur})", info.badge(), info.rung());
+                return;
+            }
             log::info!("{video_id}: upgrading to {} audio from {}", info.badge(), info.source);
         } else {
             log::info!("{video_id}: upgrading from {:?}", source);

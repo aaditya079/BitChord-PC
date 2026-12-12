@@ -102,7 +102,7 @@ pub struct AudioStatus {
     /// Smoothed output loudness 0..1 (f32 bits), for audio-reactive visuals.
     level: AtomicU32,
     /// 16-band real-time spectrum magnitudes 0..1 (f32 bits) for visualizers and beat sync.
-    spectrum: [AtomicU32; spectrum::BANDS],
+    spectrum: Arc<[AtomicU32; spectrum::BANDS]>,
     /// True while a UI visualizer has polled `spectrum()` within the last ~500 ms.
     spectrum_active: AtomicBool,
     spectrum_ttl: AtomicU8,
@@ -432,7 +432,7 @@ struct Meter<S> {
     analysis: Arc<OnceLock<Option<f32>>>,
     analysis_acc: f32,
     fx: Option<MixFx>,
-    spectrum: spectrum::SpectrumBank,
+    spectrum: spectrum::SpectrumTap,
 }
 
 /// How many windows Automix reads for a beat before it settles for the plain length.
@@ -530,7 +530,7 @@ impl<S: rodio::Source> Meter<S> {
         if let Some(fx) = &mut fx {
             fx.begin(analysis.get().copied().flatten().unwrap_or(0.0));
         }
-        let spectrum = spectrum::SpectrumBank::new(inner.sample_rate().get(), inner.channels().get());
+        let spectrum = spectrum::SpectrumTap::new(inner.sample_rate().get(), inner.channels().get(), status.spectrum.clone());
         let mut m = Self { inner, status, fade_out, seen_out: 0, ramp: None, mix, acc: 0.0, n: 0, smooth: 0.0, tempo, analysis, analysis_acc: 0.0, fx, spectrum };
         if fade_in_ms > 0 {
             m.ramp = Some(if mix { Ramp::MixIn { at: 0, len: m.samples(fade_in_ms) } } else { Ramp::In { at: 0, len: m.samples(fade_in_ms) } });
@@ -582,8 +582,8 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                 Ramp::Out { at, .. } | Ramp::MixOut { at, .. } => *at += 1,
             }
         }
-        if self.status.spectrum_active.load(Ordering::Relaxed) {
-            self.spectrum.push(s, (self.seen_out == 0).then_some(&self.status.spectrum));
+        if self.seen_out == 0 && self.status.spectrum_active.load(Ordering::Relaxed) {
+            self.spectrum.push_sample(s);
         }
         self.acc += s * s;
         self.n += 1;

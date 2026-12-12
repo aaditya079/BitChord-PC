@@ -119,6 +119,21 @@ impl Info {
         }
     }
 
+    /// Ordinal quality rung so background upgrades only swap to strictly better tiers.
+    pub fn rung(&self) -> u8 {
+        if self.atmos {
+            4
+        } else if self.hires() {
+            3
+        } else if self.lossless() {
+            2
+        } else if self.bitrate_kbps.is_some_and(|k| k >= 320) {
+            1
+        } else {
+            0
+        }
+    }
+
 }
 
 /// What a source's Test says, ported from BitChord's `SourceHealth`
