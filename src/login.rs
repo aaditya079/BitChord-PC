@@ -175,10 +175,20 @@ impl<'a> BuildIn<'a> for WebViewBuilder<'a> {
     }
 }
 
-/// The cookies the browser would send to `url`.
+/// The cookies the browser would send to `url` (falling back to all webview cookies
+/// filtered by domain so `.spotify.com` / `.youtube.com` cookies are never missed).
 #[cfg(not(target_os = "macos"))]
 fn cookies_for(webview: &wry::WebView, url: &str) -> wry::Result<Vec<wry::cookie::Cookie<'static>>> {
-    webview.cookies_for_url(url)
+    let mut list = webview.cookies_for_url(url).unwrap_or_default();
+    if let Ok(all) = webview.cookies() {
+        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+        for c in all {
+            if c.domain().is_some_and(|d| domain_matches(&host, d)) && !list.iter().any(|x| x.name() == c.name()) {
+                list.push(c);
+            }
+        }
+    }
+    Ok(list)
 }
 
 /// On macOS wry's `cookies_for_url` keeps only cookies set for exactly the page's host, so
@@ -191,7 +201,6 @@ fn cookies_for(webview: &wry::WebView, url: &str) -> wry::Result<Vec<wry::cookie
 
 /// Whether a cookie for `domain` (".youtube.com", "youtube.com", "music.youtube.com")
 /// goes to `host`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn domain_matches(host: &str, domain: &str) -> bool {
     let domain = domain.trim_start_matches('.').to_ascii_lowercase();
     let host = host.to_ascii_lowercase();
@@ -264,7 +273,11 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     let webview = crate::proxy::webview(builder, matches!(site, Site::Google))
         .with_url(site.start())
         .with_on_page_load_handler(move |ev, url| {
-            if matches!(ev, PageLoadEvent::Finished) && url.starts_with(site.home()) {
+            let landed = match site {
+                Site::Spotify => url.contains("spotify.com"),
+                _ => url.starts_with(site.home()),
+            };
+            if matches!(ev, PageLoadEvent::Finished) && landed {
                 let _ = proxy.send_event(());
             }
         })

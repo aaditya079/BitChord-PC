@@ -508,28 +508,52 @@ fn parse_canvas(root: &Value) -> Option<String> {
 
 async fn access_token(http: &reqwest::Client, sp_dc: Option<&str>, device_id: &str) -> Result<(String, String)> {
     let (version, secret) = totp_secret(http).await;
-    let totp = totp(&secret, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
+    let now = server_unix_time(http).await.unwrap_or_else(|| {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    });
+    let totp = totp(&secret, now);
     let version = version.to_string();
     let mut cookie = format!("sp_t={device_id}");
     if let Some(sp_dc) = sp_dc {
         cookie.push_str(&format!("; sp_dc={sp_dc}"));
     }
-    let resp: Value = http
+    let res = http
         .get("https://open.spotify.com/api/token")
         .query(&[("reason", "init"), ("productType", "web-player"), ("totp", &totp), ("totpServer", &totp), ("totpVer", &version)])
         .header("Cookie", cookie)
+        .header("User-Agent", UA)
+        .header("Origin", "https://open.spotify.com")
+        .header("Referer", "https://open.spotify.com/")
         .send()
-        .await?
-        .error_for_status()
-        .context("Spotify refused an access token")?
-        .json()
         .await?;
+    let status = res.status();
+    if !status.is_success() {
+        let body = res.text().await.unwrap_or_default();
+        bail!("Spotify refused an access token ({status}): {body}");
+    }
+    let resp: Value = res.json().await?;
     if sp_dc.is_some() && resp["isAnonymous"] != false {
         bail!(SignedOut);
     }
     let token = resp["accessToken"].as_str().context("Spotify returned no access token")?;
     let client_id = resp["clientId"].as_str().context("Spotify returned no client id")?;
     Ok((token.to_owned(), client_id.to_owned()))
+}
+
+async fn server_unix_time(http: &reqwest::Client) -> Option<u64> {
+    let resp: Value = http
+        .get("https://open.spotify.com/api/server-time")
+        .header("User-Agent", UA)
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    resp["serverTime"].as_u64()
 }
 
 /// The saved Spotify sign-in has expired or was signed out elsewhere.
