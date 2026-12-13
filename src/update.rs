@@ -396,11 +396,78 @@ impl Updater {
         newer(tag, current) || (!nightly && is_nightly(current) && !is_nightly(tag) && !tag.is_empty() && tag.trim_start_matches('v') != current)
     }
 
+    async fn fetch_web_latest(http: &reqwest::Client, want: &str) -> anyhow::Result<serde_json::Value> {
+        let resp = http
+            .get("https://github.com/aaditya079/BitChord-PC/releases/latest")
+            .send()
+            .await?
+            .error_for_status()?;
+        let final_url = resp.url().as_str().to_owned();
+        let tag = final_url
+            .rsplit('/')
+            .next()
+            .filter(|t| !t.is_empty() && *t != "latest")
+            .ok_or_else(|| anyhow::anyhow!("could not determine latest release tag"))?
+            .to_owned();
+        let expanded_url = format!("https://github.com/aaditya079/BitChord-PC/releases/expanded_assets/{tag}");
+        let html = http
+            .get(&expanded_url)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let dl_url = format!("https://github.com/aaditya079/BitChord-PC/releases/download/{tag}/{want}");
+        let mut assets = Vec::new();
+        if html.contains(&format!("/{want}\"")) {
+            let needle = format!("Copy to clipboard digest for {want}\"");
+            let digest = html.find(&needle).and_then(|pos| {
+                let slice = &html[pos.saturating_sub(240)..(pos + 240).min(html.len())];
+                let i = slice.find("sha256:")?;
+                let hex = slice.get(i + 7..i + 71)?;
+                (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("sha256:{}", hex.to_ascii_lowercase()))
+            });
+            assets.push(serde_json::json!({
+                "name": want,
+                "browser_download_url": dl_url,
+                "digest": digest,
+                "size": 0,
+            }));
+        }
+        Ok(serde_json::json!({
+            "tag_name": tag,
+            "prerelease": false,
+            "assets": assets,
+        }))
+    }
+
     async fn run(&self, nightly: bool) -> anyhow::Result<State> {
         let http = client()?;
         // Nightlies are prereleases, which the latest release never is: they're in the list.
-        let feed = std::env::var("YTM_UPDATE_FEED").unwrap_or_else(|_| if nightly { format!("{ALL_RELEASES}?per_page=30") } else { LATEST.to_owned() });
-        let feed: serde_json::Value = http.get(feed).send().await?.error_for_status()?.json().await?;
+        let custom_feed = std::env::var("YTM_UPDATE_FEED").ok();
+        let feed_url = custom_feed
+            .clone()
+            .unwrap_or_else(|| if nightly { format!("{ALL_RELEASES}?per_page=30") } else { LATEST.to_owned() });
+        let api_resp = http.get(&feed_url).send().await?;
+        let feed: serde_json::Value = if !nightly
+            && custom_feed.is_none()
+            && matches!(api_resp.status(), reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS)
+        {
+            log::info!("update: GitHub API rate-limited ({}); falling back to github.com web release", api_resp.status());
+            let want_guess = asset_name(&current_version());
+            // Use the latest tag first so `want` matches the target version's filename.
+            let latest = Self::fetch_web_latest(&http, &want_guess).await?;
+            let tag = latest["tag_name"].as_str().unwrap_or_default().to_owned();
+            let ver = tag.trim_start_matches('v');
+            if !ver.is_empty() && asset_name(ver) != want_guess {
+                Self::fetch_web_latest(&http, &asset_name(ver)).await?
+            } else {
+                latest
+            }
+        } else {
+            api_resp.error_for_status()?.json().await?
+        };
         let release = Self::pick_release(feed, nightly).ok_or_else(|| anyhow::anyhow!("no releases found"))?;
         let tag = release["tag_name"].as_str().unwrap_or_default();
         if let Some(body) = release["body"].as_str() {

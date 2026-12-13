@@ -58,6 +58,7 @@ pub enum Req {
     Search(String),
     /// A search of only your library or only your uploads.
     SearchIn { query: String, scope: ytm::Scope },
+    DialogSearchSongs(String),
     /// Suggestions for a query; `round` comes back with them, so stale ones can be dropped.
     Suggest { query: String, round: u64 },
     /// Remove a past search (its token) from the account's history.
@@ -181,7 +182,7 @@ impl Req {
             Req::ArtistVideos(_) => "Finding live shows and videos",
             Req::Explore(_) => "Loading new",
             Req::Mood(_) => "Loading the category",
-            Req::Search(_) | Req::SearchIn { .. } => "Search",
+            Req::Search(_) | Req::SearchIn { .. } | Req::DialogSearchSongs(_) => "Search",
             Req::Suggest { .. } => "Suggest",
             Req::ForgetSearch(_) => "Removing the search",
             Req::Album { .. } => "Loading album",
@@ -397,6 +398,7 @@ pub enum Resp {
     Search(SearchResults),
     /// A search of your library or your uploads (`SearchResults::scope`).
     SearchIn(SearchResults),
+    DialogSearchSongs(Vec<Track>),
     /// `None`: this video can't be shown; the picture stays.
     VideoStream { video_id: String, max_height: u32, stream: Option<innertube::VideoStream> },
     Suggest { query: String, round: u64, terms: Vec<ytm::Suggestion> },
@@ -515,6 +517,7 @@ impl Resp {
                 | Resp::Channels(_)
                 | Resp::ServerQueue(_)
                 | Resp::SearchIn(_)
+                | Resp::DialogSearchSongs(_)
                 | Resp::Liked { .. }
                 | Resp::LikeProgress { .. }
                 | Resp::LikedMany { .. }
@@ -1276,6 +1279,9 @@ impl Backend {
                         }
                     }
                     Resp::SearchIn(Self::search_in(ytm::search_in(api, &query, scope).await?, query, scope))
+                }
+                Req::DialogSearchSongs(query) => {
+                    Resp::DialogSearchSongs(ytm::search_in(api, &query, ytm::Scope::Everywhere).await?.tracks)
                 }
                 Req::Suggest { query, round } => {
                     let terms = ytm::suggestions(api, &query, me).await?.into_iter().take(8).collect();

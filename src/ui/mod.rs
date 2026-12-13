@@ -178,6 +178,7 @@ pub enum Action {
     /// Keep a playlist at the top of the sidebar and Library › Playlists (true), or not.
     Pin(String, bool),
     AddToPlaylist(Vec<Track>),
+    AddSongsToPlaylist(String),
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
     Download(Track),
@@ -234,6 +235,14 @@ enum Dialog {
     SongCredits(Track),
     /// BitChord Connect wireless web remote pairing dialog.
     Connect,
+    /// Search and add songs directly to an owned playlist.
+    AddSongs {
+        playlist_id: String,
+        query: String,
+        results: Vec<Track>,
+        searching: bool,
+        added: HashSet<String>,
+    },
 }
 
 /// Songs picked in a list for a batch action: Ctrl-click toggles one, Shift-click a range,

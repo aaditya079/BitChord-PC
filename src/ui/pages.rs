@@ -1229,6 +1229,9 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         ui.separator();
                     }
                     if owned {
+                        if widgets::menu_action(ui, Some(icon::LIST_PLUS), "Add songs") {
+                            acts.push(Action::AddSongsToPlaylist(id.to_owned()));
+                        }
                         if widgets::menu_action(ui, Some(icon::MUSIC), "Edit playlist") {
                             acts.push(Action::EditPlaylist);
                         }

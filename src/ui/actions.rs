@@ -242,6 +242,19 @@ impl App {
                 if self.logged_in { self.dialog = Some(Dialog::PickPlaylist(tracks)); }
                 else { self.toast("Sign in to edit playlists"); }
             }
+            Action::AddSongsToPlaylist(playlist_id) => {
+                if self.logged_in {
+                    self.dialog = Some(Dialog::AddSongs {
+                        playlist_id,
+                        query: String::new(),
+                        results: Vec::new(),
+                        searching: false,
+                        added: std::collections::HashSet::new(),
+                    });
+                } else {
+                    self.toast("Sign in to edit playlists");
+                }
+            }
             Action::RemoveFromPlaylist(mut rows) => {
                 let Some(c) = self.current_collection().filter(|c| c.owned && !c.is_album) else { return };
                 rows.sort_unstable();

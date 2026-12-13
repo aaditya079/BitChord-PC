@@ -67,6 +67,7 @@ impl App {
             Dialog::Collaborate { .. } => "Collaborate",
             Dialog::SongCredits(_) => "Song credits",
             Dialog::Connect => "Cross Control",
+            Dialog::AddSongs { .. } => "Add songs",
         };
         // The same modal card as "Delete playlist?" and the update dialog.
         let modal = egui::Modal::new(egui::Id::unique("playlist-dialog")).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
@@ -143,6 +144,54 @@ impl App {
                     Dialog::Collaborate { info, busy, confirm_off, .. } => done = self.collaborate_dialog(ui, info, busy, confirm_off, accent),
                     Dialog::SongCredits(t) => done = self.song_credits_dialog(ui, t, accent),
                     Dialog::Connect => done = self.connect_dialog(ui, accent),
+                    Dialog::AddSongs { playlist_id, query, results, searching, added } => {
+                        let resp = text_field(ui, "", query, false, "Search songs to add…");
+                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if *searching {
+                                ui.spinner();
+                            } else if (widgets::pill(ui, "Search", None, false).clicked() || enter) && !query.trim().is_empty() {
+                                *searching = true;
+                                self.backend.request(Req::DialogSearchSongs(query.trim().to_owned()));
+                            }
+                        });
+                        ui.add_space(12.0);
+                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                            if results.is_empty() && !*searching {
+                                ui.label(egui::RichText::new("Search for a song above and click Add.").font(theme::regular(13.0)).color(theme::text_dim()));
+                            }
+                            for t in results.iter() {
+                                let is_added = added.contains(&t.id);
+                                let artists = t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width((ui.available_width() - 90.0).max(120.0));
+                                        ui.label(egui::RichText::new(&t.title).font(theme::semibold(13.5)).color(theme::text()));
+                                        if !artists.is_empty() {
+                                            ui.label(egui::RichText::new(artists).font(theme::regular(12.0)).color(theme::text_dim()));
+                                        }
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let label = if is_added { "Added" } else { "Add" };
+                                        if widgets::pill(ui, label, (!is_added).then_some(theme::icon::LIST_PLUS), is_added).clicked() && !is_added {
+                                            added.insert(t.id.clone());
+                                            self.backend.request(Req::AddToPlaylist {
+                                                playlist_id: playlist_id.clone(),
+                                                video_ids: vec![t.id.clone()],
+                                            });
+                                        }
+                                    });
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                        ui.add_space(14.0);
+                        let (ok, cancel) = dialog_buttons(ui, "Done", true, accent);
+                        if ok || cancel {
+                            done = true;
+                        }
+                    }
                     Dialog::ConfirmDelete { .. } | Dialog::ConfirmClearCache | Dialog::ConfirmRemoveDownloads => unreachable!("drawn by confirm"),
                 }
             });

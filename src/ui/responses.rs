@@ -423,6 +423,12 @@ impl App {
                 self.search = Some(r);
                 self.loading = false;
             }
+            Resp::DialogSearchSongs(tracks) => {
+                if let Some(Dialog::AddSongs { results, searching, .. }) = &mut self.dialog {
+                    *results = tracks;
+                    *searching = false;
+                }
+            }
             Resp::Search(r) => {
                 if self.smoke.as_ref() == Some(&r.query) {
                     self.smoke = None;

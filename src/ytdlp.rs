@@ -92,16 +92,17 @@ async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, url: &str, 
 
 async fn fetch_github_sha256(http: &reqwest::Client, repo: &str, asset_name: &str) -> anyhow::Result<String> {
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let release: Value = http
+    let resp = http
         .get(&api_url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", concat!("BitChord/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    if matches!(resp.status(), reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS) {
+        return fetch_web_sha256(http, repo, asset_name).await;
+    }
+    let release: Value = resp.error_for_status()?.json().await?;
     let assets = release["assets"].as_array().ok_or_else(|| anyhow::anyhow!("missing assets in {repo} release"))?;
     if let Some(hex) = assets
         .iter()
@@ -127,6 +128,63 @@ async fn fetch_github_sha256(http: &reqwest::Client, repo: &str, asset_name: &st
                 && let Some(hex) = line.split_whitespace().next().filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             {
                 return Ok(hex.to_ascii_lowercase());
+            }
+        }
+    }
+    anyhow::bail!("no SHA-256 checksum published for {asset_name} in {repo}")
+}
+
+async fn fetch_web_sha256(http: &reqwest::Client, repo: &str, asset_name: &str) -> anyhow::Result<String> {
+    let resp = http
+        .get(format!("https://github.com/{repo}/releases/latest"))
+        .header("User-Agent", concat!("BitChord/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?;
+    let tag = resp
+        .url()
+        .as_str()
+        .rsplit('/')
+        .next()
+        .filter(|t| !t.is_empty() && *t != "latest")
+        .ok_or_else(|| anyhow::anyhow!("could not determine latest release tag for {repo}"))?
+        .to_owned();
+    let expanded = http
+        .get(format!("https://github.com/{repo}/releases/expanded_assets/{tag}"))
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("User-Agent", concat!("BitChord/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let needle = format!("Copy to clipboard digest for {asset_name}\"");
+    if let Some(pos) = expanded.find(&needle) {
+        let slice = &expanded[pos.saturating_sub(240)..(pos + 240).min(expanded.len())];
+        if let Some(i) = slice.find("sha256:")
+            && let Some(hex) = slice.get(i + 7..i + 71)
+            && hex.len() == 64
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Ok(hex.to_ascii_lowercase());
+        }
+    }
+    for sum_name in ["SHA2-256SUMS", "SHA256SUMS", "SHA256SUMS.txt", &format!("{asset_name}.sha256")] {
+        if expanded.contains(&format!("/{sum_name}\"")) {
+            let sum_url = format!("https://github.com/{repo}/releases/download/{tag}/{sum_name}");
+            if let Ok(r) = http.get(&sum_url).timeout(Duration::from_secs(20)).send().await
+                && let Ok(r) = r.error_for_status()
+                && let Ok(text) = r.text().await
+            {
+                for line in text.lines() {
+                    if line.contains(asset_name)
+                        && let Some(hex) = line.split_whitespace().next().filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        return Ok(hex.to_ascii_lowercase());
+                    }
+                }
             }
         }
     }
