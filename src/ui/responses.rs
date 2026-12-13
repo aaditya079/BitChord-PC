@@ -203,6 +203,9 @@ impl App {
                     }
                 }
                 AudioEvent::Ending { .. } => {}
+                AudioEvent::GaplessAdvanced { generation } => {
+                    log::debug!("audio: gapless advanced to {generation}");
+                }
                 AudioEvent::Interrupted { generation, at, reason } if generation == self.generation => self.recover(at, &reason),
                 AudioEvent::Interrupted { .. } => {}
                 AudioEvent::Error(e) => self.toast(e),

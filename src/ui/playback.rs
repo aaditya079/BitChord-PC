@@ -559,6 +559,29 @@ impl App {
         self.audio.set_eq(self.eq_on, &self.eq_gains, self.eq_no_clip);
     }
 
+    pub(crate) fn save_current_device_eq(&mut self) {
+        if !self.auto_device_eq {
+            return;
+        }
+        let key = self.output_device.as_ref().map_or("default", |(id, _)| id.as_str()).to_owned();
+        self.device_eq.insert(key, self.eq_gains);
+    }
+
+    pub(crate) fn apply_output_device(&mut self, pick: Option<(String, String)>) {
+        self.save_current_device_eq();
+        let new_key = pick.as_ref().map_or("default", |(id, _)| id.as_str()).to_owned();
+        self.audio.send(crate::audio::AudioCmd::SetDevice(pick.as_ref().map(|(id, _)| id.clone())));
+        self.output_device = pick;
+        if self.auto_device_eq
+            && let Some(&gains) = self.device_eq.get(&new_key)
+        {
+            self.eq_gains = gains;
+            self.set_eq();
+            let label = crate::audio::eq::preset_name(&gains).unwrap_or("Custom");
+            self.toast(format!("Auto-EQ: {label}"));
+        }
+    }
+
     /// `t` is explicit while those are hidden: it won't play, and the toast says why.
     pub(super) fn explicit_hidden(&mut self, t: &Track) -> bool {
         let hidden = self.hide_explicit && t.explicit;

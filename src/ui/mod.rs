@@ -956,6 +956,17 @@ pub struct App {
     pub search_in_library: bool,
     /// Use Windows WASAPI exclusive bit-perfect audio mode.
     pub wasapi_exclusive: bool,
+    /// BS2B headphone crossfeed DSP.
+    pub crossfeed: bool,
+    /// Automatically switch EQ curve per output device.
+    pub auto_device_eq: bool,
+    /// Saved EQ band gains per output device id (`"default"` for system default).
+    pub device_eq: HashMap<String, crate::audio::eq::Gains>,
+    /// Native Subsonic / Navidrome personal media server config.
+    pub subsonic: crate::subsonic::SubsonicConfig,
+    pub subsonic_status: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
+    /// Discovered LAN Chromecast / AirPlay receivers: `(scanning, devices)`.
+    pub cast_devices: Arc<std::sync::Mutex<(bool, Vec<crate::cast::CastDevice>)>>,
     /// Peak replay timestamp (seconds) for current song heatmap.
     pub most_replayed: Option<f32>,
     /// Filter year for listening recap/replay stats.
@@ -1377,6 +1388,16 @@ impl App {
             auto_synced_playlists: Default::default(),
             search_in_library: false,
             wasapi_exclusive: get("wasapi_exclusive").is_some_and(|v| v == "1"),
+            crossfeed: get("crossfeed").is_some_and(|v| v == "1"),
+            auto_device_eq: get("auto_device_eq").is_some_and(|v| v == "1"),
+            device_eq: get("device_eq").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            subsonic: crate::subsonic::SubsonicConfig {
+                url: get("subsonic_url").unwrap_or_default(),
+                username: get("subsonic_user").unwrap_or_default(),
+                password: get("subsonic_pass").unwrap_or_default(),
+            },
+            subsonic_status: Arc::new(std::sync::Mutex::new(None)),
+            cast_devices: Arc::new(std::sync::Mutex::new((false, Vec::new()))),
             most_replayed: None,
             replay_year: None,
             // A nightly build stays on nightlies until told otherwise.
@@ -1650,6 +1671,9 @@ impl App {
         app.audio.set_preamp(app.preamp_db);
         if app.wasapi_exclusive {
             app.audio.set_exclusive(true);
+        }
+        if app.crossfeed {
+            app.audio.set_crossfeed(true);
         }
         app.set_crossfade();
         app.set_eq();
@@ -2673,6 +2697,14 @@ impl eframe::App for App {
         storage.set_string("auto_download_liked", b(self.auto_download_liked));
         storage.set_string("auto_update_playlists", b(self.auto_update_playlists));
         storage.set_string("wasapi_exclusive", b(self.wasapi_exclusive));
+        storage.set_string("crossfeed", b(self.crossfeed));
+        storage.set_string("auto_device_eq", b(self.auto_device_eq));
+        if let Ok(json) = serde_json::to_string(&self.device_eq) {
+            storage.set_string("device_eq", json);
+        }
+        storage.set_string("subsonic_url", self.subsonic.url.clone());
+        storage.set_string("subsonic_user", self.subsonic.username.clone());
+        storage.set_string("subsonic_pass", self.subsonic.password.clone());
         let folder = crate::downloads::folder();
         storage.set_string("download_dir", if folder == crate::downloads::default_folder() { String::new() } else { folder.display().to_string() });
         let (device, device_name) = self.output_device.clone().unzip();

@@ -16,8 +16,10 @@ use crate::stream::{self, Shared};
 
 pub use crate::stream::TrackDecoder;
 
+pub mod crossfeed;
 pub mod eq;
 pub mod limiter;
+pub mod loudness;
 pub mod spectrum;
 pub mod tempo;
 pub mod vocal;
@@ -32,6 +34,10 @@ pub enum AudioCmd {
     /// song, a better copy of it. Sent by the backend once an addon answers after
     /// playback already started from YouTube.
     Upgrade { generation: u64, decoder: TrackDecoder, shared: Arc<Shared>, at: Duration, seekable: bool },
+    /// Pre-arm the next track's decoder on the current `Player` for 0 ms gapless
+    /// album playback when crossfade is off.
+    #[allow(dead_code)]
+    QueueNext { generation: u64, decoder: TrackDecoder, shared: Arc<Shared> },
     Pause,
     Resume,
     Stop,
@@ -59,6 +65,9 @@ pub enum AudioEvent {
     Finished { generation: u64 },
     /// Close enough to the end that the next song should start, to crossfade into it.
     Ending { generation: u64 },
+    /// Fired when a gapless pre-armed track begins playing on the audio thread.
+    #[allow(dead_code)]
+    GaplessAdvanced { generation: u64 },
     /// The song's download failed, so playback stopped at `at` (or a seek to `at`
     /// couldn't be served). Reopening the song there resolves a fresh stream.
     Interrupted { generation: u64, at: Duration, reason: String },
@@ -128,6 +137,7 @@ pub struct AudioStatus {
     outgoing_playing: AtomicBool,
     pub exclusive: AtomicBool,
     pub karaoke: Arc<AtomicBool>,
+    pub crossfeed: Arc<AtomicBool>,
 }
 
 impl AudioStatus {
@@ -433,6 +443,7 @@ struct Meter<S> {
     analysis_acc: f32,
     fx: Option<MixFx>,
     spectrum: spectrum::SpectrumTap,
+    crossfeed: crossfeed::Crossfeed,
 }
 
 /// How many windows Automix reads for a beat before it settles for the plain length.
@@ -531,7 +542,8 @@ impl<S: rodio::Source> Meter<S> {
             fx.begin(analysis.get().copied().flatten().unwrap_or(0.0));
         }
         let spectrum = spectrum::SpectrumTap::new(inner.sample_rate().get(), inner.channels().get(), status.spectrum.clone());
-        let mut m = Self { inner, status, fade_out, seen_out: 0, ramp: None, mix, acc: 0.0, n: 0, smooth: 0.0, tempo, analysis, analysis_acc: 0.0, fx, spectrum };
+        let crossfeed = crossfeed::Crossfeed::new(inner.sample_rate().get(), inner.channels().get());
+        let mut m = Self { inner, status, fade_out, seen_out: 0, ramp: None, mix, acc: 0.0, n: 0, smooth: 0.0, tempo, analysis, analysis_acc: 0.0, fx, spectrum, crossfeed };
         if fade_in_ms > 0 {
             m.ramp = Some(if mix { Ramp::MixIn { at: 0, len: m.samples(fade_in_ms) } } else { Ramp::In { at: 0, len: m.samples(fade_in_ms) } });
         }
@@ -582,6 +594,7 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                 Ramp::Out { at, .. } | Ramp::MixOut { at, .. } => *at += 1,
             }
         }
+        s = self.crossfeed.process(s, self.status.crossfeed.load(Ordering::Relaxed));
         if self.seen_out == 0 && self.status.spectrum_active.load(Ordering::Relaxed) {
             self.spectrum.push_sample(s);
         }
@@ -640,6 +653,7 @@ impl<S: rodio::Source> rodio::Source for Meter<S> {
         if let Some(fx) = &mut self.fx {
             fx.reset();
         }
+        self.crossfeed.reset();
         Ok(())
     }
 }
@@ -730,6 +744,15 @@ impl AudioHandle {
     pub fn set_exclusive(&self, on: bool) {
         self.status.exclusive.store(on, Ordering::Relaxed);
         self.send(AudioCmd::SetExclusive(on));
+    }
+
+    pub fn set_crossfeed(&self, on: bool) {
+        self.status.crossfeed.store(on, Ordering::Relaxed);
+    }
+
+    #[allow(dead_code)]
+    pub fn queue_next(&self, generation: u64, decoder: TrackDecoder, shared: Arc<Shared>) {
+        self.send(AudioCmd::QueueNext { generation, decoder, shared });
     }
 }
 
@@ -1855,6 +1878,15 @@ fn run(
                 // last reading.
                 status.set_position(at.as_millis() as u64);
             }
+            Ok(AudioCmd::QueueNext { generation, decoder, shared: s }) => {
+                if current != 0 && !player.empty() {
+                    let analysis = s.tempo.clone();
+                    let next_ms = Arc::new(AtomicU64::new(0));
+                    let next_fade = Arc::new(AtomicU32::new(0));
+                    player.append(Meter::new(tempo(decoder, Duration::ZERO, &next_ms), status.clone(), 0, next_fade, false, analysis));
+                    let _ = events.send(AudioEvent::GaplessAdvanced { generation });
+                }
+            }
             Ok(AudioCmd::Pause) => {
                 log::debug!("audio: pause at {:?}", song_pos(&song_ms));
                 player.pause();
@@ -2079,11 +2111,14 @@ fn run(
             // Start the next song early, to crossfade into it. Not for songs barely
             // longer than the fade. (The fade's in real time: more of the song when faster.)
             let crossfade = Duration::from_millis(mix_ms(&status, length) as u64).mul_f32(status.speed());
+            let tail_quiet = status.automix.load(Ordering::Relaxed)
+                && status.level() < 0.04
+                && length.is_some_and(|d| pos + crossfade + Duration::from_secs(4) >= d);
             if !ending_sent
                 && !crossfade.is_zero()
                 && let Some(d) = length
                 && d > crossfade * 2
-                && pos + crossfade >= d
+                && (pos + crossfade >= d || tail_quiet)
                 // Not a podcast feed's file: the ads its host puts in make it run longer
                 // than YouTube Music's length, so it plays to its real end.
                 && shared.as_ref().is_some_and(|s| s.error().is_none() && !s.feed)

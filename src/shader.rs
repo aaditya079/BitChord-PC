@@ -61,6 +61,20 @@ float hash(vec3 p) {
   return fract((p.x + p.y) * p.z);
 }
 
+vec3 kawase(sampler2D tex, vec2 uv) {
+  vec2 px = vec2(1.0 / 64.0) * 1.35;
+  vec3 c = TEX(tex, uv).rgb * 0.25;
+  c += TEX(tex, clamp(uv + vec2(-px.x, -px.y), 0.0, 1.0)).rgb * 0.125;
+  c += TEX(tex, clamp(uv + vec2( px.x, -px.y), 0.0, 1.0)).rgb * 0.125;
+  c += TEX(tex, clamp(uv + vec2(-px.x,  px.y), 0.0, 1.0)).rgb * 0.125;
+  c += TEX(tex, clamp(uv + vec2( px.x,  px.y), 0.0, 1.0)).rgb * 0.125;
+  c += TEX(tex, clamp(uv + vec2( px.x * 2.0, 0.0), 0.0, 1.0)).rgb * 0.0625;
+  c += TEX(tex, clamp(uv + vec2(-px.x * 2.0, 0.0), 0.0, 1.0)).rgb * 0.0625;
+  c += TEX(tex, clamp(uv + vec2(0.0,  px.y * 2.0), 0.0, 1.0)).rgb * 0.0625;
+  c += TEX(tex, clamp(uv + vec2(0.0, -px.y * 2.0), 0.0, 1.0)).rgb * 0.0625;
+  return c;
+}
+
 void main() {
   // Zoom in so warped edges never show the clamp.
   vec2 uv = (v_uv - 0.5) / u_scale + 0.5;
@@ -73,7 +87,7 @@ void main() {
   vec2 warp = vec2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
   vec2 w = clamp(uv + warp * u_intensity, 0.0, 1.0);
 
-  vec3 color = mix(TEX(u_b, w).rgb, TEX(u_a, w).rgb, u_blend);
+  vec3 color = mix(kawase(u_b, w), kawase(u_a, w), u_blend);
 
   vec2 c = v_uv - 0.5;
   color *= 1.0 - dot(c, c) * 0.3;
@@ -158,6 +172,22 @@ fn hash(q: vec3<f32>) -> f32 {
   return fract((p.x + p.y) * p.z);
 }
 
+fn kawase(tex: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
+  let px = vec2<f32>(1.0 / 64.0) * 1.35;
+  let lo = vec2<f32>(0.0);
+  let hi = vec2<f32>(1.0);
+  var c = textureSample(tex, samp, uv).rgb * 0.25;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>(-px.x, -px.y), lo, hi)).rgb * 0.125;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>( px.x, -px.y), lo, hi)).rgb * 0.125;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>(-px.x,  px.y), lo, hi)).rgb * 0.125;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>( px.x,  px.y), lo, hi)).rgb * 0.125;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>( px.x * 2.0, 0.0), lo, hi)).rgb * 0.0625;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>(-px.x * 2.0, 0.0), lo, hi)).rgb * 0.0625;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>(0.0,  px.y * 2.0), lo, hi)).rgb * 0.0625;
+  c = c + textureSample(tex, samp, clamp(uv + vec2<f32>(0.0, -px.y * 2.0), lo, hi)).rgb * 0.0625;
+  return c;
+}
+
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let uv = (in.uv - 0.5) / u.scale + 0.5;
@@ -170,7 +200,7 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let warp = vec2<f32>(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
   let w = clamp(uv + warp * u.intensity, vec2<f32>(0.0), vec2<f32>(1.0));
 
-  var color = mix(textureSample(tex_b, samp, w).rgb, textureSample(tex_a, samp, w).rgb, u.blend);
+  var color = mix(kawase(tex_b, w), kawase(tex_a, w), u.blend);
 
   let c = in.uv - 0.5;
   color = color * (1.0 - dot(c, c) * 0.3);

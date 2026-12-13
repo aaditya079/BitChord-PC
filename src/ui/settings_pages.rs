@@ -448,6 +448,12 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
         }
         divider(ui);
+        setting_row(ui, "Headphone crossfeed (BS2B)", Some("Subtle low-frequency stereo blend (700 Hz) for natural speaker-like imaging on headphones and IEMs."), |ui| {
+            if toggle(ui, &mut app.crossfeed, "Headphone crossfeed (BS2B)").changed() {
+                app.audio.set_crossfeed(app.crossfeed);
+            }
+        });
+        divider(ui);
         setting_row(ui, "Show music videos", Some("Music videos play as moving video, with their own sound and no lyrics. Turned off while songs play in their place, songs have no Song and Video switch in Now playing; music videos keep theirs."), |ui| {
             let mut on = app.show_video;
             if toggle(ui, &mut on, "Show music videos").changed() {
@@ -614,18 +620,27 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
                 if let Some(g) = pick {
                     app.eq_gains = g;
                     app.set_eq();
+                    app.save_current_device_eq();
                 }
                 if app.eq_gains != [0.0; 10] && pill(ui, "Reset to Flat", None, false).clicked() {
                     app.eq_gains = [0.0; 10];
                     app.set_eq();
+                    app.save_current_device_eq();
                 }
             });
             if filter_show(ui, "Equalizer bands bass mids treble frequency slider") {
                 divider(ui);
                 if eq_bands(ui, &mut app.eq_gains) {
                     app.set_eq();
+                    app.save_current_device_eq();
                 }
             }
+            divider(ui);
+            setting_row(ui, "Auto-EQ per output device", Some("Remember and automatically restore your EQ curve when switching between headphones, DACs, and speakers."), |ui| {
+                if toggle(ui, &mut app.auto_device_eq, "Auto-EQ per output device").changed() && app.auto_device_eq {
+                    app.save_current_device_eq();
+                }
+            });
             divider(ui);
             setting_row(ui, "Prevent clipping", Some("Turn everything down by as much as the bands boost, so loud songs are less likely to crackle."), |ui| {
                 if toggle(ui, &mut app.eq_no_clip, "Prevent clipping").changed() {
@@ -2069,6 +2084,56 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         if lb_disconnect {
             app.listenbrainz_sign_out();
         }
+        divider(ui);
+        let sub_state = app.subsonic_status.lock().unwrap().clone();
+        let sub_desc = match &sub_state {
+            Some(Ok(msg)) => msg.clone(),
+            Some(Err(e)) => format!("Error: {e}"),
+            None => "Connect a personal Navidrome, Subsonic, or Airsonic server to stream your own FLAC library.".to_owned(),
+        };
+        setting_row(ui, "Subsonic / Navidrome", Some(&sub_desc), |ui| {
+            if pill(ui, "Test", None, false).clicked() {
+                let slot = app.subsonic_status.clone();
+                let cfg = app.subsonic.clone();
+                let http = app.backend.http();
+                app.backend.spawn(async move {
+                    let res = crate::subsonic::ping(&http, &cfg).await.map_err(|e| e.to_string());
+                    *slot.lock().unwrap() = Some(res);
+                });
+            }
+        });
+        if filter_show(ui, "Subsonic Navidrome server URL username password") {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut app.subsonic.url).hint_text("https://music.example.com").desired_width(210.0));
+                ui.add(egui::TextEdit::singleline(&mut app.subsonic.username).hint_text("Username").desired_width(110.0));
+                ui.add(egui::TextEdit::singleline(&mut app.subsonic.password).hint_text("Password").password(true).desired_width(110.0));
+            });
+            ui.add_space(6.0);
+        }
+        divider(ui);
+        let (scanning, devices) = app.cast_devices.lock().unwrap().clone();
+        let cast_desc = if scanning {
+            "Scanning local network for Chromecast & AirPlay receivers…".to_owned()
+        } else if devices.is_empty() {
+            "Discover Chromecast and AirPlay speakers on your local Wi-Fi.".to_owned()
+        } else {
+            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" · ")
+        };
+        setting_row(ui, "LAN Cast Receivers", Some(&cast_desc), |ui| {
+            if scanning {
+                ui.spinner();
+            } else if pill(ui, "Scan LAN", None, false).clicked() {
+                let slot = app.cast_devices.clone();
+                slot.lock().unwrap().0 = true;
+                std::thread::Builder::new()
+                    .name("bitchord-cast-scan".into())
+                    .spawn(move || {
+                        let found = crate::cast::discover(std::time::Duration::from_secs(2));
+                        *slot.lock().unwrap() = (false, found);
+                    })
+                    .ok();
+            }
+        });
     });
 }
 
@@ -2285,8 +2350,7 @@ fn output_device_picker(app: &mut App, ui: &mut Ui) {
         });
     });
     if let Some(pick) = pick {
-        app.audio.send(crate::audio::AudioCmd::SetDevice(pick.as_ref().map(|(id, _)| id.clone())));
-        app.output_device = pick;
+        app.apply_output_device(pick);
     }
 }
 

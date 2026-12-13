@@ -1948,8 +1948,7 @@ fn audio_info_menu(app: &mut App, ui: &mut Ui, info: &crate::hires::Info) {
         }
     });
     if let Some(pick) = pick {
-        app.audio.send(crate::audio::AudioCmd::SetDevice(pick.as_ref().map(|(id, _)| id.clone())));
-        app.output_device = pick;
+        app.apply_output_device(pick);
     }
     ui.add_space(6.0);
 }
