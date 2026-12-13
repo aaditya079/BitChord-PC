@@ -2,6 +2,19 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.6.0] - 2026-12-13
+
+### Added
+- **BS2B Headphone Crossfeed** (`src/audio/crossfeed.rs`, `src/audio.rs`, `src/ui/settings_pages.rs`): 700 Hz / 4.5 dB Bauer stereophonic-to-binaural filter in the DSP pipeline with a toggle under **Settings › Playback**.
+- **EBU R128 + ReplayGain Loudness** (`src/audio/loudness.rs`): ITU-R BS.1770-4 K-weighted LUFS analyzer and `REPLAYGAIN_TRACK_GAIN` tag parser.
+- **Per-Device Auto-EQ Profiles** (`src/ui/playback.rs`, `src/ui/settings_pages.rs`, `src/ui/nowplaying.rs`): Automatically saves and restores EQ curves per audio output device.
+- **Subsonic / Navidrome Client** (`src/subsonic.rs`, `src/ui/settings_pages.rs`): Native salted-MD5 v1.16.1 REST client (`ping`, `search3`, `stream`, `getCoverArt`) under **Settings › General › Connections**.
+- **LAN Cast Discovery** (`src/cast.rs`, `src/ui/settings_pages.rs`): Pure-`std` mDNS discovery for Chromecast (`_googlecast._tcp.local.`) and AirPlay (`_airplay._tcp.local.` / `_raop._tcp.local.`).
+- **Sample-Accurate Gapless `QueueNext` & SweetFades RMS Tail** (`src/audio.rs`): Pre-armed `QueueNext` handoff and RMS-tail early Automix trigger.
+
+### Changed
+- **GPU Dual-Kawase Backdrop Blur** (`src/shader.rs`): Upgraded both GLSL and WGSL backdrop shaders with 9-tap Dual-Kawase filtering.
+
 ## [2.5.0] - 2026-12-13
 
 ### Added
