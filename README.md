@@ -160,6 +160,10 @@ Platform builds may require native dependencies (audio/system libraries and tool
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test instructions (`cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`) and PR guidelines.
 
+## Support
+
+If you enjoy BitChord PC and want to support ongoing development, you can buy a coffee on [Ko-fi](https://ko-fi.com/fw_aadi).
+
 ## Privacy Policy
 
 BitChord PC collects zero telemetry or analytics. Network requests are strictly limited to user-initiated media playback, optional update checks against GitHub Releases, and user-enabled integrations (such as Discord Rich Presence, Last.fm, Jam, or configured audio/lyrics providers).

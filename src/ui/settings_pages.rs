@@ -1327,6 +1327,12 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::discord::PROJECT_URL));
             }
         });
+        divider(ui);
+        setting_row(ui, "Support development", Some("Help keep BitChord PC maintained and ad-free."), |ui| {
+            if pill(ui, "Ko-fi", None, false).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://ko-fi.com/fw_aadi"));
+            }
+        });
     });
     if open_notes {
         app.notes_dialog = Some(super::notes::NotesDialog { version: ver, ready: false });
