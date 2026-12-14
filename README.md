@@ -7,6 +7,7 @@
     <a href="https://github.com/aaditya079/BitChord-PC/releases/latest"><img src="https://img.shields.io/github/v/release/aaditya079/BitChord-PC?style=flat-square&color=a855f7&labelColor=0d1117" alt="Latest release"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-333?style=flat-square&labelColor=0d1117" alt="Platforms">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square&labelColor=0d1117" alt="License: GPL-3.0"></a>
+    <a href="https://ko-fi.com/fw_aadi"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white&labelColor=0d1117" alt="Support on Ko-fi"></a>
   </p>
 
   <p>
@@ -162,7 +163,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test instructions (`cargo clipp
 
 ## Support
 
-If you enjoy BitChord PC and want to support ongoing development, you can buy a coffee on [Ko-fi](https://ko-fi.com/fw_aadi).
+If you enjoy BitChord PC and want to support ongoing development:
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/fw_aadi)
 
 ## Privacy Policy
 
