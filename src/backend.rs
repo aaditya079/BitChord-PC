@@ -864,6 +864,10 @@ const RADIO_MIN: usize = 4;
 const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(10000);
 const HIRES_UPGRADE_WAIT: std::time::Duration = std::time::Duration::from_millis(20000);
 
+/// Once a lower-priority source has returned a usable stream, wait at most this long
+/// for higher-priority sources before accepting the ready fallback.
+const HIRES_PRIORITY_GRACE: std::time::Duration = std::time::Duration::from_millis(2500);
+
 async fn first_by_priority<T, F>(futs: Vec<F>) -> Option<(usize, T)>
 where
     F: std::future::Future<Output = Option<T>>,
@@ -878,14 +882,32 @@ where
     for (idx, fut) in futs.into_iter().enumerate() {
         pending.push(async move { (idx, fut.await) });
     }
-    while let Some((idx, res)) = pending.next().await {
+    let mut fallback_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = if let Some(dl) = fallback_deadline {
+            match tokio::time::timeout_at(dl, pending.next()).await {
+                Ok(item) => item,
+                Err(_) => break,
+            }
+        } else {
+            pending.next().await
+        };
+        let Some((idx, res)) = next else { break };
         results[idx] = Some(res);
+        if results[idx].as_ref().is_some_and(Option::is_some) && fallback_deadline.is_none() {
+            fallback_deadline = Some(tokio::time::Instant::now() + HIRES_PRIORITY_GRACE);
+        }
         for (i, slot) in results.iter_mut().enumerate() {
             match slot {
                 None => break,
                 Some(Some(_)) => return slot.take().flatten().map(|v| (i, v)),
                 Some(None) => continue,
             }
+        }
+    }
+    for (i, slot) in results.iter_mut().enumerate() {
+        if let Some(Some(v)) = slot.take() {
+            return Some((i, v));
         }
     }
     None
@@ -3295,9 +3317,15 @@ impl Backend {
         let res = tokio::task::spawn_blocking(move || {
             let seekable = !pos.is_zero();
             let mut d = stream::decoder(shared_decode.clone(), seekable)?;
-            let actual_pos = if is_playing { pos + sampled.elapsed() } else { pos };
+            let mut actual_pos = if is_playing { pos + sampled.elapsed() } else { pos };
             if seekable {
+                let seek_start = std::time::Instant::now();
                 rodio::Source::try_seek(&mut d, actual_pos).map_err(|e| anyhow::anyhow!("seek: {e}"))?;
+                let seek_cost = seek_start.elapsed();
+                if is_playing && seek_cost > std::time::Duration::from_millis(20) {
+                    actual_pos += seek_cost;
+                    rodio::Source::try_seek(&mut d, actual_pos).map_err(|e| anyhow::anyhow!("seek catchup: {e}"))?;
+                }
             }
             Ok::<_, anyhow::Error>((d, actual_pos, seekable))
         })
@@ -3337,6 +3365,7 @@ impl Backend {
             decoder,
             shared,
             at: actual_pos,
+            sent_at: std::time::Instant::now(),
             seekable,
         });
     }

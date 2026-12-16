@@ -33,7 +33,7 @@ pub enum AudioCmd {
     /// Seamlessly upgrade the current stream to hi-res in place: same generation, same
     /// song, a better copy of it. Sent by the backend once an addon answers after
     /// playback already started from YouTube.
-    Upgrade { generation: u64, decoder: TrackDecoder, shared: Arc<Shared>, at: Duration, seekable: bool },
+    Upgrade { generation: u64, decoder: TrackDecoder, shared: Arc<Shared>, at: Duration, sent_at: Instant, seekable: bool },
     /// Pre-arm the next track's decoder on the current `Player` for 0 ms gapless
     /// album playback when crossfade is off.
     #[allow(dead_code)]
@@ -1827,17 +1827,25 @@ fn run(
                 status.seek_revision.fetch_add(1, Ordering::Release);
                 wake();
             }
-            Ok(AudioCmd::Upgrade { generation, decoder, shared: s, at, seekable: s_seekable }) => {
+            Ok(AudioCmd::Upgrade { generation, mut decoder, shared: s, at, sent_at, seekable: s_seekable }) => {
                 if generation != current || generation != status.wanted_gen.load(Ordering::Relaxed) {
                     s.cancel();
                     continue;
                 }
-                log::debug!("audio: upgrade generation {generation} to hi-res stream at {at:?}");
+                let paused = player.is_paused();
+                let mut aligned_at = at;
+                if !paused && s_seekable {
+                    let drift = sent_at.elapsed();
+                    if drift > Duration::from_millis(15) {
+                        aligned_at = at + drift;
+                        let _ = rodio::Source::try_seek(&mut decoder, aligned_at);
+                    }
+                }
+                log::debug!("audio: upgrade generation {generation} to hi-res stream at {aligned_at:?}");
                 if (output.sink.is_none() || output.default_changed()) && !output.open(tx.clone(), &status) {
                     let _ = events.send(AudioEvent::Error("No audio output device".into()));
                     wake();
                 }
-                let paused = player.is_paused();
                 if !paused && !player.empty() {
                     // The YouTube copy fades out under the hi-res one, like a short crossfade.
                     fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
@@ -1858,7 +1866,7 @@ fn run(
                 let analysis = s.tempo.clone();
                 status.bpm.store(s.tempo.get().copied().flatten().unwrap_or(0.0).to_bits(), Ordering::Relaxed);
                 song_ms = Arc::new(AtomicU64::new(0));
-                player.append(Meter::new(tempo(decoder, at, &song_ms), status.clone(), fade_in, fade_out.clone(), false, analysis));
+                player.append(Meter::new(tempo(decoder, aligned_at, &song_ms), status.clone(), fade_in, fade_out.clone(), false, analysis));
                 if !paused {
                     player.play();
                 }
@@ -1876,7 +1884,7 @@ fn run(
                 status.stream_ms.store(s.duration_ms, Ordering::Relaxed);
                 // The upgraded stream picks up at the same needle, not at the old one's
                 // last reading.
-                status.set_position(at.as_millis() as u64);
+                status.set_position(aligned_at.as_millis() as u64);
             }
             Ok(AudioCmd::QueueNext { generation, decoder, shared: s }) => {
                 if current != 0 && !player.empty() {
