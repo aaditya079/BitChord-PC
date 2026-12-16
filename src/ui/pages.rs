@@ -341,15 +341,18 @@ struct ListCtx<'a> {
     sel: &'a mut Selection,
     page: &'a Page,
     own: bool,
+    /// When `Some(playlist_id)`, dragging rows within the list rearranges the playlist.
+    reorder: Option<&'a str>,
 }
 
 /// A long song list; only the rows on screen are built. Clicking one plays `tracks` from it,
 /// or picks it while selecting: Ctrl-click picks one song, Shift-click a run of them.
 #[allow(clippy::too_many_arguments)]
 fn list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, tracks: &[Track], order: Option<&[usize]>, show_album: bool, number: impl Fn(usize, &Track) -> Option<usize>, cx: ListCtx, drag: &mut Option<row_drag::RowDrag>, drag_list: egui::Id, acts: &mut Vec<Action>) {
-    let ListCtx { sel, page, own } = cx;
+    let ListCtx { sel, page, own, reorder } = cx;
     let selecting = sel.on(page);
     let mods = ui.input(|i| i.modifiers);
+    let top = ui.cursor().top();
     widgets::visible_rows(ui, order.map_or(tracks.len(), |o| o.len()), |ui, k| {
         let i = order.map_or(k, |o| o[k]);
         let t = &tracks[i];
@@ -377,9 +380,25 @@ fn list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, tracks: &[Track], ord
             }
         });
     });
-    // These lists don't change order: a picked-up song is only carried out, onto a
-    // playlist in the sidebar.
-    row_drag::carry(ui, drag, drag_list);
+    if let Some(playlist_id) = reorder.filter(|_| !tracks.is_empty()) {
+        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+        let r_rows = row_drag::Rows { top, first: 0, lowest: 0, end: tracks.len(), accent, spaced: None };
+        if let Some(d) = row_drag::feedback(ui, drag, drag_list, r_rows)
+            && d.gap != d.from
+            && d.gap != d.from + 1
+        {
+            acts.push(Action::PlaylistMove {
+                playlist_id: playlist_id.to_owned(),
+                from: d.from,
+                gap: d.gap,
+                id: d.id,
+            });
+        }
+    } else {
+        // These lists don't change order: a picked-up song is only carried out, onto a
+        // playlist in the sidebar.
+        row_drag::carry(ui, drag, drag_list);
+    }
 }
 
 /// A list page's "Select" button: turns select mode on and off.
@@ -1325,7 +1344,8 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let order = super::sorts::list_id(&app.page).and_then(|l| app.sorts.order(&l, shown));
     let number = |i: usize, t: &Track| is_album.then(|| t.track_nr.map_or(i + 1, |n| n as usize));
     let own = app.logged_in && c.owned && !is_album;
-    list(ui, &rows, &app.liked, shown, order.as_deref(), !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own }, &mut app.row_drag, egui::Id::unique(("list", id)), acts);
+    let reorder = (own && order.is_none() && needle.is_empty()).then_some(id);
+    list(ui, &rows, &app.liked, shown, order.as_deref(), !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own, reorder }, &mut app.row_drag, egui::Id::unique(("list", id)), acts);
     if more {
         widgets::skeleton_rows(ui, now, 3);
     }
@@ -1581,7 +1601,7 @@ fn artist_shelf(app: &mut App, ui: &mut Ui, artist: &str, title: &str, now: f64)
         let plain = |_: usize, _: &Track| None;
         let mut sel = std::mem::take(&mut app.selection);
         let page = app.page.clone();
-        let cx = ListCtx { sel: &mut sel, page: &page, own: false };
+        let cx = ListCtx { sel: &mut sel, page: &page, own: false, reorder: None };
         list(ui, &rows, liked, tracks, None, true, plain, cx, &mut app.row_drag, egui::Id::unique(("shelf", app.page.clone())), acts);
         app.selection = sel;
     } else if !s.cards.is_empty() {
@@ -1655,7 +1675,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             });
             ui.add_space(10.0);
             let order = app.sorts.order("history", h);
-            list(ui, &rows, &app.liked, h, order.as_deref(), true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false }, &mut app.row_drag, egui::Id::unique("history"), &mut app.actions);
+            list(ui, &rows, &app.liked, h, order.as_deref(), true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("history"), &mut app.actions);
         }
         LibTab::Uploads => uploads_tab(app, ui, now, &rows),
         // Liked Music, kept like any playlist.
@@ -1688,7 +1708,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 ui.add_space(10.0);
             }
             let order = app.sorts.order(super::LIKED_MUSIC, liked);
-            list(ui, &rows, &app.liked, liked, order.as_deref(), true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false }, &mut app.row_drag, egui::Id::unique("liked"), &mut app.actions);
+            list(ui, &rows, &app.liked, liked, order.as_deref(), true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("liked"), &mut app.actions);
             if more {
                 widgets::skeleton_rows(ui, now, 3);
             }
@@ -1841,7 +1861,7 @@ fn uploads_tab(app: &mut App, ui: &mut Ui, now: f64, rows: &Rows) {
             ui.add_space(10.0);
         }
         let order = app.sorts.order("uploads", up);
-        list(ui, rows, &app.liked, up, order.as_deref(), true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false }, &mut app.row_drag, egui::Id::unique("uploads"), &mut app.actions);
+        list(ui, rows, &app.liked, up, order.as_deref(), true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("uploads"), &mut app.actions);
     }
     ui.add_space(30.0);
     ui.label(RichText::new("Local music").font(theme::bold(15.0)).color(theme::text()));
@@ -1892,7 +1912,7 @@ fn uploads_tab(app: &mut App, ui: &mut Ui, now: f64, rows: &Rows) {
     // Its rows pick nothing: the Select bar belongs to the uploads above, whose rows
     // are a different list.
     let mut no_sel = Selection::default();
-    list(ui, rows, &app.liked, &app.local, order.as_deref(), true, plain, ListCtx { sel: &mut no_sel, page: &app.page, own: false }, &mut app.row_drag, egui::Id::unique("local"), &mut app.actions);
+    list(ui, rows, &app.liked, &app.local, order.as_deref(), true, plain, ListCtx { sel: &mut no_sel, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("local"), &mut app.actions);
 }
 
 fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
@@ -1960,7 +1980,7 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     ui.add_space(12.0);
     let rows = Rows::new(app, now);
     let order = app.sorts.order("downloads", songs);
-    list(ui, &rows, &app.liked, songs, order.as_deref(), true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false }, &mut app.row_drag, egui::Id::unique("downloads"), &mut app.actions);
+    list(ui, &rows, &app.liked, songs, order.as_deref(), true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads"), &mut app.actions);
 }
 
 

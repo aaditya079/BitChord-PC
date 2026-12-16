@@ -154,6 +154,8 @@ pub enum Req {
     AddToPlaylist { playlist_id: String, video_ids: Vec<String> },
     /// `(videoId, setVideoId)` entries to take out of the playlist.
     RemoveFromPlaylist { playlist_id: String, items: Vec<(String, String)> },
+    /// Move a playlist entry before `before_set_video_id` (or to the end when `None`).
+    MovePlaylistTrack { playlist_id: String, set_video_id: String, before_set_video_id: Option<String> },
     DeletePlaylist(String),
     /// A playlist's collaboration settings and invite link.
     Collaboration(String),
@@ -216,6 +218,7 @@ impl Req {
             Req::EditPlaylist { .. } => "Edit playlist",
             Req::AddToPlaylist { .. } => "Add to playlist",
             Req::RemoveFromPlaylist { .. } => "Remove from playlist",
+            Req::MovePlaylistTrack { .. } => "Move song",
             Req::DeletePlaylist(_) => "Delete playlist",
             Req::Collaboration(_) => "Loading collaboration",
             Req::SetCollaboration { .. } => "Collaboration",
@@ -1618,6 +1621,15 @@ impl Backend {
                 Req::RemoveFromPlaylist { playlist_id, items } => {
                     ytm::remove_videos(api, &playlist_id, &items).await?;
                     Resp::PlaylistChanged { id: playlist_id, message: "Removed from playlist" }
+                }
+                Req::MovePlaylistTrack { playlist_id, set_video_id, before_set_video_id } => {
+                    match ytm::move_video(api, &playlist_id, &set_video_id, before_set_video_id.as_deref()).await {
+                        Ok(()) => Resp::PlaylistChanged { id: playlist_id, message: "Playlist order updated" },
+                        Err(e) => {
+                            log::warn!("move playlist track failed: {e:#}");
+                            Resp::PlaylistChanged { id: playlist_id, message: "Couldn't move song" }
+                        }
+                    }
                 }
                 Req::DeletePlaylist(id) => match ytm::delete_playlist(api, &id).await {
                     Ok(_) => Resp::PlaylistChanged { id, message: "Playlist deleted" },

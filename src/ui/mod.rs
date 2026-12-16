@@ -179,6 +179,7 @@ pub enum Action {
     Pin(String, bool),
     AddToPlaylist(Vec<Track>),
     AddSongsToPlaylist(String),
+    PlaylistMove { playlist_id: String, from: usize, gap: usize, id: String },
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
     Download(Track),

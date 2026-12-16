@@ -255,6 +255,43 @@ impl App {
                     self.toast("Sign in to edit playlists");
                 }
             }
+            Action::PlaylistMove { playlist_id, from, gap, id } => {
+                let Some(c) = self.lists.collection_mut(&playlist_id) else { return };
+                if !c.owned || c.is_album || from >= c.tracks.len() || c.tracks[from].id != id || gap > c.tracks.len() {
+                    return;
+                }
+                let to = if gap > from { gap - 1 } else { gap };
+                if to == from {
+                    return;
+                }
+                let Some(Some(set_video_id)) = c.set_ids.get(from).cloned() else {
+                    self.toast("Reload the playlist to rearrange this song");
+                    return;
+                };
+                let before_set_video_id = if gap < c.tracks.len() {
+                    match c.set_ids.get(gap).and_then(|s| s.clone()) {
+                        Some(s) => Some(s),
+                        None => {
+                            self.toast("Reload the playlist to rearrange this song");
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let track = c.tracks.remove(from);
+                c.tracks.insert(to, track);
+                if from < c.set_ids.len() {
+                    let sid = c.set_ids.remove(from);
+                    let ins = to.min(c.set_ids.len());
+                    c.set_ids.insert(ins, sid);
+                }
+                self.backend.request(Req::MovePlaylistTrack {
+                    playlist_id,
+                    set_video_id,
+                    before_set_video_id,
+                });
+            }
             Action::RemoveFromPlaylist(mut rows) => {
                 let Some(c) = self.current_collection().filter(|c| c.owned && !c.is_album) else { return };
                 rows.sort_unstable();

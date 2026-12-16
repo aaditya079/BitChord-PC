@@ -1705,6 +1705,16 @@ pub async fn remove_videos(api: &Api, playlist_id: &str, items: &[(String, Strin
     Ok(())
 }
 
+/// Move one playlist entry (`set_video_id`) before `before_set_video_id` (or to the end when `None`).
+pub async fn move_video(api: &Api, playlist_id: &str, set_video_id: &str, before_set_video_id: Option<&str>) -> anyhow::Result<()> {
+    let mut action = json!({"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": set_video_id});
+    if let Some(succ) = before_set_video_id {
+        action["movedSetVideoIdSuccessor"] = json!(succ);
+    }
+    write(api, "browse/edit_playlist", json!({"playlistId": playlist_id, "actions": [action]})).await?;
+    Ok(())
+}
+
 pub async fn delete_playlist(api: &Api, id: &str) -> anyhow::Result<()> {
     let response = write(api, "playlist/delete", json!({"playlistId": id})).await?;
     let deleted_id = arr(&response["command"]["commandExecutorCommand"]["commands"])
