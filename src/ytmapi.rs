@@ -307,7 +307,9 @@ impl Api {
         let account = if auth { self.account() } else { None };
         match self.call_once(endpoint, &mut body, account.as_deref(), false).await {
             Err(e) if account.is_none() && is_retryable(&e) => self.retry_anonymous(endpoint, &mut body, e).await,
-            Err(e) if account.is_some() && is_refused(&e) => self.retry_signed_in(endpoint, &mut body, account.as_deref(), e).await,
+            Err(e) if account.is_some() && (is_refused(&e) || is_retryable(&e)) => {
+                self.retry_signed_in(endpoint, &mut body, account.as_deref(), e).await
+            }
             r => r,
         }
     }
@@ -327,7 +329,7 @@ impl Api {
 
     async fn call_as(&self, endpoint: &str, mut body: Value, account: &Session) -> anyhow::Result<Value> {
         match self.call_once(endpoint, &mut body, Some(account), false).await {
-            Err(e) if is_refused(&e) => self.retry_signed_in(endpoint, &mut body, Some(account), e).await,
+            Err(e) if is_refused(&e) || is_retryable(&e) => self.retry_signed_in(endpoint, &mut body, Some(account), e).await,
             r => r,
         }
     }
@@ -376,7 +378,7 @@ impl Api {
             log::debug!("{endpoint}: {last:#}; trying again");
             tokio::time::sleep(Duration::from_millis(wait + now_ms() % 300)).await;
             match self.call_once(endpoint, body, account, false).await {
-                Err(e) if is_refused(&e) => last = e,
+                Err(e) if is_refused(&e) || is_retryable(&e) => last = e,
                 r => return r,
             }
         }
@@ -555,7 +557,7 @@ impl std::error::Error for ApiError {}
 fn is_retryable(e: &anyhow::Error) -> bool {
     match e.downcast_ref::<ApiError>() {
         Some(a) => a.status == 400 || a.status == 403 || a.status == 429 || a.status >= 500,
-        None => e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout() || r.is_connect()),
+        None => e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_request() || r.is_timeout() || r.is_connect()),
     }
 }
 
