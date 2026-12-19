@@ -1,7 +1,7 @@
 <div align="center">
-  <h1>BitChord PC — Community Continued</h1>
+  <h1>BitChord PC — Lightweight Native Rust Fork</h1>
   <p><strong>A blazing fast, native YouTube Music desktop client — built in Rust.</strong></p>
-  <p>Native immediate-mode GUI (egui) and native rodio audio decoding. Embedded system WebView2/WebKit is isolated strictly for Google OAuth sign-in.</p>
+  <p>Native immediate-mode GUI (egui) and native rodio audio decoding (~42 MB RAM). Embedded system WebView2/WebKit is isolated strictly for Google OAuth sign-in.</p>
 
   <p>
     <a href="https://github.com/aaditya079/BitChord-PC/releases/latest"><img src="https://img.shields.io/github/v/release/aaditya079/BitChord-PC?style=flat-square&color=a855f7&labelColor=0d1117" alt="Latest release"></a>
@@ -11,7 +11,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/aaditya079/BitChord-PC/releases/latest">Download</a> ·
+    <a href="https://github.com/aaditya079/BitChord-PC/releases/latest">Download (Rust Fork)</a> ·
+    <a href="https://github.com/TeamBitChord/BitChord-PC/releases/latest">Official BitChord PC Release</a> ·
     <a href="https://app.bitchord-pc.workers.dev/">Website</a> ·
     <a href="#features">Features</a> ·
     <a href="#installation">Installation</a> ·
@@ -19,6 +20,11 @@
     <a href="CHANGELOG.md">Changelog</a>
   </p>
 </div>
+
+> [!NOTE]
+> **Looking for the official BitChord for PC app?**
+> This repository (`aaditya079/BitChord-PC`) is the **lightweight native Rust fork** (`egui` + `rodio`).
+> The official BitChord for PC repository and releases live at **[TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC)** ([Latest Official Release](https://github.com/TeamBitChord/BitChord-PC/releases/latest)).
 
 > [!IMPORTANT]
 > BitChord is an independent open-source project and is not affiliated with, endorsed by, or connected to YouTube, Google or Apple.
@@ -30,6 +36,7 @@
 
 BitChord PC builds on open-source work from:
 
+- **[TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC)** — Official BitChord for PC repository and upstream desktop feature reference.
 - **[grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs)** — Original native Rust YouTube Music desktop client (`egui` + `rodio` engine) forming the core player architecture. Full credit to grapedjuice and all upstream `ytm-rs` contributors.
 - **[jackychan4891/BitChord-PC-Continued](https://github.com/jackychan4891/BitChord-PC-Continued)** — Desktop continuation and feature ports.
 - **[LoserDenji/Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived)** — Community desktop continuation, streaming fixes, and UI/feature enhancements.

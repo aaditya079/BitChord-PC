@@ -399,7 +399,9 @@ impl App {
                     !s.trim().is_empty() && self.hires_enabled.get(i).copied().unwrap_or(true)
                 });
                 let any_upgrade_source = addons_ready || self.mono_servers_on || self.monochrome || self.jiosaavn;
-                if !any_upgrade_source {
+                if self.mixing() {
+                    self.toast("Finish the current Automix transition before upgrading quality.");
+                } else if !any_upgrade_source {
                     self.toast("No music source is set to upgrade from. Add one in Settings \u{203a} Music sources first.");
                 } else if self.audio_info.is_none() && self.audio.status.wanted_gen.load(std::sync::atomic::Ordering::Relaxed) == self.generation {
                     // Ask for the stream that is playing, in place. The backend reports the

@@ -16,6 +16,8 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// A manifest is text: anything bigger than this isn't one.
+const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 /// A rendition bigger than this isn't a song; don't hold it in memory.
 const MAX_BYTES: usize = 96 * 1024 * 1024;
 const PARALLEL: usize = 3;
@@ -34,14 +36,17 @@ pub struct Audio {
 
 /// Fetch the manifest's Dolby (E-)AC-3 or FLAC rendition and decode it to stereo PCM.
 pub async fn fetch(http: &reqwest::Client, mpd_url: &str) -> anyhow::Result<Audio> {
-    let text = http.get(mpd_url).timeout(FETCH_TIMEOUT).header("User-Agent", crate::hires::agent()).send().await.map_err(wire)?.error_for_status().map_err(wire)?.text().await.map_err(wire)?;
+    let manifest_bytes = get_bounded(http, mpd_url, MAX_MANIFEST_BYTES, "manifest").await?;
+    let text = String::from_utf8(manifest_bytes.to_vec())
+        .map_err(|_| anyhow::anyhow!("the manifest is not valid UTF-8"))?;
     let plan = Plan::parse(&text, mpd_url)?;
     let mut bytes = Vec::new();
-    let init = get(http, &plan.init).await?;
+    let init = get_bounded(http, &plan.init, MAX_BYTES, "rendition").await?;
     bytes.extend_from_slice(&init);
+    let remaining_budget = MAX_BYTES.saturating_sub(bytes.len());
     let mut stream = futures_util::stream::iter(plan.segments.into_iter().map(|u| {
         let http = http.clone();
-        async move { get(&http, &u).await }
+        async move { get_bounded(&http, &u, remaining_budget, "rendition").await }
     })).buffered(PARALLEL);
     while let Some(part) = stream.next().await {
         let part = part?;
@@ -77,7 +82,12 @@ pub async fn fetch(http: &reqwest::Client, mpd_url: &str) -> anyhow::Result<Audi
     })
 }
 
-async fn get(http: &reqwest::Client, url: &str) -> anyhow::Result<bytes::Bytes> {
+async fn get_bounded(
+    http: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+    kind: &str,
+) -> anyhow::Result<bytes::Bytes> {
     for attempt in 0..2 {
         let r = http.get(url).timeout(FETCH_TIMEOUT).header("User-Agent", crate::hires::agent()).send().await.map_err(wire)?;
         if let Some(delay) = crate::hires::retry_after_delay(r.headers(), r.status())
@@ -86,10 +96,21 @@ async fn get(http: &reqwest::Client, url: &str) -> anyhow::Result<bytes::Bytes> 
             tokio::time::sleep(delay.min(Duration::from_secs(30))).await;
             continue;
         }
-        let r = r.error_for_status().map_err(wire)?;
-        return r.bytes().await.map_err(wire);
+        let mut r = r.error_for_status().map_err(wire)?;
+        if let Some(len) = r.content_length() {
+            anyhow::ensure!(len <= max_bytes as u64, "the {kind} is too large");
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = r.chunk().await.map_err(wire)? {
+            anyhow::ensure!(
+                buf.len().saturating_add(chunk.len()) <= max_bytes,
+                "the {kind} is too large"
+            );
+            buf.extend_from_slice(&chunk);
+        }
+        return Ok(bytes::Bytes::from(buf));
     }
-    anyhow::bail!("the rendition download failed")
+    anyhow::bail!("the {kind} download failed")
 }
 
 /// Manifest and segment URLs can carry a token: a failure names its kind, never the

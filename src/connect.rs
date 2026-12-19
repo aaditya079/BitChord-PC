@@ -39,6 +39,7 @@ pub enum ConnectCmd {
     Prev,
     Seek { position_secs: f32 },
     SetVolume { volume: f32 },
+    ToggleMute,
     ToggleLike,
     ToggleShuffle,
     ToggleRepeat,
@@ -58,6 +59,8 @@ pub struct ConnectPlayerState {
     pub position_secs: f32,
     pub duration_secs: f32,
     pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
     pub liked: bool,
     pub shuffle: bool,
     pub repeat: bool,
@@ -76,6 +79,7 @@ impl Default for ConnectPlayerState {
             position_secs: 0.0,
             duration_secs: 0.0,
             volume: 1.0,
+            muted: false,
             liked: false,
             shuffle: false,
             repeat: false,
@@ -682,6 +686,10 @@ async fn handle_http_client(
                         } else {
                             false
                         }
+                    }
+                    "mute" | "toggle_mute" => {
+                        let _ = cmd_tx.send(ConnectCmd::ToggleMute);
+                        true
                     }
                     "like" | "toggle_like" => {
                         let _ = cmd_tx.send(ConnectCmd::ToggleLike);
@@ -1375,7 +1383,8 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
         updateProgressUI(state.position_secs, state.duration_secs);
       }
 
-      document.getElementById('vol-slider').value = state.volume;
+      document.getElementById('vol-slider').value = state.muted ? 0 : state.volume;
+      document.getElementById('mute-btn').style.opacity = state.muted ? '0.45' : '1';
     }
 
     function updateProgressUI(pos, dur) {
@@ -1575,8 +1584,10 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
     volSlider.oninput = (e) => {
       const val = parseFloat(e.target.value);
       state.volume = val;
+      state.muted = val <= 0.001;
       sendCmd({ cmd: 'set_volume', volume: val });
     };
+    document.getElementById('mute-btn').onclick = () => sendCmd({ cmd: 'toggle_mute' });
 
     document.getElementById('pin-submit').onclick = async () => {
       const val = document.getElementById('pin-input').value.trim();
@@ -1637,6 +1648,12 @@ mod tests {
 
         let parsed: ConnectCmd = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, cmd);
+
+        let mute_cmd = ConnectCmd::ToggleMute;
+        let mute_json = serde_json::to_string(&mute_cmd).unwrap();
+        assert_eq!(mute_json, r#"{"cmd":"toggle_mute"}"#);
+        let parsed_mute: ConnectCmd = serde_json::from_str(&mute_json).unwrap();
+        assert_eq!(mute_cmd, parsed_mute);
     }
 
     #[test]

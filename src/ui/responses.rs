@@ -116,7 +116,25 @@ impl App {
                 crate::connect::ConnectCmd::Prev => self.prev(),
                 crate::connect::ConnectCmd::Seek { position_secs } => self.apply(super::Action::Seek(position_secs)),
                 crate::connect::ConnectCmd::SetVolume { volume } => {
-                    self.audio.set_volume(volume.clamp(0.0, 1.0));
+                    let v = volume.clamp(0.0, 1.0);
+                    if v > 0.001 {
+                        self.connect_unmuted_volume = v;
+                    }
+                    self.audio.set_volume(v);
+                }
+                crate::connect::ConnectCmd::ToggleMute => {
+                    let current = self.audio.volume();
+                    if current > 0.001 {
+                        self.connect_unmuted_volume = current;
+                        self.audio.set_volume(0.0);
+                    } else {
+                        let restore = if self.connect_unmuted_volume > 0.001 {
+                            self.connect_unmuted_volume
+                        } else {
+                            0.6
+                        };
+                        self.audio.set_volume(restore);
+                    }
                 }
                 crate::connect::ConnectCmd::ToggleLike => {
                     if let Some(t) = self.current() {
@@ -292,6 +310,7 @@ impl App {
         let position_secs = self.audio.status.position().as_secs_f32();
         let duration_secs = self.audio.status.duration().map_or(0.0, |d| d.as_secs_f32());
         let volume = self.audio.volume();
+        let muted = volume <= 0.001;
         let liked = current.is_some_and(|t| self.liked.contains(&t.id));
         let shuffle = self.queue.shuffled();
         let repeat = self.queue.repeat != super::Repeat::Off;
@@ -321,6 +340,7 @@ impl App {
             position_secs,
             duration_secs,
             volume,
+            muted,
             liked,
             shuffle,
             repeat,

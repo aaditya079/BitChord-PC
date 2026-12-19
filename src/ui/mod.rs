@@ -894,6 +894,7 @@ pub struct App {
     pub connect: Option<crate::connect::ConnectServer>,
     connect_last_state: Option<crate::connect::ConnectPlayerState>,
     connect_last_push: f64,
+    connect_unmuted_volume: f32,
     queue_open: bool,
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
@@ -1534,6 +1535,7 @@ impl App {
             connect: None,
             connect_last_state: None,
             connect_last_push: 0.0,
+            connect_unmuted_volume: 0.6,
             queue_open: false,
             fullscreen: false,
             video_full: false,
