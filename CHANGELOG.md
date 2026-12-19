@@ -2,6 +2,21 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.7.0] - 2026-12-20
+
+### Added
+- **Playlist Track Reordering & "Add songs" Modal** (`src/ytm.rs`, `src/backend.rs`, `src/ui/pages.rs`, `src/ui/dialogs.rs`, `src/ui/actions.rs`): Drag-and-drop track reordering in owned playlists (`ACTION_MOVE_VIDEO_BEFORE`) and an **Add songs** search modal in playlist menus.
+- **Cross Control Mute Sync** (`src/connect.rs`, `src/ui/mod.rs`, `src/ui/responses.rs`): Added `ToggleMute` and live `muted` state sync with remembered unmute volume.
+
+### Fixed
+- **Lossless/FLAC Upgrade Latency & Sync** (`src/backend.rs`, `src/audio.rs`): Added two-pass `try_seek` cost compensation and audio-thread `sent_at` drift alignment to eliminate double-phrase echo/stutter, plus a `2.5s` `HIRES_PRIORITY_GRACE` cap so stalled high-priority sources no longer delay upgrades.
+- **Spotify Sign-In Cookie & TOTP Sync** (`src/login.rs`, `src/transfer/spotify.rs`): Capture `sp_dc` across all `spotify.com` redirects/domains and sync TOTP tokens with `/api/server-time`.
+- **GitHub API 403/429 Rate-Limit Fallback** (`src/update.rs`, `src/ytdlp.rs`): Fall back to `github.com/.../releases/latest` and `expanded_assets` SHA-256 digests when `api.github.com` is rate-limited.
+- **Signed-In InnerTube Transient Retries** (`src/ytmapi.rs`): Automatically retry transient `reqwest::Error::is_request()` / timeout / connect failures on signed-in requests.
+- **DASH Manifest & Rendition Size Caps** (`src/dash.rs`): Enforced `8 MiB` manifest and `96 MiB` rendition streaming caps, plus an Automix transition guard on manual quality upgrades (`src/ui/actions.rs`).
+
+*Fixes/features upstreamed from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).*
+
 ## [2.6.0] - 2026-12-13
 
 ### Added
