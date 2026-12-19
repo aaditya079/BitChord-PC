@@ -173,6 +173,6 @@ BitChord PC collects zero telemetry or analytics. Network requests are strictly 
 
 ## License
 
-BitChord is licensed under [GPL-3.0](LICENSE). Derived from [ytm-rs](https://github.com/grapedjuice/ytm-rs) (GPL-3.0).
+BitChord is licensed under [GPL-3.0](LICENSE). Derived from [ytm-rs](https://github.com/grapedjuice/ytm-rs) (GPL-3.0), with upstream fixes and features from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).
 
 

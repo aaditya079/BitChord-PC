@@ -15,6 +15,8 @@ All notable changes to **BitChord PC** are documented in this file.
 ### Changed
 - **GPU Dual-Kawase Backdrop Blur** (`src/shader.rs`): Upgraded both GLSL and WGSL backdrop shaders with 9-tap Dual-Kawase filtering.
 
+*Fixes/features upstreamed from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).*
+
 ## [2.5.0] - 2026-12-13
 
 ### Added
@@ -28,6 +30,8 @@ All notable changes to **BitChord PC** are documented in this file.
 - **Performance & DSP**: Replaced fixed `sleep(2ms)` with Windows high-resolution waitable timer + `75 ms` `rtrb` ring + pause auto-park (`src/audio.rs`), moved spectrum analysis off-thread behind `SpectrumTap` (`src/audio/spectrum.rs`), unified persistent lighting worker + OpenRGB handshake (`src/lighting.rs`), shared Tokio runtime, exact-line lyrics repaint scheduling (`src/ui/shell.rs`, `src/ui/desktop_lyrics.rs`), and extracted `src/ui/settings_pages.rs` from `src/ui/pages.rs`.
 - **Security**: Fail-closed SHA-256 verification and magic-byte/env-var staged installer execution in `src/update.rs` and `src/ytdlp.rs`, plus `hires::Info::rung()` quality ladder and `BitChord-PC` `USER_AGENT`.
 
+*Fixes/features upstreamed from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).*
+
 ## [2.4.3] - 2026-12-07
 
 ### Added
@@ -37,6 +41,8 @@ All notable changes to **BitChord PC** are documented in this file.
 - **Source Health & "Test all" Diagnostics** (`src/hires.rs`, `src/ui/pages.rs`): Live per-addon HTTP status & latency badges (`200 OK`, `401 bitchordAuth`, `429 rate-limited`, `502/503 down`) and a **Test all** action under **Settings › Music sources**.
 - **Custom Last.fm API Key & Pano Scrobbler Helper** (`src/lastfm.rs`, `src/ui/integrations.rs`, `src/ui/pages.rs`): Vault-backed custom Last.fm API key/secret support, clear `error 26` guidance, and a 1-click Pano Scrobbler SMTC install/releases helper.
 - **New Global Hotkeys** (`src/hotkeys.rs`, `src/ui/responses.rs`): Added `Ctrl+Alt+D` (toggle desktop lyrics window) and `Ctrl+Alt+E` (cycle EQ presets).
+
+*Fixes/features upstreamed from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).*
 
 ## [2.4.2] - 2026-12-06
 
@@ -58,6 +64,8 @@ All notable changes to **BitChord PC** are documented in this file.
 ### Improved
 - **Faster Monochrome Quality Upgrades** (`src/providers.rs`, `src/backend.rs`): Raced Monochrome mirrors concurrently via `FuturesUnordered` instead of sequential probing, tightened per-request timeout to `8s`, and capped background upgrade wait at `6.5s`.
 
+*Fixes/features upstreamed from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).*
+
 ## [2.4.0] - 2026-12-04
 
 ### Added
@@ -67,6 +75,8 @@ All notable changes to **BitChord PC** are documented in this file.
 
 ### Improved
 - **UX & Polish**: Action Rollback (`Ctrl+Z` + toast recovery), Live Queue Reordering & Drop-In, Quick-Access Pinned Playlists, and Direct Background Media Key Dispatch.
+
+*Fixes/features upstreamed from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).*
 
 ## [2.3.1] - 2026-11-30
 
