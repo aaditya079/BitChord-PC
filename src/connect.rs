@@ -13,7 +13,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
@@ -455,18 +455,24 @@ async fn handle_connection(
             .and_then(|l| l.split_whitespace().nth(1))
             .unwrap_or("/");
         if rate_limiter.is_blocked(peer.ip()) {
+            let mut drain = [0u8; 4096];
+            while stream.try_read(&mut drain).unwrap_or(0) > 0 {}
             let resp = "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
             return;
         }
         let token_ok = query_param(req_path, "token").is_some_and(|t| tokens.read().unwrap().contains(t));
         let pin_ok = query_param(req_path, "pin") == Some(pin.as_str());
         if !token_ok && !pin_ok {
             rate_limiter.record_failure(peer.ip());
+            let mut drain = [0u8; 4096];
+            while stream.try_read(&mut drain).unwrap_or(0) > 0 {}
             let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
             return;
         }
         rate_limiter.clear(peer.ip());
@@ -746,8 +752,16 @@ async fn handle_http_client(
         _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
     };
 
+    // Drain the peeked HTTP request from the socket receive buffer so closing the
+    // connection sends a clean TCP FIN instead of a Windows Winsock TCP RST.
+    let mut drain = vec![0u8; peek_str.len().min(MAX_HEADER_BYTES)];
+    let _ = stream.read(&mut drain).await;
+    let mut extra = [0u8; 1024];
+    while stream.try_read(&mut extra).unwrap_or(0) > 0 {}
+
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
 }
 
 const MANIFEST_JSON: &str = r###"{
