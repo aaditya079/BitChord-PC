@@ -388,7 +388,7 @@ fn mdat_payloads(bytes: &[u8]) -> Vec<&[u8]> {
             0 => (8, bytes.len() - i),
             _ => (8, size),
         };
-        if size < header || i + size > bytes.len() {
+        if size < header || i.checked_add(size).is_none_or(|end| end > bytes.len()) {
             break;
         }
         if kind == b"mdat" {
@@ -483,6 +483,19 @@ mod tests {
         bytes.extend_from_slice(b"mdat");
         bytes.extend_from_slice(&[1, 2, 3, 4]);
         assert_eq!(mdat_payloads(&bytes), vec![&[1u8, 2, 3, 4][..]]);
+    }
+
+    #[test]
+    fn mdat_walk_overflow_u64_max() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&16u32.to_be_bytes());
+        bytes.extend_from_slice(b"moov");
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(b"mdat");
+        bytes.extend_from_slice(&u64::MAX.to_be_bytes());
+        bytes.extend_from_slice(&[1, 2, 3, 4]);
+        assert!(mdat_payloads(&bytes).is_empty());
     }
 
     #[test]

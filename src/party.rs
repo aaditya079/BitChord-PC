@@ -210,21 +210,59 @@ pub fn clean_code(raw: &str) -> Option<String> {
     (cleaned.len() == CODE_LEN).then_some(cleaned)
 }
 
-/// A base URL trimmed to a usable http(s) origin; none when it isn't one.
+/// A base URL trimmed to a usable HTTPS origin on a public host; none when invalid or internal.
 pub fn sanitize_server_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return None;
     }
-    let with_scheme = if trimmed.to_ascii_lowercase().starts_with("http://")
-        || trimmed.to_ascii_lowercase().starts_with("https://")
-    {
-        trimmed.to_owned()
+    let with_scheme = if let Some((scheme, _)) = trimmed.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        format!("https://{}", &trimmed[scheme.len() + 3..])
     } else {
         format!("https://{trimmed}")
     };
     let url = url::Url::parse(&with_scheme).ok()?;
-    (!url.host_str().unwrap_or_default().is_empty()).then_some(with_scheme)
+    if url.scheme() != "https" {
+        return None;
+    }
+    if !is_public_server_host(url.host()?) {
+        return None;
+    }
+    Some(with_scheme)
+}
+
+fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+}
+
+fn is_public_server_host(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Ipv4(ip) => !is_blocked_ipv4(ip),
+        url::Host::Ipv6(ip) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return !is_blocked_ipv4(v4);
+            }
+            let first = ip.segments()[0];
+            let is_link_local = (first & 0xffc0) == 0xfe80;
+            let is_unique_local = (first & 0xfe00) == 0xfc00;
+            !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_link_local || is_unique_local)
+        }
+        url::Host::Domain(domain) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            !normalized.is_empty()
+                && normalized != "localhost"
+                && !normalized.ends_with(".localhost")
+                && !normalized.ends_with(".local")
+        }
+    }
 }
 
 /// The server parties are made on: the custom one if set, else BitChord's.
@@ -239,7 +277,9 @@ pub fn parse_invite(value: &str) -> Option<(String, Option<String>)> {
     let (scheme, rest) = value.split_once("://")?;
     let rest = rest.split('#').next().unwrap_or("");
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let server = sanitize_server_url(query_param(query, "server").unwrap_or_default());
+    let server = query_param(query, "server")
+        .as_deref()
+        .and_then(sanitize_server_url);
     if scheme.eq_ignore_ascii_case("bitchord") {
         // `party/CODE` — everything after `bitchord://`.
         let (host, code) = path.split_once('/').unwrap_or((path, ""));
@@ -252,7 +292,11 @@ pub fn parse_invite(value: &str) -> Option<(String, Option<String>)> {
                 .or_else(|| query_param(query, "c"))
                 .unwrap_or_default()
         };
-        let code = clean_code(if code.is_empty() { named() } else { code })?;
+        let code = if code.is_empty() {
+            clean_code(&named())?
+        } else {
+            clean_code(code)?
+        };
         return Some((code, server));
     }
     if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
@@ -279,11 +323,10 @@ pub fn invite_url(code: &str, custom_server: Option<&str>) -> String {
     format!("{origin}/invite/{}", code.to_ascii_uppercase())
 }
 
-fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        (k == name).then_some(v)
-    })
+fn query_param(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
 }
 
 // ---- The server clock (ServerClock.kt) ----------------------------------------------
@@ -1402,9 +1445,20 @@ mod tests {
             Some("https://party.example.com".to_owned())
         );
         assert_eq!(
-            sanitize_server_url("http://127.0.0.1:8787"),
-            Some("http://127.0.0.1:8787".to_owned())
+            sanitize_server_url("HTTPS://party.example.com:8443/"),
+            Some("https://party.example.com:8443".to_owned())
         );
+        assert_eq!(sanitize_server_url("http://party.example.com"), None);
+        assert_eq!(sanitize_server_url("http://127.0.0.1:8787"), None);
+        assert_eq!(sanitize_server_url("https://127.0.0.1:8787"), None);
+        assert_eq!(sanitize_server_url("https://10.0.0.1"), None);
+        assert_eq!(sanitize_server_url("https://172.16.0.1"), None);
+        assert_eq!(sanitize_server_url("https://192.168.1.1"), None);
+        assert_eq!(sanitize_server_url("https://169.254.169.254"), None);
+        assert_eq!(sanitize_server_url("https://[::1]:8443"), None);
+        assert_eq!(sanitize_server_url("https://localhost"), None);
+        assert_eq!(sanitize_server_url("https://localhost."), None);
+        assert_eq!(sanitize_server_url("https://myserver.local"), None);
         assert_eq!(sanitize_server_url(""), None);
         assert_eq!(sanitize_server_url(":::"), None);
         assert_eq!(idle_server(""), DEFAULT_SERVER);
@@ -1436,6 +1490,27 @@ mod tests {
                 "ABC123".to_owned(),
                 Some("https://party.example.com".to_owned())
             ))
+        );
+        assert_eq!(
+            parse_invite(
+                "bitchord://party/ABC123?server=https%3A%2F%2Fparty.example.com%2F"
+            ),
+            Some((
+                "ABC123".to_owned(),
+                Some("https://party.example.com".to_owned())
+            ))
+        );
+        assert_eq!(
+            parse_invite("bitchord://party/ABC123?server=http%3A%2F%2Fparty.example.com"),
+            Some(("ABC123".to_owned(), None))
+        );
+        assert_eq!(
+            parse_invite("bitchord://party/ABC123?server=https%3A%2F%2F127.0.0.1"),
+            Some(("ABC123".to_owned(), None))
+        );
+        assert_eq!(
+            parse_invite("https://bitchord.kushagrasingh.in/invite/ABC123?server=http%3A%2F%2F169.254.169.254"),
+            Some(("ABC123".to_owned(), None))
         );
         assert_eq!(parse_invite("bitchord://room/ABC123"), None);
         assert_eq!(

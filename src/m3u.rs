@@ -120,10 +120,14 @@ pub fn parse<P: AsRef<Path>>(path: P) -> anyhow::Result<M3uPlaylist> {
 
 /// Convert an M3U entry into a BitChord `Track`.
 pub fn entry_to_track(entry: &M3uEntry) -> Track {
-    let id = if (entry.uri.contains("youtube.com") || entry.uri.contains("music.youtube.com")) && entry.uri.contains("v=") {
-        let pos = entry.uri.find("v=").unwrap();
-        let after = &entry.uri[pos + 2..];
-        after.split('&').next().unwrap_or(after).to_owned()
+    let id = if let Ok(parsed) = url::Url::parse(&entry.uri)
+        && parsed
+            .host_str()
+            .is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com"))
+        && let Some((_, v)) = parsed.query_pairs().find(|(k, _)| k == "v")
+        && !v.is_empty()
+    {
+        v.into_owned()
     } else if let Some(last) = entry.uri.strip_prefix("https://youtu.be/") {
         last.split('?').next().unwrap_or(last).to_owned()
     } else if entry.uri.starts_with("local:") {
@@ -180,5 +184,24 @@ mod tests {
 
         std::fs::remove_file(file).ok();
         std::fs::remove_file(out_file).ok();
+    }
+
+    #[test]
+    fn entry_to_track_parses_v_query_param_strictly() {
+        let false_match = M3uEntry {
+            title: "Other".to_owned(),
+            artist: "Artist".to_owned(),
+            duration: None,
+            uri: "https://music.youtube.com/watch?prev=1".to_owned(),
+        };
+        assert_eq!(entry_to_track(&false_match).id, "https://music.youtube.com/watch?prev=1");
+
+        let exact_match = M3uEntry {
+            title: "Never Gonna Give You Up".to_owned(),
+            artist: "Rick Astley".to_owned(),
+            duration: Some(213),
+            uri: "https://www.youtube.com/watch?prev=1&v=dQw4w9WgXcQ".to_owned(),
+        };
+        assert_eq!(entry_to_track(&exact_match).id, "dQw4w9WgXcQ");
     }
 }

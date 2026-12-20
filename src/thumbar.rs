@@ -48,20 +48,22 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
         ReleaseDC,
     };
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList3, SetWindowSubclass, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED,
         THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconIndirect, DestroyIcon, FindWindowW, GWLP_HWNDPARENT, GetWindowLongPtrW, HICON, HWND_TOPMOST,
-        ICONINFO, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        SetWindowLongPtrW, SetWindowPos, WM_COMMAND, WM_POWERBROADCAST,
+        ICONINFO, IsWindow, IsWindowVisible, RegisterWindowMessageW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND, WM_POWERBROADCAST,
     };
     use windows::core::w;
 
@@ -113,15 +115,52 @@ mod imp {
     }
 
     /// Detaches an `eframe` secondary viewport from the main window (`GWLP_HWNDPARENT = 0`)
-    /// so Windows does not hide floating lyrics or tray popups when the main window minimizes.
+    /// so Windows does not hide floating lyrics or tray popups when the main window minimizes,
+    /// and configures DWM for per-pixel alpha transparency without a system backdrop.
     pub fn detach_owner_window(title: &str) {
+        static CONFIGURED_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
         let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let Ok(hwnd) = FindWindowW(None, windows::core::PCWSTR(wide.as_ptr())) else {
                 return;
             };
-            if !hwnd.0.is_null() && GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0 {
+            if hwnd.0.is_null() {
+                return;
+            }
+            let raw = hwnd.0 as isize;
+            let first_time = {
+                let mut seen = CONFIGURED_HWNDS.lock().unwrap_or_else(|e| e.into_inner());
+                seen.retain(|&h| IsWindow(Some(HWND(h as *mut std::ffi::c_void))).as_bool());
+                if seen.contains(&raw) {
+                    false
+                } else {
+                    seen.push(raw);
+                    true
+                }
+            };
+            if first_time {
+                let backdrop = DWMSBT_NONE.0;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw const backdrop).cast(),
+                    size_of::<i32>() as u32,
+                );
+                let margins = MARGINS {
+                    cxLeftWidth: -1,
+                    cxRightWidth: -1,
+                    cyTopHeight: -1,
+                    cyBottomHeight: -1,
+                };
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            }
+            let detached = GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) == 0;
+            let visible = IsWindowVisible(hwnd).as_bool();
+            if !detached {
                 SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+            }
+            if !detached || !visible {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),

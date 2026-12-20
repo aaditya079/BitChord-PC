@@ -43,8 +43,11 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
             return;
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
             .show(vctx, |ui| {
+                let vis = &mut ui.style_mut().visuals;
+                vis.window_fill = Color32::TRANSPARENT;
+                vis.panel_fill = Color32::TRANSPARENT;
                 let r = ui.max_rect().shrink(4.0);
                 let hovered = !locked && ui.rect_contains_pointer(r);
                 let hover_t = theme::anim_bool(ui.ctx(), ui.scope_id().with("desk-lyrics-hover"), hovered, 0.16);
@@ -92,12 +95,23 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
 
                 // Smooth fade/lift transition whenever the active lyric line changes.
                 let line_hash = ui.scope_id().with(&main_text);
-                let prev_id = ui.data(|d| d.get_temp::<egui::Id>(ui.scope_id().with("desk-lyrics-line")));
-                if prev_id != Some(line_hash) {
-                    ui.data_mut(|d| d.insert_temp(ui.scope_id().with("desk-lyrics-line"), line_hash));
-                    ui.ctx().clear_animations();
+                let now = ui.input(|i| i.time);
+                let state_id = ui.scope_id().with("desk-lyrics-line-state");
+                let (prev_id, changed_at) = ui
+                    .data(|d| d.get_temp::<(egui::Id, f64)>(state_id))
+                    .unwrap_or((line_hash, now - 1.0));
+                let changed_at = if prev_id != line_hash {
+                    ui.data_mut(|d| d.insert_temp(state_id, (line_hash, now)));
+                    now
+                } else {
+                    ui.data_mut(|d| d.insert_temp(state_id, (prev_id, changed_at)));
+                    changed_at
+                };
+                let fade = ((now - changed_at) as f32 / 0.22).clamp(0.0, 1.0);
+                if fade < 1.0 {
+                    ui.ctx().request_repaint();
+                    ctx.request_repaint();
                 }
-                let fade = ui.ctx().animate_value_with_time(line_hash, 1.0, 0.22);
                 let lift = (1.0 - fade) * 6.0;
 
                 let primary_px = (r.height() * 0.25).clamp(15.0, 44.0);
@@ -157,7 +171,9 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 }
             });
         if playing && let Some(ms) = wait_ms {
-            vctx.request_repaint_after(std::time::Duration::from_millis(ms));
+            let dur = std::time::Duration::from_millis(ms);
+            vctx.request_repaint_after(dur);
+            ctx.request_repaint_after(dur);
         }
     });
 

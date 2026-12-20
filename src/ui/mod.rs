@@ -2455,6 +2455,8 @@ impl eframe::App for App {
                 self.video_frame = None;
                 self.glow = None;
             }
+            // Keep standalone desktop lyrics alive even when the main window is minimized or in the tray.
+            desktop_lyrics::draw(self, &ctx);
             // Nothing shows while the window is hidden (tray, minimized).
             return;
         }

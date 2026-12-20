@@ -86,11 +86,17 @@ impl SubsonicConfig {
     }
 
     pub fn stream_url(&self, id: &str) -> String {
+        if !self.is_transport_safe() {
+            return String::new();
+        }
         let enc_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
         format!("{}/rest/stream.view?id={enc_id}&{}", self.base(), self.auth_query())
     }
 
     pub fn cover_art_url(&self, cover_id: &str, size: u32) -> String {
+        if !self.is_transport_safe() {
+            return String::new();
+        }
         let enc_id: String = url::form_urlencoded::byte_serialize(cover_id.as_bytes()).collect();
         format!(
             "{}/rest/getCoverArt.view?id={enc_id}&size={size}&{}",
@@ -131,6 +137,10 @@ pub async fn search_tracks(http: &reqwest::Client, cfg: &SubsonicConfig, query: 
     if !cfg.configured() || query.trim().is_empty() {
         return Ok(Vec::new());
     }
+    anyhow::ensure!(
+        cfg.is_transport_safe(),
+        "Refusing cleartext HTTP to a public Subsonic host; use HTTPS (HTTP is allowed only on localhost/LAN)"
+    );
     let q: String = url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect();
     let url = format!(
         "{}/rest/search3.view?query={q}&songCount={limit}&albumCount=0&artistCount=0&{}",

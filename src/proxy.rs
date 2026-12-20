@@ -286,7 +286,7 @@ fn allowed_relay_host(host: &str) -> bool {
     SUFFIXES.iter().any(|s| h == *s || h.ends_with(&format!(".{s}")))
 }
 
-async fn read_http_head(stream: &mut TcpStream, limit: usize) -> anyhow::Result<Vec<u8>> {
+async fn read_http_head(stream: &mut TcpStream, limit: usize) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     use tokio::io::AsyncBufReadExt;
     let mut reader = tokio::io::BufReader::new(stream);
     let mut head = Vec::new();
@@ -304,7 +304,8 @@ async fn read_http_head(stream: &mut TcpStream, limit: usize) -> anyhow::Result<
     })
     .await
     .map_err(|_| anyhow::anyhow!("header read timed out"))??;
-    Ok(head)
+    let leftover = reader.buffer().to_vec();
+    Ok((head, leftover))
 }
 
 pub async fn start_relay() -> anyhow::Result<u16> {
@@ -333,7 +334,7 @@ pub async fn start_relay() -> anyhow::Result<u16> {
 }
 
 async fn relay_one(client: &mut TcpStream) -> anyhow::Result<()> {
-    let head = read_http_head(client, 8192).await?;
+    let (head, leftover) = read_http_head(client, 8192).await?;
     let text = String::from_utf8_lossy(&head);
     let mut first = text.lines().next().unwrap_or_default().split_whitespace();
     let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
@@ -355,6 +356,9 @@ async fn relay_one(client: &mut TcpStream) -> anyhow::Result<()> {
         }
     };
     client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+    if !leftover.is_empty() {
+        upstream.write_all(&leftover).await?;
+    }
     tokio::io::copy_bidirectional(client, &mut upstream).await?;
     Ok(())
 }
@@ -421,7 +425,7 @@ async fn http_connect(s: &mut TcpStream, p: &url::Url, host: &str, port: u16) ->
     }
     req += "\r\n";
     s.write_all(req.as_bytes()).await?;
-    let head = read_http_head(s, 8192).await?;
+    let (head, _leftover) = read_http_head(s, 8192).await?;
     let status = String::from_utf8_lossy(&head);
     let line = status.lines().next().unwrap_or_default();
     anyhow::ensure!(line.split_whitespace().nth(1) == Some("200"), "proxy refused the connection: {line}");

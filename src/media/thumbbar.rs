@@ -227,6 +227,10 @@ fn icon(px: i32, g: Glyph) -> Option<HICON> {
         };
         let mut bits = std::ptr::null_mut();
         let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        if bits.is_null() {
+            let _ = DeleteObject(color.into());
+            return None;
+        }
         let dst = std::slice::from_raw_parts_mut(bits as *mut u32, alpha.len());
         for (d, a) in dst.iter_mut().zip(&alpha) {
             *d = (*a as u32) << 24 | 0x00ff_ffff;

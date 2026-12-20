@@ -621,14 +621,59 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     Ok(path)
 }
 
+fn sanitize_filename_part(s: &str) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    let mut clean = clean.trim().trim_end_matches('.').trim().to_owned();
+    while clean.contains("..") {
+        clean = clean.replace("..", "_");
+    }
+    clean.chars().take(150).collect()
+}
+
+fn is_windows_reserved(s: &str) -> bool {
+    let base = s.split('.').next().unwrap_or("").trim();
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// "Artists - Title", safe as a Windows file name.
 fn file_stem(t: &Track) -> String {
     let artists = t.artist_line();
     let name = if artists.is_empty() { t.title.clone() } else { format!("{artists} - {}", t.title) };
-    let clean: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let clean = clean.trim().trim_end_matches('.').trim();
-    let clean: String = clean.chars().take(150).collect();
-    if clean.is_empty() { t.id.clone() } else { clean }
+    let clean = sanitize_filename_part(&name);
+    let stem = if clean.is_empty() {
+        let id = sanitize_filename_part(&t.id);
+        if id.is_empty() { "track".to_owned() } else { id }
+    } else {
+        clean
+    };
+    if is_windows_reserved(&stem) { format!("_{stem}") } else { stem }
 }
 
 fn tag(path: &Path, t: &Track, cover: Option<Vec<u8>>) -> anyhow::Result<()> {
@@ -682,6 +727,28 @@ mod tests {
         let t = track("What? / Why: \"Now\"...", vec![Link { name: "AC/DC".into(), id: None }]);
         assert_eq!(file_stem(&t), "AC_DC - What_ _ Why_ _Now_");
         assert_eq!(file_stem(&track("...", Vec::new())), "abc");
+
+        let traversal = Track {
+            id: "../../etc/passwd".into(),
+            title: "...".into(),
+            ..Default::default()
+        };
+        let traversal_stem = file_stem(&traversal);
+        assert!(!traversal_stem.contains(".."));
+        assert!(!traversal_stem.contains('/'));
+        assert!(!traversal_stem.contains('\\'));
+
+        let dots_only = Track { id: "..".into(), title: "...".into(), ..Default::default() };
+        assert_eq!(file_stem(&dots_only), "track");
+
+        let reserved_id = Track { id: "CON".into(), title: "...".into(), ..Default::default() };
+        assert_eq!(file_stem(&reserved_id), "_CON");
+
+        let reserved_ext = Track { id: "nul.txt".into(), title: "...".into(), ..Default::default() };
+        assert_eq!(file_stem(&reserved_ext), "_nul.txt");
+
+        assert_eq!(file_stem(&track("com1", Vec::new())), "_com1");
+        assert_eq!(file_stem(&track("LPT9.m4a", Vec::new())), "_LPT9.m4a");
     }
 
     #[test]

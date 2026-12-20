@@ -388,8 +388,11 @@ impl Jam {
     /// What a member shares: the songs around the one it's playing. The relay keeps five
     /// songs of history plus [MAX_UPCOMING] to come, and everyone else follows that.
     pub fn share_queue(&self, queue: &[Track], index: usize) {
+        if queue.is_empty() || index >= queue.len() {
+            return;
+        }
         let from = index.saturating_sub(5);
-        let to = (index + 1 + MAX_UPCOMING).min(queue.len()).max(from);
+        let to = index.saturating_add(1).saturating_add(MAX_UPCOMING).min(queue.len()).max(from);
         let items: Vec<Item> = queue[from..to].iter().map(item_of).collect();
         self.action("setQueue", json!({ "queue": items, "queueIndex": index - from }));
     }
@@ -1117,5 +1120,34 @@ mod tests {
         assert!(m[0].host);
         assert!(!m[1].connected);
         assert_eq!(m[1].name, "Ana");
+    }
+
+    #[test]
+    fn share_queue_guards_empty_and_out_of_bounds_indices() {
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (_, ev_rx) = unbounded();
+        let jam = Jam {
+            out: out_tx,
+            events: ev_rx,
+            party: Arc::default(),
+            offset: Arc::default(),
+            synced: Arc::default(),
+        };
+        let queue = vec![track_of(&Item { video_id: "v0".into(), title: "S0".into(), ..Default::default() })];
+
+        jam.share_queue(&[], 0);
+        assert!(out_rx.try_recv().is_err());
+
+        jam.share_queue(&[], usize::MAX);
+        assert!(out_rx.try_recv().is_err());
+
+        jam.share_queue(&queue, queue.len());
+        assert!(out_rx.try_recv().is_err());
+
+        jam.share_queue(&queue, usize::MAX);
+        assert!(out_rx.try_recv().is_err());
+
+        jam.share_queue(&queue, 0);
+        assert!(out_rx.try_recv().is_ok());
     }
 }

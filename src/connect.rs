@@ -460,6 +460,7 @@ async fn handle_connection(
     let mut peek_buf = vec![0u8; MAX_HEADER_BYTES];
     let mut n = 0;
     let mut prev_n = 0;
+    let mut backoff_ms = 25u64;
     let peek_res = tokio::time::timeout(REQUEST_DEADLINE, async {
         loop {
             if stream.readable().await.is_err() {
@@ -473,7 +474,10 @@ async fn handle_connection(
                         break;
                     }
                     if bytes == prev_n {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        backoff_ms = (backoff_ms * 2).min(200);
+                    } else {
+                        backoff_ms = 25;
                     }
                     prev_n = bytes;
                 }
