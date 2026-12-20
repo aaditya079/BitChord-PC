@@ -142,12 +142,15 @@ pub fn path(id: &str) -> Option<PathBuf> {
 /// the bytes go in as they are on disk, and the decoder reads the format from them.
 pub fn open(id: &str) -> Option<Arc<Shared>> {
     let entry = STATE.read().unwrap().index.iter().find(|e| e.track.id == id).cloned()?;
-    let data = std::fs::read(&entry.path).ok()?;
+    let size = std::fs::metadata(&entry.path).ok()?.len();
+    if size == 0 {
+        return None;
+    }
     let duration_ms = entry.track.duration.map(|s| s as u64 * 1000).unwrap_or(0);
     let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    let info = probe_info(&entry.path, &ext, "Local file", data.len() as u64, duration_ms);
-    log::info!("local {}: playing {}", entry.track.title, entry.path.display());
-    Some(Shared::from_bytes_with_format(data, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, Some(info)))
+    let info = probe_info(&entry.path, &ext, "Local file", size, duration_ms);
+    log::info!("local {}: streaming {} ({} bytes)", entry.track.title, entry.path.display(), size);
+    Some(Shared::from_file(entry.path, size, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, Some(info)))
 }
 
 /// Probes an audio file's container header to populate `hires::Info` so Now Playing

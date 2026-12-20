@@ -836,15 +836,18 @@ fn candidate(v: &Value) -> Option<Candidate> {
 
 fn seconds(v: &Value) -> Option<u32> {
     if let Some(n) = v.as_f64() {
-        return (n > 0.0).then_some(n as u32);
+        return (n.is_finite() && n > 0.0 && n <= u32::MAX as f64).then_some(n as u32);
     }
     let text = v.as_str()?.trim();
     if let Some((m, s)) = text.split_once(':') {
         let m: u32 = m.parse().ok()?;
         let s: f64 = s.parse().ok()?;
-        return Some(m * 60 + s as u32);
+        if !s.is_finite() || s < 0.0 || s > u32::MAX as f64 {
+            return None;
+        }
+        return m.checked_mul(60)?.checked_add(s as u32);
     }
-    text.parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| n as u32)
+    text.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0 && *n <= u32::MAX as f64).map(|n| n as u32)
 }
 
 fn json_size(v: &Value) -> u64 {

@@ -708,7 +708,7 @@ async fn stream_at(http: &reqwest::Client, given: &str, kbps: u32) -> (String, O
         let (_, size) = there(http, given, JIOSAAVN_UA).await;
         return (given.to_owned(), Some(offered), if size > 0 { size } else { SIZE_PLACEHOLDER });
     }
-    let url = format!("{}_{kbps}.{}{}", &given[..whole.start()], &caps[2], &given[whole.end()..]);
+    let url = format!("{}_{kbps}.{}{}{}", &given[..whole.start()], &caps[2], &caps[3], &given[whole.end()..]);
     match head_bytes(http, &url, &[("User-Agent", JIOSAAVN_UA)]).await {
         Ok((Some(total), _, _)) => (url, Some(kbps), total),
         // A file the CDN doesn't have falls back to the bitrate the link came with.

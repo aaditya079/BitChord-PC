@@ -245,6 +245,55 @@ impl Shared {
         shared
     }
 
+    /// Streams a local file in windowed blocks instead of loading the entire file into RAM.
+    pub fn from_file(
+        path: std::path::PathBuf,
+        total: u64,
+        duration_ms: u64,
+        loudness_db: Option<f32>,
+        format: Format,
+        info: Option<crate::hires::Info>,
+    ) -> Arc<Self> {
+        let shared = Self::new(total, duration_ms, loudness_db, format, info, false);
+        let s = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("local-file-stream".into())
+            .spawn(move || {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut file = match std::fs::File::open(&path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        s.fail(format!("couldn't open {}: {e}", path.display()), false);
+                        return;
+                    }
+                };
+                loop {
+                    match s.claim() {
+                        Claim::Block(idx) => {
+                            let (start, end) = s.range(idx);
+                            let len = (end - start + 1) as usize;
+                            let mut buf = vec![0u8; len];
+                            if let Err(e) = file.seek(SeekFrom::Start(start)).and_then(|_| file.read_exact(&mut buf)) {
+                                s.fail(format!("couldn't read {}: {e}", path.display()), false);
+                                return;
+                            }
+                            s.put(idx, Bytes::from(buf));
+                        }
+                        Claim::Wait => {
+                            let inner = s.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if inner.cancelled {
+                                return;
+                            }
+                            let _ = s.ready.wait_timeout(inner, std::time::Duration::from_millis(50));
+                        }
+                        Claim::Done => return,
+                    }
+                }
+            })
+            .ok();
+        shared
+    }
+
     /// The whole file, once every block has arrived (a download nobody's reading).
     pub fn bytes(&self) -> Option<Vec<u8>> {
         let inner = self.inner.lock().unwrap();

@@ -154,6 +154,9 @@ fn solve(mut a: [[f64; 10]; 10], mut b: [f64; 10], n: usize) -> [f64; 10] {
         let p = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs())).unwrap_or(c);
         a.swap(c, p);
         b.swap(c, p);
+        if a[c][c].abs() < 1e-12 {
+            return [0.0; 10];
+        }
         for r in c + 1..n {
             let k = a[r][c] / a[c][c];
             let pivot = a[c];
@@ -165,6 +168,9 @@ fn solve(mut a: [[f64; 10]; 10], mut b: [f64; 10], n: usize) -> [f64; 10] {
     }
     let mut x = [0.0; 10];
     for c in (0..n).rev() {
+        if a[c][c].abs() < 1e-12 {
+            return [0.0; 10];
+        }
         x[c] = (b[c] - (c + 1..n).map(|j| a[c][j] * x[j]).sum::<f64>()) / a[c][c];
     }
     x
