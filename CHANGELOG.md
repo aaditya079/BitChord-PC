@@ -2,6 +2,17 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.7.3] - 2026-12-20
+
+### Security
+- **FFI, COM, macOS & MPRIS Hardening** (`vendor/souvlaki/src/platform/`, `src/thumbar.rs`, `src/autostart.rs`): Fixed FFI/COM lifetime and platform media-control issues across Windows, macOS, and Linux MPRIS/D-Bus.
+- **XXE, Parser, OOM & SSRF Protections** (`src/apple.rs`, `src/cast.rs`, `src/backend.rs`, `src/stream.rs`, `src/images.rs`, `src/video.rs`, `src/spotify.rs`, `src/discord_link.rs`, `src/listenbrainz.rs`, `src/transfer/mod.rs`): Hardened XML/playlist/Cast parsers against XXE and malformed inputs, enforced bounded reads to prevent OOM, and mitigated SSRF vectors across network clients.
+- **CI, Installer & Web Hardening** (`.github/workflows/`, `installer/bitchord.iss`, `macos/bundle.sh`, `site/jam/stats/index.html`): Addressed Critical/High/Medium security findings in CI workflows, packaging scripts, and static web pages.
+
+### Fixed
+- **DSP & Audio Pipeline** (`src/audio/eq.rs`, `src/audio/limiter.rs`, `src/audio/tempo.rs`): Guarded EQ pivot edge cases and fixed DSP limiter/tempo bugs.
+- **Streaming, Providers & Local Playback** (`src/providers.rs`, `src/hires.rs`, `src/local.rs`, `src/stream.rs`): Preserved JioSaavn query tokens, guarded Hi-Res seconds overflow, and switched local file playback to streaming.
+
 ## [2.7.2] - 2026-12-20
 
 ### Fixed
