@@ -2,6 +2,19 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.7.1] - 2026-12-20
+
+### Added
+- **Native BitChord Mobile Connect (v1)** (`src/mobile_connect.rs`, `src/ui/dialogs.rs`, `src/ui/responses.rs`): Encrypted P-256 ECDH + HKDF-SHA256 + AES-256-GCM pairing and two-way Spotify-style playback/queue handoff (`Send to Phone`, `Take Back to PC`) with BitChord Android over mDNS (`_bitchord._tcp.local.`), manual `IP:port`, OS default-gateway auto-probe for mobile hotspots, and wake-from-sleep rescan.
+- **Windows Taskbar Thumbnail Toolbar** (`src/thumbar.rs`): Native `ITaskbarList3` Shuffle / Previous / Play-Pause / Next / Repeat controls in the Windows taskbar hover preview.
+- **Rich Mini-Player Tray Popup** (`src/tray.rs`, `src/ui/integrations.rs`): Frameless bottom-right tray mini-player popover with cover art, seek bar, Like, and transport controls.
+- **Windows Working-Set Trim** (`src/memory.rs`): Trims unused UI/texture working-set pages when minimized or hidden to tray while audio keeps playing.
+- **ID3v2 Tag & Cover Fallback + `.lrc` Sidecar Export** (`src/local.rs`, `src/lyrics.rs`, `src/backend.rs`): Pure-Rust ID3v2.3/v2.4 tag & `APIC` cover reader for local MP3s, plus automatic `.lrc` sidecar export beside downloaded songs.
+- **OS Keychain Sealing for Connect & Addon Sources + Addon Proof Signing** (`src/sources.rs`, `src/hires.rs`): Sealed paired phone keys and addon source configs in `vault.rs`, and added `X-BitChord-Token` / `X-BitChord-Proof` HMAC-SHA256 signing support.
+
+### Fixed
+- **CI Test Stability** (`src/party.rs`): Tolerate 1 ms wall-clock ticks in `party::tests::playhead`.
+
 ## [2.7.0] - 2026-12-20
 
 ### Added
