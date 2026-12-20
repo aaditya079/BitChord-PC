@@ -2,6 +2,13 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.7.2] - 2026-12-20
+
+### Fixed
+- **Transparent, Resizable Desktop Lyrics & Minimize Persistence** (`src/ui/desktop_lyrics.rs`, `src/thumbar.rs`, `src/ui/integrations.rs`): Detached secondary viewports' Win32 `GWLP_HWNDPARENT` owner so **BitChord Lyrics** and **BitChord Mini** stay visible when the main window is minimized; made Desktop Lyrics transparent by default with hover glass, drop shadow + accent glow, line-change fade/lift, and bottom-right resize grip with dynamic font scaling.
+- **Hotspot IPv4 Gateway Parsing** (`src/mobile_connect.rs`): Fixed Windows `ipconfig` parsing when an IPv6 link-local gateway precedes the IPv4 hotspot gateway on the next line.
+- **Always-Visible Devices & Mobile Connect Button** (`src/ui/settings_pages.rs`): Kept **Devices & Mobile Connect** accessible in **Settings › Playback** even when Cross Control web remote is off.
+
 ## [2.7.1] - 2026-12-20
 
 ### Added

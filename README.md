@@ -96,7 +96,7 @@ Measured under consistent desktop listening conditions:
 - **Methodology:** 10-minute continuous playback of a 160 kbps Opus stream at 50% system volume, default audio output. Cold startup is the **median of 10 clean cold runs**.
 - **Reproduce:** Run [`benchmarks/measure.ps1`](benchmarks/measure.ps1) locally.
 
-| Metric | BitChord PC (v2.7.1) | Standard Web / Electron Client |
+| Metric | BitChord PC (v2.7.2) | Standard Web / Electron Client |
 | :--- | :--- | :--- |
 | **Cold Startup Time (Median)** | **182 ms** | ~2,500 – 4,000 ms |
 | **Memory (Idle Working Set)** | **42 MB** *(Private: 26 MB)* | ~220 – 350 MB |
@@ -117,17 +117,17 @@ Measured under consistent desktop listening conditions:
 scoop install https://raw.githubusercontent.com/aaditya079/BitChord-PC/main/packaging/scoop/bitchord-pc.json
 ```
 
-Official release packages are available from the [v2.7.1 Release](https://github.com/aaditya079/BitChord-PC/releases/tag/v2.7.1):
+Official release packages are available from the [v2.7.2 Release](https://github.com/aaditya079/BitChord-PC/releases/tag/v2.7.2):
 
 | Platform | Architecture / Format | Status | Download Link |
 | :--- | :--- | :--- | :--- |
-| **Windows** | x64 Setup Installer | Verified Release | [`bitchord-setup-2.7.1.exe`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-setup-2.7.1.exe) |
-| **Windows** | ARM64 Setup Installer | Verified Release | [`bitchord-setup-2.7.1-arm64.exe`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-setup-2.7.1-arm64.exe) |
-| **Windows** | x64 Portable Archive | Verified Release | [`bitchord-portable-2.7.1.zip`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-portable-2.7.1.zip) |
-| **macOS** | Apple Silicon DMG | Community Pre-built (Experimental) | [`bitchord-setup-2.7.1-macos-aarch64.dmg`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-setup-2.7.1-macos-aarch64.dmg) |
-| **macOS** | Intel x86_64 DMG | Community Pre-built (Experimental) | [`bitchord-setup-2.7.1-macos-x86_64.dmg`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-setup-2.7.1-macos-x86_64.dmg) |
-| **Linux** | x86_64 Tarball Installer | Community Pre-built (Experimental) | [`bitchord-2.7.1-linux-x86_64.tar.gz`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-2.7.1-linux-x86_64.tar.gz) |
-| **Linux** | x86_64 Portable Tarball | Community Pre-built (Experimental) | [`bitchord-portable-2.7.1-linux-x86_64.tar.gz`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.1/bitchord-portable-2.7.1-linux-x86_64.tar.gz) |
+| **Windows** | x64 Setup Installer | Verified Release | [`bitchord-setup-2.7.2.exe`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-setup-2.7.2.exe) |
+| **Windows** | ARM64 Setup Installer | Verified Release | [`bitchord-setup-2.7.2-arm64.exe`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-setup-2.7.2-arm64.exe) |
+| **Windows** | x64 Portable Archive | Verified Release | [`bitchord-portable-2.7.2.zip`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-portable-2.7.2.zip) |
+| **macOS** | Apple Silicon DMG | Community Pre-built (Experimental) | [`bitchord-setup-2.7.2-macos-aarch64.dmg`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-setup-2.7.2-macos-aarch64.dmg) |
+| **macOS** | Intel x86_64 DMG | Community Pre-built (Experimental) | [`bitchord-setup-2.7.2-macos-x86_64.dmg`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-setup-2.7.2-macos-x86_64.dmg) |
+| **Linux** | x86_64 Tarball Installer | Community Pre-built (Experimental) | [`bitchord-2.7.2-linux-x86_64.tar.gz`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-2.7.2-linux-x86_64.tar.gz) |
+| **Linux** | x86_64 Portable Tarball | Community Pre-built (Experimental) | [`bitchord-portable-2.7.2-linux-x86_64.tar.gz`](https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.2/bitchord-portable-2.7.2-linux-x86_64.tar.gz) |
 
 > If Windows SmartScreen appears for an unsigned build, choose **More info → Run anyway**.
 
