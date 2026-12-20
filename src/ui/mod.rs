@@ -1647,7 +1647,7 @@ impl App {
         }
         // YTM_UPLOAD=<file> uploads that file as if it had been picked.
         if let Some(f) = std::env::var_os("YTM_UPLOAD") {
-            *app.picked_uploads.lock().unwrap() = Some(vec![f.into()]);
+            *app.picked_uploads.lock().unwrap_or_else(|e| e.into_inner()) = Some(vec![f.into()]);
         }
         // Dev hook: YTM_PROXY_INPUT=<address> opens Settings › Network on Custom with it typed in.
         if let Some(v) = dev_var("YTM_PROXY_INPUT") {
@@ -2254,7 +2254,7 @@ impl eframe::App for App {
         self.request_lyric_extras();
         // Upload: files from the picker. Files dropped on the window are local music:
         // they play from where they are, which is what dropping them in asks for.
-        let picked = self.picked_uploads.lock().unwrap().take().unwrap_or_default();
+        let picked = self.picked_uploads.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !picked.is_empty() {
             self.upload_files(picked);

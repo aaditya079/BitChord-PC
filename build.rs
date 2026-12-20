@@ -31,7 +31,9 @@ fn copy_webview2_loader() {
                 for rel in arch_candidates {
                     let dll = p.join(rel);
                     if dll.exists() {
-                        let _ = std::fs::copy(&dll, target_dir.join("WebView2Loader.dll"));
+                        if let Err(e) = std::fs::copy(&dll, target_dir.join("WebView2Loader.dll")) {
+                            println!("cargo:warning=failed to copy WebView2Loader.dll: {e}");
+                        }
                         return;
                     }
                 }

@@ -68,15 +68,15 @@ pub(super) fn dev_screenshot(ctx: &egui::Context, now: f64) {
             REQUESTED.fetch_add(1, Ordering::Relaxed);
             let c = ctx.clone();
             ctx.request_screenshot(move |img| {
-                FRAMES.lock().unwrap().push((now, img));
+                FRAMES.lock().unwrap_or_else(|e| e.into_inner()).push((now, img));
                 c.request_repaint();
             });
             ctx.request_repaint();
         } else if now < at {
             ctx.request_repaint_after(Duration::from_secs_f64(at - now));
-        } else if FRAMES.lock().unwrap().len() == n {
+        } else if FRAMES.lock().unwrap_or_else(|e| e.into_inner()).len() == n {
             let path = std::path::PathBuf::from(path);
-            let shots = std::mem::take(&mut *FRAMES.lock().unwrap());
+            let shots = std::mem::take(&mut *FRAMES.lock().unwrap_or_else(|e| e.into_inner()));
             DONE.store(true, Ordering::Relaxed);
             std::thread::spawn(move || {
                 let t0 = shots[0].0;
@@ -215,7 +215,7 @@ pub(super) fn dev_probe(ctx: &egui::Context) {
     static LAST: Mutex<Option<egui::Pos2>> = Mutex::new(None);
     let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
     {
-        let mut last = LAST.lock().unwrap();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if *last == Some(p) {
             return;
         }
@@ -236,7 +236,7 @@ pub(super) fn dev_memory(ctx: &egui::Context, now: f64) {
     let Some(every) = dev_var("YTM_MEM").and_then(|v| v.parse::<f64>().ok()) else { return };
     static LAST: Mutex<f64> = Mutex::new(f64::NEG_INFINITY);
     {
-        let mut last = LAST.lock().unwrap();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if now - *last < every {
             ctx.request_repaint_after(Duration::from_secs_f64(every - (now - *last)));
             return;

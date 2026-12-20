@@ -14,7 +14,7 @@ impl App {
         std::thread::spawn(move || {
             let files = rfd::FileDialog::new().set_title("Upload music").add_filter("Audio", UPLOAD_EXTS).pick_files();
             if let Some(files) = files {
-                *slot.lock().unwrap() = Some(files);
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(files);
                 ctx.request_repaint();
             }
         });
@@ -42,7 +42,7 @@ impl App {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
             if let Some(files) = rfd::FileDialog::new().set_title("Add local music").add_filter("Audio", LOCAL_EXTS).pick_files() {
-                *added.lock().unwrap() = Some(crate::local::add(files));
+                *added.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::local::add(files));
                 ctx.request_repaint();
             }
         });
@@ -55,7 +55,7 @@ impl App {
         std::thread::spawn(move || {
             if let Some(dir) = rfd::FileDialog::new().set_title("Add a folder of music").pick_folder() {
                 let count = crate::local::add_folder_recursive(&dir);
-                *added.lock().unwrap() = Some(count);
+                *added.lock().unwrap_or_else(|e| e.into_inner()) = Some(count);
                 ctx.request_repaint();
             }
         });
@@ -75,14 +75,14 @@ impl App {
                     all_files.push(f);
                 }
             }
-            *added.lock().unwrap() = Some(crate::local::add(all_files));
+            *added.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::local::add(all_files));
             ctx.request_repaint();
         });
     }
 
     /// The local-add toast, set by whichever thread finished reading files in.
     pub(super) fn take_local_added(&self) -> Option<usize> {
-        self.local_added.lock().unwrap().take()
+        self.local_added.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     pub(super) fn start_spotify_sign_in(&self, ctx: &egui::Context) {

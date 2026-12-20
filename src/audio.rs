@@ -775,7 +775,7 @@ fn build_seek(mut j: SeekJob, pending: &std::sync::Mutex<Option<SeekJob>>, tx: &
     // asked for meanwhile takes this decoder, which can go anywhere, rather than have it
     // dropped as stale and another built.
     if seekable && decoder.is_ok() {
-        let mut next = pending.lock().unwrap();
+        let mut next = pending.lock().unwrap_or_else(|e| e.into_inner());
         if next.as_ref().is_some_and(|n| n.generation == j.generation && !n.pos.is_zero()) {
             j = next.take().unwrap();
         }
@@ -1510,7 +1510,7 @@ impl Output {
         // which can be just after it reported the error.
         let waited = Instant::now();
         let source = loop {
-            if let Some(source) = self.slot.lock().unwrap().take() {
+            if let Some(source) = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 break source;
             }
             if waited.elapsed() > Duration::from_secs(1) {
@@ -1675,7 +1675,7 @@ impl Drop for Bridge {
                 source.next();
                 self.n += 1;
             }
-            *self.slot.lock().unwrap() = Some(source);
+            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
         }
     }
 }
@@ -2005,18 +2005,18 @@ fn run(
                 if let Some(s) = shared.clone() {
                     // One builder at a time, always for the latest seek: a burst of seeks
                     // (a jam catching up) mustn't pile up threads waiting on the download.
-                    *seek_job.lock().unwrap() = Some(SeekJob { shared: s, pos, live, generation: current, seek: seek_seq });
+                    *seek_job.lock().unwrap_or_else(|e| e.into_inner()) = Some(SeekJob { shared: s, pos, live, generation: current, seek: seek_seq });
                     if !seek_busy.swap(true, Ordering::AcqRel) {
                         let (job, busy, tx, events) = (seek_job.clone(), seek_busy.clone(), tx.clone(), events.clone());
                         std::thread::spawn(move || {
                             loop {
-                                let next = job.lock().unwrap().take();
+                                let next = job.lock().unwrap_or_else(|e| e.into_inner()).take();
                                 match next {
                                     Some(j) => build_seek(j, &job, &tx, &events),
                                     None => {
                                         busy.store(false, Ordering::Release);
                                         // A seek that came in just now finds `busy` already false, or is taken here.
-                                        if job.lock().unwrap().is_none() || busy.swap(true, Ordering::AcqRel) {
+                                        if job.lock().unwrap_or_else(|e| e.into_inner()).is_none() || busy.swap(true, Ordering::AcqRel) {
                                             break;
                                         }
                                     }

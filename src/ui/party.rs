@@ -360,7 +360,7 @@ fn play_when_ready(app: &App) -> bool {
 
 pub fn tick(app: &mut App, ctx: &egui::Context) {
     // An invite lookup that came back.
-    if let Some((code, answer)) = PREVIEWS.lock().unwrap().take() {
+    if let Some((code, answer)) = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()).take() {
         app.party.preview_waiting.remove(&code);
         if let Some(slot) = &mut app.party.preview
             && slot.0 == code
@@ -1263,7 +1263,7 @@ fn look_up(app: &mut App, code_or_link: &str) {
     let b = app.backend.clone();
     app.backend.spawn(async move {
         let answer = party::preview(&http, &base, &code).await;
-        *PREVIEWS.lock().unwrap() = Some((code, answer));
+        *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((code, answer));
         b.wake();
     });
 }

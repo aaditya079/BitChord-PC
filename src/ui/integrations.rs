@@ -255,11 +255,11 @@ impl App {
                         }
                         let service = crate::discord_link::Service::new(&b);
                         let user = service.user_info(&token).await.ok();
-                        *LINK_RESULT.lock().unwrap() = Some(Ok((token, user)));
+                        *LINK_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok((token, user)));
                     }
                     crate::login::Outcome::Cancelled => {}
                     crate::login::Outcome::Failed(e) => {
-                        *LINK_RESULT.lock().unwrap() = Some(Err(e));
+                        *LINK_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(e));
                     }
                     crate::login::Outcome::Cookie(_) => {}
                 }
@@ -271,7 +271,7 @@ impl App {
 
     /// The sign-in window's outcome, if one has landed since last asked.
     pub(super) fn take_discord_link_result(&mut self) -> Option<Result<(String, Option<crate::discord_link::User>), String>> {
-        let r = LINK_RESULT.lock().unwrap().take()?;
+        let r = LINK_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         self.discord_link_busy = false;
         Some(r)
     }
@@ -294,7 +294,7 @@ impl App {
     /// Tell Last.fm what's playing, and scrobble it once it has played half its length
     /// or 4 minutes (songs under 30 s don't count). Runs every frame, like Discord's.
     pub(super) fn sync_lastfm(&mut self) {
-        let result = self.lastfm_result.lock().unwrap().take();
+        let result = self.lastfm_result.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(r) = result {
             match r {
                 Ok(name) => {
@@ -349,7 +349,7 @@ impl App {
         let (busy, result, http, backend) = (self.lastfm_busy.clone(), self.lastfm_result.clone(), self.backend.http(), self.backend.clone());
         self.backend.spawn(async move {
             let r = crate::lastfm::sign_in(&http).await.map_err(|e| format!("{e:#}"));
-            *result.lock().unwrap() = Some(r);
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             busy.store(false, Ordering::Relaxed);
             backend.wake();
         });
@@ -362,7 +362,7 @@ impl App {
     }
 
     pub(super) fn sync_pano(&mut self, ctx: &egui::Context) {
-        let Some(r) = self.pano_result.lock().unwrap().take() else { return };
+        let Some(r) = self.pano_result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         match r {
             Ok(msg) => self.toast(msg),
             Err(msg) => {
@@ -402,14 +402,14 @@ impl App {
             })
             .await
             .unwrap_or_else(|_| Err("Install task failed — opened the Pano Scrobbler GitHub releases page.".to_owned()));
-            *result.lock().unwrap() = Some(outcome);
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
             busy.store(false, Ordering::Relaxed);
             backend.wake();
         });
     }
 
     pub(super) fn sync_listenbrainz(&mut self) {
-        let result = self.listenbrainz_result.lock().unwrap().take();
+        let result = self.listenbrainz_result.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(r) = result {
             match r {
                 Ok(name) => {
@@ -479,7 +479,7 @@ impl App {
         );
         self.backend.spawn(async move {
             let r = crate::listenbrainz::sign_in(&http, &token, &data_dir).await.map_err(|e| format!("{e:#}"));
-            *result.lock().unwrap() = Some(r);
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             busy.store(false, Ordering::Relaxed);
             backend.wake();
         });
@@ -752,7 +752,7 @@ impl App {
             .await;
             match res {
                 Ok(path) => {
-                    *slot.lock().unwrap() = Some((video_id, format!("file://{}", path.display())));
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((video_id, format!("file://{}", path.display())));
                     b.wake();
                 }
                 Err(e) => log::debug!("media cover: {e:#}"),

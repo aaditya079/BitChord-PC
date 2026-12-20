@@ -253,7 +253,7 @@ fn open_thread(st: &mut State, app: &App, id: &str, token: String) {
 /// What came back for a `Req::Comments`, `Req::CommentsPage` or `Req::CommentAction`, by
 /// its tag (`None`: it failed).
 pub fn on_page(tag: &str, page: Option<Value>) {
-    let mut guard = STATE.lock().unwrap();
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = &mut *guard;
     st.pending.remove(tag);
     if let Some(video) = tag.strip_prefix("video:") {
@@ -358,7 +358,7 @@ enum Act {
 /// The panel: the count and Top / Newest, the comment box, then the comments.
 pub fn panel(app: &mut App, ui: &mut Ui) {
     let Some(video) = app.playing_id().map(str::to_owned) else { return };
-    let mut guard = STATE.lock().unwrap();
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = &mut *guard;
     // Another song: its own comments, asked for only now that the panel shows.
     if st.video.as_deref() != Some(video.as_str()) {

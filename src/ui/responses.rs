@@ -47,7 +47,7 @@ impl App {
         for id in due {
             self.load_list(&id, false, true);
         }
-        let cover = self.media_cover.lock().unwrap().take();
+        let cover = self.media_cover.lock().unwrap_or_else(|e| e.into_inner()).take();
         // The listed track's art.
         if let Some((id, file)) = cover
             && self.current().is_some_and(|t| t.id == id)

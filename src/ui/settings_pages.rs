@@ -1,4 +1,4 @@
-﻿//! Settings pages and reusable settings row/control widgets.
+//! Settings pages and reusable settings row/control widgets.
 
 use std::sync::atomic::Ordering;
 
@@ -740,7 +740,7 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let any_running = app.hires_sources.iter().any(|s| {
                 let key = s.trim();
-                !key.is_empty() && app.hires_tests.get(key).is_some_and(|slot| matches!(*slot.lock().unwrap(), Some(None)))
+                !key.is_empty() && app.hires_tests.get(key).is_some_and(|slot| matches!(*slot.lock().unwrap_or_else(|e| e.into_inner()), Some(None)))
             });
             if any_running {
                 ui.spinner();
@@ -752,11 +752,11 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
                         continue;
                     }
                     let slot = app.hires_tests.entry(link.clone()).or_default().clone();
-                    *slot.lock().unwrap() = Some(None);
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
                     let http = app.backend.http();
                     app.backend.spawn(async move {
                         let health = crate::hires::probe_link(&link, &http).await;
-                        *slot.lock().unwrap() = Some(Some((health.good(), health.message().to_owned())));
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some((health.good(), health.message().to_owned())));
                     });
                 }
             }
@@ -894,7 +894,7 @@ fn hires_test_button(app: &mut App, ui: &mut Ui, link: &str) {
         return;
     }
     let slot = app.hires_tests.entry(link.to_owned()).or_default().clone();
-    let state = slot.lock().unwrap().clone();
+    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if matches!(state, Some(None)) {
         ui.add_space(ui.available_width().min(76.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -903,11 +903,11 @@ fn hires_test_button(app: &mut App, ui: &mut Ui, link: &str) {
         return;
     }
     if pill(ui, "Test", None, false).clicked() {
-        *slot.lock().unwrap() = Some(None);
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
         let (slot, http, link) = (slot, app.backend.http(), link.to_owned());
         app.backend.spawn(async move {
             let health = crate::hires::probe_link(&link, &http).await;
-            *slot.lock().unwrap() = Some(Some((health.good(), health.message().to_owned())));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some((health.good(), health.message().to_owned())));
         });
     }
 }
@@ -916,7 +916,7 @@ fn hires_test_button(app: &mut App, ui: &mut Ui, link: &str) {
 /// green when the probe reached a working addon, red when the addon (or the link) is
 /// wrong, dimmed gray while it asks.
 fn hires_test_line(app: &App, ui: &mut Ui, link: &str) {
-    let Some(state) = app.hires_tests.get(link).and_then(|s| s.lock().unwrap().clone()) else { return };
+    let Some(state) = app.hires_tests.get(link).and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone()) else { return };
     let Some((good, msg)) = state else { return };
     let color = if good { theme::GREEN } else { theme::RED };
     let label = if good { msg.to_string() } else { format!("Didn't work: {msg}") };
@@ -1020,22 +1020,22 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     let slot = app.monochrome_test.clone();
-                    let state = slot.lock().unwrap().clone();
+                    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if matches!(state, Some(None)) {
                         ui.add_space(ui.available_width().min(76.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spinner();
                         });
                     } else if pill(ui, "Test", None, false).clicked() {
-                        *slot.lock().unwrap() = Some(None);
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
                         let (slot, http) = (slot, app.backend.http());
                         app.backend.spawn(async move {
                             let (good, msg) = crate::providers::probe_monochrome(&http, crate::providers::MONO_STREAMER).await;
-                            *slot.lock().unwrap() = Some(Some((good, msg)));
+                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some((good, msg)));
                         });
                     }
                 });
-                test_line(ui, &app.monochrome_test.lock().unwrap().clone());
+                test_line(ui, &app.monochrome_test.lock().unwrap_or_else(|e| e.into_inner()).clone());
                 ui.add_space(10.0);
             }
             // JioSaavn's own settings, under its row the same way: its stream quality and
@@ -1059,19 +1059,19 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
                         ui.add_space(4.0);
                     });
                     let slot = app.saavn_test.clone();
-                    let state = slot.lock().unwrap().clone();
+                    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if matches!(state, Some(None)) {
                         ui.spinner();
                     } else if pill(ui, "Test", None, false).clicked() {
-                        *slot.lock().unwrap() = Some(None);
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
                         let (slot, http) = (slot, app.backend.http());
                         app.backend.spawn(async move {
                             let (good, msg) = crate::providers::probe_saavn(&http).await;
-                            *slot.lock().unwrap() = Some(Some((good, msg)));
+                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some((good, msg)));
                         });
                     }
                 });
-                test_line(ui, &app.saavn_test.lock().unwrap().clone());
+                test_line(ui, &app.saavn_test.lock().unwrap_or_else(|e| e.into_inner()).clone());
                 ui.add_space(10.0);
             }
         }
@@ -1117,15 +1117,15 @@ fn settings_provider_add(app: &mut App, ui: &mut Ui) {
             }
             let typed = app.provider_draft.trim().to_owned();
             let slot = app.provider_tests.entry(typed.clone()).or_default().clone();
-            let state = slot.lock().unwrap().clone();
+            let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
             ui.horizontal(|ui| {
                 let running = matches!(state, Some(None));
                 if !typed.is_empty() && !running && pill(ui, "Add", None, true).clicked() {
-                    *slot.lock().unwrap() = Some(None);
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
                     let (slot, http, link) = (slot.clone(), app.backend.http(), typed.clone());
                     app.backend.spawn(async move {
                         let (bitchord, mono) = tokio::join!(crate::hires::probe_link(&link, &http), crate::providers::probe_monochrome(&http, &link));
-                        *slot.lock().unwrap() = Some(Some(ProviderVerdicts { bitchord: Some((bitchord.good(), bitchord.message().to_owned())), mono: Some(mono) }));
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(ProviderVerdicts { bitchord: Some((bitchord.good(), bitchord.message().to_owned())), mono: Some(mono) }));
                     });
                 }
                 if typed.is_empty() {
@@ -1137,14 +1137,14 @@ fn settings_provider_add(app: &mut App, ui: &mut Ui) {
             // Enter in the field adds, the same as the button.
             if resp.lost_focus() {
                 let link = app.provider_draft.trim().to_owned();
-                if !link.is_empty() && !matches!(slot.lock().unwrap().as_ref(), Some(None)) {
-                    let running = matches!(slot.lock().unwrap().as_ref(), Some(None));
+                if !link.is_empty() && !matches!(slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(None)) {
+                    let running = matches!(slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(None));
                     if !running {
-                        *slot.lock().unwrap() = Some(None);
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
                         let (slot, http, link) = (slot, app.backend.http(), link);
                         app.backend.spawn(async move {
                             let (bitchord, mono) = tokio::join!(crate::hires::probe_link(&link, &http), crate::providers::probe_monochrome(&http, &link));
-                            *slot.lock().unwrap() = Some(Some(ProviderVerdicts { bitchord: Some((bitchord.good(), bitchord.message().to_owned())), mono: Some(mono) }));
+                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(ProviderVerdicts { bitchord: Some((bitchord.good(), bitchord.message().to_owned())), mono: Some(mono) }));
                         });
                     }
                 }
@@ -1252,7 +1252,7 @@ fn mono_servers_editor(app: &mut App, ui: &mut Ui) {
                 remove = Some(i);
             }
         });
-        let state = app.mono_tests.get(&link).and_then(|s| s.lock().unwrap().clone());
+        let state = app.mono_tests.get(&link).and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone());
         test_line(ui, &state);
         ui.add_space(6.0);
     }
@@ -1273,7 +1273,7 @@ fn mono_test_button(app: &mut App, ui: &mut Ui, link: &str) {
         return;
     }
     let slot = app.mono_tests.entry(link.to_owned()).or_default().clone();
-    let state = slot.lock().unwrap().clone();
+    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if matches!(state, Some(None)) {
         ui.add_space(ui.available_width().min(76.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1282,11 +1282,11 @@ fn mono_test_button(app: &mut App, ui: &mut Ui, link: &str) {
         return;
     }
     if pill(ui, "Test", None, false).clicked() {
-        *slot.lock().unwrap() = Some(None);
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
         let (slot, http, link) = (slot, app.backend.http(), link.to_owned());
         app.backend.spawn(async move {
             let (good, msg) = crate::providers::probe_monochrome(&http, &link).await;
-            *slot.lock().unwrap() = Some(Some((good, msg)));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some((good, msg)));
         });
     }
 }
@@ -2089,7 +2089,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             app.listenbrainz_sign_out();
         }
         divider(ui);
-        let sub_state = app.subsonic_status.lock().unwrap().clone();
+        let sub_state = app.subsonic_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let sub_desc = match &sub_state {
             Some(Ok(msg)) => msg.clone(),
             Some(Err(e)) => format!("Error: {e}"),
@@ -2102,7 +2102,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
                 let http = app.backend.http();
                 app.backend.spawn(async move {
                     let res = crate::subsonic::ping(&http, &cfg).await.map_err(|e| e.to_string());
-                    *slot.lock().unwrap() = Some(res);
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
                 });
             }
         });
@@ -2115,7 +2115,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
         }
         divider(ui);
-        let (scanning, devices) = app.cast_devices.lock().unwrap().clone();
+        let (scanning, devices) = app.cast_devices.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let cast_desc = if scanning {
             "Scanning local network for Chromecast & AirPlay receivers…".to_owned()
         } else if devices.is_empty() {
@@ -2128,12 +2128,12 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
                 ui.spinner();
             } else if pill(ui, "Scan LAN", None, false).clicked() {
                 let slot = app.cast_devices.clone();
-                slot.lock().unwrap().0 = true;
+                slot.lock().unwrap_or_else(|e| e.into_inner()).0 = true;
                 std::thread::Builder::new()
                     .name("bitchord-cast-scan".into())
                     .spawn(move || {
                         let found = crate::cast::discover(std::time::Duration::from_secs(2));
-                        *slot.lock().unwrap() = (false, found);
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = (false, found);
                     })
                     .ok();
             }
@@ -2164,7 +2164,7 @@ fn network(app: &mut App, ui: &mut Ui) {
     });
     if let Some(s) = pick {
         app.proxy_error = None;
-        *app.proxy_test.lock().unwrap() = None;
+        *app.proxy_test.lock().unwrap_or_else(|e| e.into_inner()) = None;
         app.proxy_mode = s.clone();
         // System and Off take effect as picked; a custom address once it's saved.
         if !matches!(s, Setting::Custom(_)) {
@@ -2228,7 +2228,7 @@ fn network(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
     }
     divider(ui);
-    let result = app.proxy_test.lock().unwrap().clone();
+    let result = app.proxy_test.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let desc = match &result {
         Some(Some((_, msg))) => msg.clone(),
         Some(None) => "Checking…".to_owned(),
@@ -2243,13 +2243,13 @@ fn network(app: &mut App, ui: &mut Ui) {
                 other => other.clone(),
             };
             let (slot, b) = (app.proxy_test.clone(), app.backend.clone());
-            *slot.lock().unwrap() = Some(None);
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
             app.backend.spawn(async move {
                 let out = match proxy::test(&s).await {
                     Ok(t) => (true, format!("Working: YouTube Music answered in {} ms.", t.as_millis())),
                     Err(e) => (false, format!("Didn't connect: {e:#}")),
                 };
-                *slot.lock().unwrap() = Some(Some(out));
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(out));
                 b.wake();
             });
         }
