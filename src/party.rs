@@ -1499,13 +1499,15 @@ mod tests {
         state.playback.is_playing = true;
         state.playback.position_ms = 40_000;
         state.playback.anchor_ms = now_ms() - 5_000;
-        assert_eq!(position_now(&state, 0), Some(45_000));
+        let pos = position_now(&state, 0).expect("playing position");
+        assert!((45_000..=45_100).contains(&pos), "expected ~45_000ms, got {pos}");
         state.playback.position_ms = 99_000;
         state.playback.anchor_ms = now_ms() - 5_000;
         assert_eq!(position_now(&state, 0), Some(100_000));
         // The scheduled instant is in the future: the lead is what's left of it.
         state.playback.anchor_ms = now_ms() + 3_000;
-        assert_eq!(ms_until_start(&state, 0), 3_000);
+        let lead = ms_until_start(&state, 0);
+        assert!((2_900..=3_000).contains(&lead), "expected ~3_000ms, got {lead}");
         state.playback.is_playing = false;
         assert_eq!(ms_until_start(&state, 0), 0);
     }
