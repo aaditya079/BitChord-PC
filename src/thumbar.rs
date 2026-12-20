@@ -38,8 +38,11 @@ pub fn poll() -> Option<Action> {
 #[cfg(not(windows))]
 pub fn detach_owner_window(_title: &str) {}
 
+#[cfg(not(windows))]
+pub fn configure_overlay_window(_title: &str) {}
+
 #[cfg(windows)]
-pub use imp::{detach_owner_window, poll, set_hwnd, update};
+pub use imp::{configure_overlay_window, detach_owner_window, poll, set_hwnd, update};
 
 #[cfg(windows)]
 mod imp {
@@ -47,8 +50,11 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMSBT_NONE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
         ReleaseDC,
@@ -57,15 +63,19 @@ mod imp {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList3, SetWindowSubclass, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED,
         THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, FindWindowW, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowThreadProcessId,
-        HICON, HWND_TOPMOST, ICONINFO, IsWindow, IsWindowVisible, RegisterWindowMessageW, SW_SHOWNOACTIVATE,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        WM_COMMAND, WM_POWERBROADCAST,
+        CreateIconIndirect, DestroyIcon, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetWindowLongPtrW,
+        GetWindowRect, GetWindowThreadProcessId, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IsWindow, IsWindowVisible,
+        RegisterWindowMessageW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND, WM_ERASEBKGND,
+        WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WS_CAPTION, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows::core::w;
 
@@ -77,6 +87,7 @@ mod imp {
     const ID_NEXT: u32 = 3;
     const ID_REPEAT: u32 = 4;
     const SUBCLASS_ID: usize = 0xB17C_0001;
+    const OVERLAY_SUBCLASS_ID: usize = 0xB17C_0002;
     const ICON_SIZE: i32 = 32;
 
     static WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -116,51 +127,24 @@ mod imp {
         QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
     }
 
-    /// Detaches an `eframe` secondary viewport from the main window (`GWLP_HWNDPARENT = 0`)
-    /// so Windows does not hide floating lyrics or tray popups when the main window minimizes,
-    /// and configures DWM for per-pixel alpha transparency without a system backdrop.
-    pub fn detach_owner_window(title: &str) {
-        static CONFIGURED_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+    unsafe fn find_own_window(title: &str) -> Option<HWND> {
         let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = unsafe { FindWindowW(None, windows::core::PCWSTR(wide.as_ptr())) }.ok()?;
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
         unsafe {
-            let Ok(hwnd) = FindWindowW(None, windows::core::PCWSTR(wide.as_ptr())) else {
-                return;
-            };
-            if hwnd.0.is_null() {
-                return;
-            }
-            let mut pid = 0u32;
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if pid != GetCurrentProcessId() {
-                return;
+                return None;
             }
-            let raw = hwnd.0 as isize;
-            let first_time = {
-                let mut seen = CONFIGURED_HWNDS.lock().unwrap_or_else(|e| e.into_inner());
-                seen.retain(|&h| IsWindow(Some(HWND(h as *mut std::ffi::c_void))).as_bool());
-                if seen.contains(&raw) {
-                    false
-                } else {
-                    seen.push(raw);
-                    true
-                }
-            };
-            if first_time {
-                let backdrop = DWMSBT_NONE.0;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&raw const backdrop).cast(),
-                    size_of::<i32>() as u32,
-                );
-                let margins = MARGINS {
-                    cxLeftWidth: -1,
-                    cxRightWidth: -1,
-                    cyTopHeight: -1,
-                    cyBottomHeight: -1,
-                };
-                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-            }
+        }
+        Some(hwnd)
+    }
+
+    unsafe fn ensure_detached_topmost(hwnd: HWND) {
+        unsafe {
             let detached = GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) == 0;
             let visible = IsWindowVisible(hwnd).as_bool();
             if !detached {
@@ -179,6 +163,168 @@ mod imp {
                 );
             }
         }
+    }
+
+    unsafe fn apply_transparent_dwm(hwnd: HWND) {
+        unsafe {
+            let backdrop = DWMSBT_NONE.0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const backdrop).cast(),
+                size_of::<i32>() as u32,
+            );
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        }
+    }
+
+    /// Detaches an `eframe` secondary viewport from the main window (`GWLP_HWNDPARENT = 0`)
+    /// so Windows does not hide floating lyrics or tray popups when the main window minimizes,
+    /// and configures DWM for per-pixel alpha transparency without a system backdrop.
+    pub fn detach_owner_window(title: &str) {
+        static CONFIGURED_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+        unsafe {
+            let Some(hwnd) = find_own_window(title) else {
+                return;
+            };
+            let raw = hwnd.0 as isize;
+            let first_time = {
+                let mut seen = CONFIGURED_HWNDS.lock().unwrap_or_else(|e| e.into_inner());
+                seen.retain(|&h| IsWindow(Some(HWND(h as *mut std::ffi::c_void))).as_bool());
+                if seen.contains(&raw) {
+                    false
+                } else {
+                    seen.push(raw);
+                    true
+                }
+            };
+            if first_time {
+                apply_transparent_dwm(hwnd);
+            }
+            ensure_detached_topmost(hwnd);
+        }
+    }
+
+    /// Configures a frameless translucent overlay window (such as `BitChord Lyrics`):
+    /// detaches owner, strips native caption/min/max/sysmenu styles, disables DWM
+    /// rounded corners and border, and subclasses `WM_NCCALCSIZE` / `WM_NCHITTEST`
+    /// so there are no native caption buttons or dark frame while 8px edge/corner
+    /// resizing still works natively.
+    pub fn configure_overlay_window(title: &str) {
+        static OVERLAY_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+        unsafe {
+            let Some(hwnd) = find_own_window(title) else {
+                return;
+            };
+            let raw = hwnd.0 as isize;
+            let first_time = {
+                let mut seen = OVERLAY_HWNDS.lock().unwrap_or_else(|e| e.into_inner());
+                seen.retain(|&h| IsWindow(Some(HWND(h as *mut std::ffi::c_void))).as_bool());
+                if seen.contains(&raw) {
+                    false
+                } else {
+                    seen.push(raw);
+                    true
+                }
+            };
+
+            let strip_mask = WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let new_style = (style & !strip_mask) | WS_POPUP.0 | WS_THICKFRAME.0;
+            let style_changed = new_style != style;
+            if style_changed {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, new_style as isize);
+            }
+
+            if first_time {
+                apply_transparent_dwm(hwnd);
+                let corner = DWMWCP_DONOTROUND.0;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const corner).cast(),
+                    size_of::<i32>() as u32,
+                );
+                let border_none: u32 = DWMWA_COLOR_NONE;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR,
+                    (&raw const border_none).cast(),
+                    size_of::<u32>() as u32,
+                );
+                let _ = SetWindowSubclass(hwnd, Some(overlay_subclass_proc), OVERLAY_SUBCLASS_ID, 0);
+            }
+
+            if first_time || style_changed {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+
+            ensure_detached_topmost(hwnd);
+        }
+    }
+
+    unsafe extern "system" fn overlay_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+            return LRESULT(0);
+        }
+        if msg == WM_ERASEBKGND {
+            return LRESULT(1);
+        }
+        if msg == WM_NCHITTEST {
+            unsafe {
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+                    return LRESULT(HTTRANSPARENT as isize);
+                }
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+                    let border = (8 * dpi + 48) / 96;
+                    let left = x < rect.left + border;
+                    let right = x >= rect.right - border;
+                    let top = y < rect.top + border;
+                    let bottom = y >= rect.bottom - border;
+                    let hit = match (left, right, top, bottom) {
+                        (true, _, true, _) => Some(HTTOPLEFT),
+                        (_, true, true, _) => Some(HTTOPRIGHT),
+                        (true, _, _, true) => Some(HTBOTTOMLEFT),
+                        (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                        (true, _, _, _) => Some(HTLEFT),
+                        (_, true, _, _) => Some(HTRIGHT),
+                        (_, _, true, _) => Some(HTTOP),
+                        (_, _, _, true) => Some(HTBOTTOM),
+                        _ => None,
+                    };
+                    if let Some(code) = hit {
+                        return LRESULT(code as isize);
+                    }
+                }
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
     fn push_action(a: Action) {

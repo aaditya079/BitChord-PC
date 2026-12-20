@@ -1570,39 +1570,66 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         let desc = "Tried in this order. Switch one off to skip it; the toolbar under the lyrics picks a different one for a single song.";
         let names = app.lyric_prefs.order.iter().map(|(p, _)| p.name()).collect::<Vec<_>>().join(" ");
         if filter_show(ui, &format!("Lyrics sources {desc} {names} order arrows")) {
-            setting_row_shown(ui, "Lyrics sources", Some(desc), 210.0, |_| {});
-            let n = app.lyric_prefs.order.len();
-            let mut swap: Option<(usize, usize)> = None;
-            for (i, entry) in app.lyric_prefs.order.iter_mut().enumerate() {
-                let (p, on) = *entry;
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-                let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                let mut enabled = on;
-                if toggle(&mut row, &mut enabled, p.name()).changed() {
-                    entry.1 = enabled;
-                }
-                row.add_space(10.0);
-                let kind = match p.sync() {
-                    crate::lyrics::SyncKind::Syllable => "syllable",
-                    crate::lyrics::SyncKind::Word => "word",
-                    crate::lyrics::SyncKind::Line => "line",
-                    crate::lyrics::SyncKind::Unsynced => "plain",
-                };
-                row.label(egui::RichText::new(p.name()).font(theme::semibold(13.5)).color(if on { theme::text() } else { theme::text_dim() }));
-                row.label(egui::RichText::new(kind).font(theme::regular(12.0)).color(theme::text_dim()));
-                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(i + 1 < n, egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text("Lower").clicked() {
-                        swap = Some((i, i + 1));
-                    }
-                    if ui.add_enabled(i > 0, egui::Button::new("↑").min_size(vec2(28.0, 24.0))).on_hover_text("Higher").clicked() {
-                        swap = Some((i, i - 1));
-                    }
+            let open_id = egui::Id::unique("lyrics_sources_open");
+            let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+            let query = app.settings_search.trim().to_lowercase();
+            let search_matches_source = !query.is_empty()
+                && app.lyric_prefs.order.iter().any(|(p, _)| {
+                    let name = p.name().to_lowercase();
+                    query.split_whitespace().any(|w| name.contains(w))
                 });
+            let show_list = open || search_matches_source;
+            let total = app.lyric_prefs.order.len();
+            let enabled_count = app.lyric_prefs.order.iter().filter(|(_, on)| *on).count();
+            let summary = format!("{enabled_count} / {total} enabled");
+
+            setting_row_shown(ui, "Lyrics sources", Some(desc), 210.0, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(vec2(175.0, 36.0), Sense::click());
+                let resp = widgets::named(resp, "Lyrics sources").on_hover_cursor(egui::CursorIcon::PointingHand);
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || show_list, 0.12);
+                ui.painter().rect_filled(rect, 10.0, theme::glass(0.08 + 0.05 * h));
+                widgets::text_at(ui, pos2(rect.left() + 14.0, rect.center().y - 9.0), &summary, theme::regular(14.0), theme::text(), rect.width() - 44.0);
+                let glyph = if show_list { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
+                widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+                if resp.clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_temp(open_id, open));
+                }
+            });
+            if show_list {
+                let n = app.lyric_prefs.order.len();
+                let mut swap: Option<(usize, usize)> = None;
+                for (i, entry) in app.lyric_prefs.order.iter_mut().enumerate() {
+                    let (p, on) = *entry;
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+                    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    let mut enabled = on;
+                    if toggle(&mut row, &mut enabled, p.name()).changed() {
+                        entry.1 = enabled;
+                    }
+                    row.add_space(10.0);
+                    let kind = match p.sync() {
+                        crate::lyrics::SyncKind::Syllable => "syllable",
+                        crate::lyrics::SyncKind::Word => "word",
+                        crate::lyrics::SyncKind::Line => "line",
+                        crate::lyrics::SyncKind::Unsynced => "plain",
+                    };
+                    row.label(egui::RichText::new(p.name()).font(theme::semibold(13.5)).color(if on { theme::text() } else { theme::text_dim() }));
+                    row.label(egui::RichText::new(kind).font(theme::regular(12.0)).color(theme::text_dim()));
+                    row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(i + 1 < n, egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text("Lower").clicked() {
+                            swap = Some((i, i + 1));
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("↑").min_size(vec2(28.0, 24.0))).on_hover_text("Higher").clicked() {
+                            swap = Some((i, i - 1));
+                        }
+                    });
+                }
+                if let Some((a, b)) = swap {
+                    app.lyric_prefs.order.swap(a, b);
+                }
+                ui.add_space(6.0);
             }
-            if let Some((a, b)) = swap {
-                app.lyric_prefs.order.swap(a, b);
-            }
-            ui.add_space(6.0);
         }
     });
 }

@@ -462,11 +462,25 @@ pub struct MobileSnapshot {
 }
 
 pub enum MobileEvent {
+    Connected(String),
     Load(LoadPayload),
     Control(ControlPayload),
     Release { stop: bool },
     Favorite { id: String, liked: bool },
     Toast(String),
+}
+
+/// Normalize wire control action aliases to their canonical name.
+pub fn canonical_action(action: &str) -> &str {
+    match action {
+        "togglePlay" => "toggle",
+        "previous" => "prev",
+        "setVolume" => "volume",
+        "cycleRepeat" => "repeat",
+        "toggleShuffle" => "shuffle",
+        "like" => "favorite",
+        other => other,
+    }
 }
 
 enum Cmd {
@@ -798,6 +812,7 @@ async fn run_manager(
     let mut active: Option<ActiveLink> = None;
     let mut pairing: Option<PairingView> = None;
     let mut remote_id: Option<String> = None;
+    let mut pc_playing = false;
     let mut last_auto_dial: HashMap<String, Instant> = HashMap::new();
     let mut last_gw_probe = Instant::now() - Duration::from_secs(60);
 
@@ -924,6 +939,7 @@ async fn run_manager(
                                     shuffle: load.shuffle,
                                 });
                                 remote_id = Some(device_id);
+                                pc_playing = false;
                                 push_snap(&devices, &active, &pairing, &remote_id);
                             }
                         }
@@ -937,7 +953,7 @@ async fn run_manager(
                         Cmd::SendControl(c) => {
                             if let Some(act) = &active {
                                 let _ = act.out_tx.send(SessionMsg::Control {
-                                    action: c.action,
+                                    action: canonical_action(&c.action).to_owned(),
                                     position_ms: c.position_ms,
                                     id: c.id,
                                     index: c.index,
@@ -949,6 +965,9 @@ async fn run_manager(
                             }
                         }
                         Cmd::PublishState(st) => {
+                            if remote_id.is_none() {
+                                pc_playing = st.playing;
+                            }
                             if let Some(act) = &active && remote_id.is_none() {
                                 let _ = act.out_tx.send(SessionMsg::State {
                                     active: st.active,
@@ -1002,16 +1021,23 @@ async fn run_manager(
                         entry.name = name.clone();
                         entry.paired = true;
                         entry.connected = true;
+                        let connected_id = id.clone();
                         active = Some(ActiveLink { device_id: id, out_tx });
                         pairing = None;
-                        let _ = event_tx.send(MobileEvent::Toast(format!("Connected to {name}")));
                         push_snap(&devices, &active, &pairing, &remote_id);
+                        let _ = event_tx.send(MobileEvent::Connected(connected_id));
+                        let _ = event_tx.send(MobileEvent::Toast(format!("Connected to {name}")));
                     }
                     LinkEvt::Msg { id, msg } => {
                         match msg {
                             SessionMsg::State { active: a, playing, buffering, ended, track, position_ms, duration_ms, volume, repeat, shuffle, rate } => {
                                 if let Some(d) = devices.get_mut(&id) {
                                     d.state = Some(PhoneState { active: a, playing, buffering, ended, track, position_ms, duration_ms, volume, repeat, shuffle, rate });
+                                }
+                                if a && playing && remote_id.is_none() && !pc_playing {
+                                    remote_id = Some(id.clone());
+                                } else if !a && remote_id.as_deref() == Some(id.as_str()) {
+                                    remote_id = None;
                                 }
                                 push_snap(&devices, &active, &pairing, &remote_id);
                             }
@@ -1027,7 +1053,16 @@ async fn run_manager(
                                 push_snap(&devices, &active, &pairing, &remote_id);
                             }
                             SessionMsg::Control { action, position_ms, id: cid, index, volume, repeat, shuffle, autoplay } => {
-                                let _ = event_tx.send(MobileEvent::Control(ControlPayload { action, position_ms, id: cid, index, volume, repeat, shuffle, autoplay }));
+                                let _ = event_tx.send(MobileEvent::Control(ControlPayload {
+                                    action: canonical_action(&action).to_owned(),
+                                    position_ms,
+                                    id: cid,
+                                    index,
+                                    volume,
+                                    repeat,
+                                    shuffle,
+                                    autoplay,
+                                }));
                             }
                             SessionMsg::Release { stop } => {
                                 if remote_id.as_deref() == Some(id.as_str()) {

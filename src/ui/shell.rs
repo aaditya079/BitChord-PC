@@ -891,6 +891,68 @@ fn paint_dock_lyrics_pill(app: &mut App, ui: &mut Ui, cap: Rect) {
     }
 }
 
+/// Crisp vector Devices / Connect icon (monitor + overlapping phone on a 24-unit grid),
+/// matching the Spotify Connect look without needing an extra glyph in the font subset.
+fn devices_icon(ui: &Ui, center: Pos2, size: f32, color: Color32) {
+    let unit = size / 24.0;
+    let at = |x: f32, y: f32| center + vec2(x - 12.0, y - 12.0) * unit;
+    let stroke = egui::Stroke::new(1.85 * unit, color);
+    let painter = ui.painter();
+    // Monitor frame (open at bottom-right where the phone sits)
+    let mon = egui::epaint::PathShape::line(
+        vec![
+            at(13.0, 17.0),
+            at(3.0, 17.0),
+            at(2.2, 16.2),
+            at(2.2, 5.2),
+            at(3.0, 4.4),
+            at(19.0, 4.4),
+            at(19.8, 5.2),
+            at(19.8, 9.0),
+        ],
+        stroke,
+    );
+    painter.add(egui::Shape::Path(mon));
+    // Monitor stand
+    painter.line_segment([at(10.0, 17.0), at(10.0, 20.5)], stroke);
+    painter.line_segment([at(7.0, 20.5), at(12.5, 20.5)], stroke);
+    // Phone rounded rect on right
+    let phone_r = Rect::from_min_max(at(15.2, 10.5), at(21.6, 20.8));
+    painter.rect_stroke(phone_r, 1.8 * unit, stroke, egui::StrokeKind::Middle);
+    // Small speaker/home dot at bottom of phone
+    painter.circle_filled(at(18.4, 18.6), 0.7 * unit, color);
+}
+
+/// Compact clickable pill above the dock showing which remote device is playing.
+fn paint_dock_remote_badge(app: &mut App, ui: &mut Ui, cap: Rect, phone_name: &str, accent: Color32) {
+    let label = format!("Listening on {phone_name}");
+    let font = theme::semibold(11.5);
+    let galley = widgets::galley(ui, &label, font, accent, (cap.width() * 0.6).max(120.0));
+    let pill_w = galley.size().x + 34.0;
+    let pill_h = 24.0;
+    let pill_rect = Rect::from_min_size(pos2(cap.right() - pill_w - 14.0, cap.top() - pill_h - 8.0), vec2(pill_w, pill_h));
+    let resp = ui
+        .interact(pill_rect, ui.scope_id().with("dock-remote-badge"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Click to manage Connect devices");
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let bg = theme::panel(if app.disable_blur { 0.94 } else { 0.82 + 0.08 * h });
+    widgets::soft_shadow(ui, pill_rect, pill_h / 2.0, 6.0, 0.22);
+    ui.painter().rect_filled(pill_rect, pill_h / 2.0, bg);
+    ui.painter().rect_stroke(
+        pill_rect,
+        pill_h / 2.0,
+        egui::Stroke::new(1.0, theme::with_alpha(accent, 0.45 + 0.25 * h)),
+        egui::StrokeKind::Inside,
+    );
+    devices_icon(ui, pos2(pill_rect.left() + 13.0, pill_rect.center().y), 13.0, accent);
+    let text_pos = pos2(pill_rect.left() + 24.0, pill_rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(text_pos, galley, accent);
+    if resp.clicked() {
+        app.dialog = Some(super::Dialog::Connect);
+    }
+}
+
 /// Floating Glass Player Dock over the bottom of the window: transport on the left,
 /// artwork + title + seek bar in the middle, and likes / lyrics / queue / volume on the right.
 pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rect) {
@@ -918,26 +980,56 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     let fill = theme::panel(if app.disable_blur { 0.96 } else { 0.86 });
     ui.painter().rect_filled(cap, DOCK_H / 2.0, fill);
     ui.painter().rect_stroke(cap, DOCK_H / 2.0, egui::Stroke::new(1.0, theme::glass(0.2)), egui::StrokeKind::Inside);
-    if frosted && app.dock_lyrics_pill {
+
+    let mc_snap = app.mobile_connect.as_ref().map(|mc| mc.snapshot());
+    let mc_connected = mc_snap.as_ref().is_some_and(|s| s.active_id.is_some());
+    let remote_phone = mc_snap.as_ref().and_then(|s| {
+        let rid = s.remote_id.as_deref()?;
+        s.devices.iter().find(|d| d.id == rid).cloned()
+    });
+    let is_remote = remote_phone.is_some();
+    let remote_state = remote_phone.as_ref().and_then(|d| d.state.as_ref());
+
+    if frosted && app.dock_lyrics_pill && !is_remote {
         paint_dock_lyrics_pill(app, ui, cap);
+    }
+    if frosted && let Some(phone) = &remote_phone {
+        paint_dock_remote_badge(app, ui, cap, &phone.name, accent);
     }
 
     let status = app.audio.status.clone();
     // An Automix handoff keeps the outgoing song on this strip until the next one is
     // the louder of the two.
-    let hold = app.mix_hold().map(|h| (h.total, h.mix, app.mix_hold_pos(h)));
-    let track = match &hold {
-        Some(_) => app.shown().cloned(),
-        None => app.current().cloned(),
+    let hold = if is_remote {
+        None
+    } else {
+        app.mix_hold().map(|h| (h.total, h.mix, app.mix_hold_pos(h)))
+    };
+    let track = if is_remote {
+        remote_state.and_then(|st| st.track.as_ref()).map(App::connect_to_track)
+    } else {
+        match &hold {
+            Some(_) => app.shown().cloned(),
+            None => app.current().cloned(),
+        }
     };
     let enabled = track.is_some();
-    let playing = app.playing();
+    let playing = if is_remote {
+        remote_state.is_some_and(|st| st.playing)
+    } else {
+        app.playing()
+    };
+    let buffering = if is_remote {
+        remote_state.and_then(|st| st.buffering).unwrap_or(false)
+    } else {
+        app.buffering
+    };
     let cy = cap.center().y;
     let narrow = cap.width() < 550.0;
     let pad = 16.0;
     let run_w = if narrow { 112.0 } else { 184.0 };
-    // The speed button, when shown, takes a slot of its own at the right end.
-    let right_w = if app.tempo_on { 165.0 } else { 132.0 };
+    // The Devices button takes a slot; the speed button, when shown, takes one more.
+    let right_w = if app.tempo_on { 198.0 } else { 165.0 };
     let run_l = cap.left() + pad;
     let right_l = cap.right() - pad - right_w;
     let lcd_l = run_l + run_w + 8.0;
@@ -971,25 +1063,55 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     };
     let mid = run_l + (run_w - 8.0) / 2.0;
     if !narrow {
-        let on = app.queue.shuffled();
+        let on = remote_state.map_or_else(|| app.queue.shuffled(), |st| st.shuffle);
         let r = tbtn(ui, run_l + 14.0, "shuffle", if on { "Restore original order" } else { "Shuffle up next" });
         let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
-        glyphs::draw(ui, r.rect.center(), 28.0, glyphs::SHUFFLE, if on { app.accent_color() } else { ink(h) });
+        glyphs::draw(ui, r.rect.center(), 28.0, glyphs::SHUFFLE, if on { accent } else { ink(h) });
         if r.clicked() {
-            app.shuffle_toggle();
+            if is_remote {
+                if let Some(mc) = &app.mobile_connect {
+                    mc.send_control(crate::mobile_connect::ControlPayload {
+                        action: "shuffle".into(),
+                        position_ms: None,
+                        id: None,
+                        index: None,
+                        volume: None,
+                        repeat: None,
+                        shuffle: None,
+                        autoplay: None,
+                    });
+                }
+            } else {
+                app.shuffle_toggle();
+            }
         }
     }
     let r = tbtn(ui, mid - 33.0, "prev", "Previous");
     let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
     glyphs::draw(ui, r.rect.center(), 26.0, glyphs::PREVIOUS, ink(h));
     if r.clicked() && enabled {
-        app.prev();
+        if is_remote {
+            if let Some(mc) = &app.mobile_connect {
+                mc.send_control(crate::mobile_connect::ControlPayload {
+                    action: "prev".into(),
+                    position_ms: None,
+                    id: None,
+                    index: None,
+                    volume: None,
+                    repeat: None,
+                    shuffle: None,
+                    autoplay: None,
+                });
+            }
+        } else {
+            app.prev();
+        }
     }
     let r = tbtn(ui, mid, "play", if playing { "Pause" } else { "Play" });
     let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
     let c = r.rect.center();
-    let morph = theme::anim_bool(&ctx, "bar-play-morph", playing || app.buffering, 0.18);
-    if app.buffering {
+    let morph = theme::anim_bool(&ctx, "bar-play-morph", playing || buffering, 0.18);
+    if buffering {
         let a = now as f32 * 6.0;
         let pts: Vec<Pos2> = (0..16).map(|i| c + vec2((a + i as f32 * 0.24).cos(), (a + i as f32 * 0.24).sin()) * 8.0).collect();
         ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(2.2, ink(0.6)))));
@@ -1006,16 +1128,54 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         }
     }
     if r.clicked() && enabled {
-        app.toggle();
+        if is_remote {
+            if let Some(mc) = &app.mobile_connect {
+                mc.send_control(crate::mobile_connect::ControlPayload {
+                    action: "toggle".into(),
+                    position_ms: None,
+                    id: None,
+                    index: None,
+                    volume: None,
+                    repeat: None,
+                    shuffle: None,
+                    autoplay: None,
+                });
+            }
+        } else {
+            app.toggle();
+        }
     }
     let r = tbtn(ui, mid + 33.0, "next", "Next");
     let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
     glyphs::draw(ui, r.rect.center(), 26.0, glyphs::NEXT, ink(h));
     if r.clicked() && enabled {
-        app.next();
+        if is_remote {
+            if let Some(mc) = &app.mobile_connect {
+                mc.send_control(crate::mobile_connect::ControlPayload {
+                    action: "next".into(),
+                    position_ms: None,
+                    id: None,
+                    index: None,
+                    volume: None,
+                    repeat: None,
+                    shuffle: None,
+                    autoplay: None,
+                });
+            }
+        } else {
+            app.next();
+        }
     }
     if !narrow {
-        let (glyph, on) = match app.queue.repeat {
+        let repeat_mode = match remote_state {
+            Some(st) => match st.repeat {
+                crate::mobile_connect::RepeatMode::Off => Repeat::Off,
+                crate::mobile_connect::RepeatMode::All => Repeat::All,
+                crate::mobile_connect::RepeatMode::One => Repeat::One,
+            },
+            None => app.queue.repeat,
+        };
+        let (glyph, on) = match repeat_mode {
             Repeat::Off => (glyphs::REPEAT, false),
             Repeat::All => (glyphs::REPEAT, true),
             Repeat::One => (glyphs::REPEAT_ONE, true),
@@ -1024,37 +1184,64 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
         glyphs::draw(ui, r.rect.center(), 28.0, glyph, if on { accent } else { ink(h) });
         if r.clicked() {
-            app.queue.repeat = match app.queue.repeat {
-                Repeat::Off => Repeat::All,
-                Repeat::All => Repeat::One,
-                Repeat::One => Repeat::Off,
-            };
+            if is_remote {
+                if let Some(mc) = &app.mobile_connect {
+                    mc.send_control(crate::mobile_connect::ControlPayload {
+                        action: "repeat".into(),
+                        position_ms: None,
+                        id: None,
+                        index: None,
+                        volume: None,
+                        repeat: None,
+                        shuffle: None,
+                        autoplay: None,
+                    });
+                }
+            } else {
+                app.queue.repeat = match app.queue.repeat {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                };
+            }
         }
     }
 
     // Seek: a thin line under the sleeve and titles, thicker while it has the pointer.
     let held = hold.is_some();
-    let (total, mix) = match &hold {
-        Some((total, mix, _)) => (*total, *mix),
-        None => {
-            let total = status
-                .duration()
-                .map(|d| d.as_secs_f32())
-                .or(track.as_ref().and_then(|t| t.duration).map(|d| d as f32))
-                .unwrap_or(0.0);
-            let next = app.queue.upcoming().is_some() || app.autoplay;
-            let mix = match (total > 0.0, next, app.queue.repeat) {
-                (true, true, repeat) if repeat != Repeat::One => {
-                    status.mix_secs(status.duration().or_else(|| track.as_ref().and_then(|t| t.duration).map(|s| std::time::Duration::from_secs(s as u64)))).min(total * 0.5)
-                }
-                _ => 0.0,
-            };
-            (total, mix)
+    let (total, mix) = if is_remote {
+        let total = remote_state
+            .map(|st| st.duration_ms as f32 / 1000.0)
+            .or_else(|| track.as_ref().and_then(|t| t.duration).map(|d| d as f32))
+            .unwrap_or(0.0);
+        (total, 0.0)
+    } else {
+        match &hold {
+            Some((total, mix, _)) => (*total, *mix),
+            None => {
+                let total = status
+                    .duration()
+                    .map(|d| d.as_secs_f32())
+                    .or(track.as_ref().and_then(|t| t.duration).map(|d| d as f32))
+                    .unwrap_or(0.0);
+                let next = app.queue.upcoming().is_some() || app.autoplay;
+                let mix = match (total > 0.0, next, app.queue.repeat) {
+                    (true, true, repeat) if repeat != Repeat::One => {
+                        status.mix_secs(status.duration().or_else(|| track.as_ref().and_then(|t| t.duration).map(|s| std::time::Duration::from_secs(s as u64)))).min(total * 0.5)
+                    }
+                    _ => 0.0,
+                };
+                (total, mix)
+            }
         }
     };
-    let smooth = match &hold {
-        Some((_, _, pos)) => *pos,
-        None => status.position_smooth().as_secs_f32(),
+    let smooth = if is_remote {
+        remote_state.map(|st| st.position_ms as f32 / 1000.0).unwrap_or(0.0)
+    } else {
+        match &hold {
+            Some((_, _, pos)) => *pos,
+            None => status.position_smooth().as_secs_f32(),
+        }
     };
     let pos = app.seek_drag.unwrap_or(smooth).min(total.max(0.0));
     let seek_hit = Rect::from_min_max(pos2(text_l, cap.bottom() - 13.0), pos2(text_r, cap.bottom() - 2.0));
@@ -1181,13 +1368,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         ui.painter().galley(right_pos, g, time_col);
     }
 
-    // Right: favourite, lyrics, up next, speed, volume. Hovering the volume slides a
-    // slider over the other three, as in the reference.
-    let vol = app.audio.volume();
+    // Right: favourite, lyrics, up next, devices, (speed), volume. Hovering the volume slides a
+    // slider over the other buttons, as in the reference.
+    let vol = remote_state
+        .map(|st| st.volume.clamp(0.0, 1.0))
+        .unwrap_or_else(|| app.audio.volume());
     let rslot = |i: usize| right_l + 21.0 + i as f32 * 33.0;
-    // With the speed button on, the volume moves a slot along and the speed takes its
-    // place, as in the reference's own order.
-    let vol_at = if app.tempo_on { 4 } else { 3 };
+    let devices_at = if app.tempo_on { 4 } else { 3 };
+    let vol_at = if app.tempo_on { 5 } else { 4 };
     let vol_r = Rect::from_center_size(pos2(rslot(vol_at), cy), Vec2::splat(28.0));
     let slider = Rect::from_min_size(pos2(vol_r.left() - 103.0, cy - 10.0), vec2(96.0, 20.0));
     let open_id = ui.scope_id().with("bar-vol");
@@ -1206,7 +1394,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     };
     if reveal < 0.5 {
         // What's heard, like Now playing's menu: a song version standing in for the video.
-        let heard = if held { track.clone() } else { app.playing_track().cloned().or_else(|| track.clone()) };
+        let heard = if held || is_remote { track.clone() } else { app.playing_track().cloned().or_else(|| track.clone()) };
         let liked = heard.as_ref().is_some_and(|t| app.liked.contains(&t.id));
         let r = rbtn(ui, 0, "like", if liked { "Remove from favourites" } else { "Add to favourites" });
         let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.15);
@@ -1243,6 +1431,28 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         if r.clicked() {
             app.toggle_queue();
         }
+        // 1-click Devices / Connect button, lit with accent when a phone is connected or active.
+        let dev_tip = if let Some(phone) = &remote_phone {
+            format!("Listening on {} — switch device", phone.name)
+        } else if mc_connected {
+            "Connected to phone — manage devices".to_owned()
+        } else {
+            "Connect to a device".to_owned()
+        };
+        let r = rbtn(ui, devices_at, "devices", &dev_tip);
+        let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.15);
+        let dev_fg = if mc_connected || is_remote {
+            accent
+        } else {
+            theme::lerp_color(theme::text_dim(), theme::text(), h)
+        };
+        devices_icon(ui, r.rect.center(), 18.0, dev_fg);
+        if is_remote {
+            ui.painter().circle_filled(pos2(r.rect.center().x, r.rect.bottom() - 1.0), 2.0, accent);
+        }
+        if r.clicked() {
+            app.dialog = Some(super::Dialog::Connect);
+        }
     } else {
         volume_slider(app, ui, slider, "bar");
     }
@@ -1254,15 +1464,52 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     if r.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
-            app.audio.set_volume((vol + scroll / 600.0).clamp(0.0, 1.0));
+            let next_v = (vol + scroll / 600.0).clamp(0.0, 1.0);
+            if is_remote {
+                if let Some(mc) = &app.mobile_connect {
+                    mc.send_control(crate::mobile_connect::ControlPayload {
+                        action: "volume".into(),
+                        position_ms: None,
+                        id: None,
+                        index: None,
+                        volume: Some(next_v),
+                        repeat: None,
+                        shuffle: None,
+                        autoplay: None,
+                    });
+                }
+            } else {
+                app.audio.set_volume(next_v);
+            }
         }
     }
     if r.clicked() {
-        toggle_mute(app, ui.ctx());
+        if is_remote {
+            let next_v = if vol > 0.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(unmute_id(), vol));
+                0.0
+            } else {
+                ui.ctx().data(|d| d.get_temp::<f32>(unmute_id())).unwrap_or(0.6)
+            };
+            if let Some(mc) = &app.mobile_connect {
+                mc.send_control(crate::mobile_connect::ControlPayload {
+                    action: "volume".into(),
+                    position_ms: None,
+                    id: None,
+                    index: None,
+                    volume: Some(next_v),
+                    repeat: None,
+                    shuffle: None,
+                    autoplay: None,
+                });
+            }
+        } else {
+            toggle_mute(app, ui.ctx());
+        }
     }
     // The speed button, when the setting is on: the speed it's at, lit (with the dot
     // under it) when it isn't 1×. Clicking opens a small card with its slider.
-    if app.tempo_on {
+    if app.tempo_on && reveal < 0.5 {
         let resp = rbtn(ui, 3, "tempo", "Playback speed");
         tempo_button(app, ui, resp, accent, cap.bottom());
     }
@@ -1274,8 +1521,24 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
             app.seek_drag = Some(at(p));
         }
         if sresp.drag_stopped() || sresp.clicked() {
+            let target_s = at(p);
             app.seek_drag = None;
-            app.actions.push(Action::Seek(at(p)));
+            if is_remote {
+                if let Some(mc) = &app.mobile_connect {
+                    mc.send_control(crate::mobile_connect::ControlPayload {
+                        action: "seek".into(),
+                        position_ms: Some((target_s * 1000.0).round() as u64),
+                        id: None,
+                        index: None,
+                        volume: None,
+                        repeat: None,
+                        shuffle: None,
+                        autoplay: None,
+                    });
+                }
+            } else {
+                app.actions.push(Action::Seek(target_s));
+            }
         }
     }
 }
@@ -1440,7 +1703,13 @@ pub(super) fn normalization_note(app: &App) -> Option<String> {
 /// The volume track: click or drag to set, scroll over it to nudge. Pointed at, the
 /// volume shows above the knob.
 pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str) {
-    let vol = app.audio.volume();
+    let remote_vol = app.mobile_connect.as_ref().and_then(|mc| {
+        let s = mc.snapshot();
+        let rid = s.remote_id?;
+        let d = s.devices.into_iter().find(|d| d.id == rid)?;
+        Some(d.state?.volume.clamp(0.0, 1.0))
+    });
+    let vol = remote_vol.unwrap_or_else(|| app.audio.volume());
     let vresp = ui.interact(slider, ui.scope_id().with(salt), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
     vresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
     let vh = theme::spring_bool(ui.ctx(), ui.scope_id().with((salt, "h")), vresp.hovered() || vresp.dragged()).clamp(0.0, 1.0);
@@ -1455,21 +1724,40 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
     };
     ui.painter().rect_filled(fill, 2.0, bar);
     ui.painter().circle_filled(pos2(fill.right(), track_r.center().y), 2.0 + 4.5 * vh, knob);
+    let mut updated_vol = None;
     if let Some(p) = vresp.interact_pointer_pos()
         && (vresp.dragged() || vresp.clicked())
     {
-        app.audio.set_volume(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
+        updated_vol = Some(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
     }
     if vresp.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
-            app.audio.set_volume((vol + scroll / 600.0).clamp(0.0, 1.0));
+            updated_vol = Some((vol + scroll / 600.0).clamp(0.0, 1.0));
+        }
+    }
+    if let Some(next_v) = updated_vol {
+        if remote_vol.is_some() {
+            if let Some(mc) = &app.mobile_connect {
+                mc.send_control(crate::mobile_connect::ControlPayload {
+                    action: "volume".into(),
+                    position_ms: None,
+                    id: None,
+                    index: None,
+                    volume: Some(next_v),
+                    repeat: None,
+                    shuffle: None,
+                    autoplay: None,
+                });
+            }
+        } else {
+            app.audio.set_volume(next_v);
         }
     }
     if vh > 0.0 {
         // Where the volume is now, after this frame's drag or scroll. Above everything,
         // so the player bar's popup slider doesn't cut it off.
-        let now = app.audio.volume();
+        let now = updated_vol.unwrap_or(vol);
         let at = pos2(track_r.left() + track_r.width() * now, track_r.top() - 12.0);
         let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with((salt, "pct")));
         ui.ctx().layer_painter(layer).text(at, Align2::CENTER_BOTTOM, format!("{}%", (now * 100.0).round()), theme::semibold(12.0), theme::with_alpha(theme::text(), vh));

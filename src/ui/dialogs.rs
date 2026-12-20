@@ -434,19 +434,16 @@ impl App {
                     ui.label(egui::RichText::new("Searching for BitChord Mobile on LAN...").font(theme::regular(12.5)).color(theme::text_faint()));
                 } else {
                     for d in &snap.devices {
-                        ui.horizontal(|ui| {
-                            let badge = if d.connected { "Connected" } else if d.paired { "Paired" } else { "Found" };
-                            ui.label(egui::RichText::new(&d.name).font(theme::semibold(13.0)).color(theme::text()));
-                            ui.label(egui::RichText::new(format!("({}:{})", d.host, d.port)).font(theme::regular(11.5)).color(theme::text_faint()));
-                            ui.label(egui::RichText::new(badge).font(theme::semibold(11.5)).color(if d.connected { accent } else { theme::text_dim() }));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if d.paired && ui.button(egui::RichText::new("Forget").font(theme::regular(12.0))).clicked() {
-                                    mc.forget(d.id.clone());
-                                }
+                        let badge = if d.connected { "Connected" } else if d.paired { "Paired" } else { "Found" };
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&d.name).font(theme::semibold(13.0)).color(theme::text()));
+                                ui.label(egui::RichText::new(format!("({}:{})", d.host, d.port)).font(theme::regular(11.5)).color(theme::text_faint()));
+                                ui.label(egui::RichText::new(badge).font(theme::semibold(11.5)).color(if d.connected { accent } else { theme::text_dim() }));
+                            });
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
                                 if d.connected {
-                                    if ui.button(egui::RichText::new("Disconnect").font(theme::regular(12.0))).clicked() {
-                                        mc.disconnect();
-                                    }
                                     if snap.remote_id.as_deref() != Some(d.id.as_str())
                                         && !self.queue.tracks.is_empty()
                                         && ui.button(egui::RichText::new("Send to Phone").font(theme::bold(12.0)).color(accent)).clicked()
@@ -466,12 +463,18 @@ impl App {
                                         }
                                         self.toast(format!("Sent playback to {}", d.name));
                                     }
+                                    if ui.button(egui::RichText::new("Disconnect").font(theme::regular(12.0))).clicked() {
+                                        mc.disconnect();
+                                    }
                                 } else if ui.button(egui::RichText::new(if d.paired { "Reconnect" } else { "Pair" }).font(theme::bold(12.0))).clicked() {
                                     mc.pair_device(d.id.clone());
                                 }
+                                if d.paired && ui.button(egui::RichText::new("Forget").font(theme::regular(12.0))).clicked() {
+                                    mc.forget(d.id.clone());
+                                }
                             });
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
                 }
 
@@ -510,8 +513,18 @@ impl App {
                 let pin = srv.pin().to_owned();
                 let clients = srv.client_count();
 
-                if let Some(qr_img) = srv.qr_image() {
+                let qr_id = egui::Id::unique("connect-qr-code");
+                let cached = ui.data_mut(|d| d.get_temp::<(String, egui::TextureHandle)>(qr_id));
+                let tex = if let Some((_, tex)) = cached.filter(|(u, _)| *u == url) {
+                    Some(tex)
+                } else if let Some(qr_img) = srv.qr_image() {
                     let tex = ui.ctx().load_texture("connect-qr-code", qr_img, egui::TextureOptions::NEAREST);
+                    ui.data_mut(|d| d.insert_temp(qr_id, (url.clone(), tex.clone())));
+                    Some(tex)
+                } else {
+                    None
+                };
+                if let Some(tex) = tex {
                     ui.vertical_centered(|ui| {
                         let size = egui::vec2(160.0, 160.0);
                         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());

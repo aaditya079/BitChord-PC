@@ -392,7 +392,7 @@ impl App {
         }
     }
 
-    fn connect_to_track(t: &crate::mobile_connect::ConnectTrack) -> Track {
+    pub(super) fn connect_to_track(t: &crate::mobile_connect::ConnectTrack) -> Track {
         let artists = match &t.artist {
             Some(name) if !name.is_empty() => vec![crate::model::Link { name: name.clone(), id: t.artist_id.clone() }],
             _ => Vec::new(),
@@ -416,6 +416,10 @@ impl App {
         let Some(mc) = self.mobile_connect.clone() else { return };
         while let Some(ev) = mc.poll_event() {
             match ev {
+                crate::mobile_connect::MobileEvent::Connected(_) => {
+                    self.mobile_last_state = None;
+                    self.mobile_last_queue = None;
+                }
                 crate::mobile_connect::MobileEvent::Load(load) => {
                     let tracks: Vec<Track> = load.tracks.iter().map(Self::connect_to_track).collect();
                     if !tracks.is_empty() {
@@ -437,7 +441,7 @@ impl App {
                         self.toast("Playing from BitChord Mobile");
                     }
                 }
-                crate::mobile_connect::MobileEvent::Control(ctrl) => match ctrl.action.as_str() {
+                crate::mobile_connect::MobileEvent::Control(ctrl) => match crate::mobile_connect::canonical_action(&ctrl.action) {
                     "play" => {
                         if !self.playing() {
                             self.toggle();
@@ -450,7 +454,7 @@ impl App {
                     }
                     "toggle" => self.toggle(),
                     "next" => self.next(),
-                    "prev" | "previous" => self.prev(),
+                    "prev" => self.prev(),
                     "seek" => {
                         if let Some(ms) = ctrl.position_ms {
                             self.apply(Action::Seek(ms as f32 / 1000.0));
@@ -484,7 +488,7 @@ impl App {
                             self.autoplay = a;
                         }
                     }
-                    "favorite" | "like" => {
+                    "favorite" => {
                         if let Some(t) = self.current() {
                             let like = !self.liked.contains(&t.id);
                             self.apply(Action::Like(t.clone(), like));
