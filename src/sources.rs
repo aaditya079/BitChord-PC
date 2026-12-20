@@ -20,12 +20,23 @@ pub struct Sources {
 }
 
 const FILE: &str = "sources.json";
+const VAULT_KEY: &str = "addon sources";
 
-/// What's on disk, if it's there and reads.
+/// What's sealed in the OS keychain (or legacy `sources.json`, migrated once).
 pub fn load(dir: &Path) -> Option<Sources> {
-    let bytes = std::fs::read(dir.join(FILE)).ok()?;
-    match serde_json::from_slice(&bytes) {
-        Ok(s) => Some(s),
+    if let Some(bytes) = crate::vault::get(VAULT_KEY, dir)
+        && let Ok(s) = serde_json::from_slice::<Sources>(&bytes)
+    {
+        return Some(s);
+    }
+    let legacy_path = dir.join(FILE);
+    let bytes = std::fs::read(&legacy_path).ok()?;
+    match serde_json::from_slice::<Sources>(&bytes) {
+        Ok(s) => {
+            store(dir, &s);
+            let _ = std::fs::remove_file(&legacy_path);
+            Some(s)
+        }
         Err(e) => {
             log::warn!("sources: {FILE} is unreadable ({e}); falling back to app.ron's copy");
             None
@@ -33,13 +44,8 @@ pub fn load(dir: &Path) -> Option<Sources> {
     }
 }
 
-/// Write it so a kill can't catch it half-written: the whole file lands under a
-/// temp name, and the rename over the real one is atomic on every platform.
+/// Seal the user's addon sources in the OS keychain (`vault.rs`).
 pub fn store(dir: &Path, sources: &Sources) {
-    let path = dir.join(FILE);
     let json = serde_json::to_vec(sources).unwrap_or_default();
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)) {
-        log::warn!("sources: couldn't save {FILE}: {e}");
-    }
+    let _ = crate::vault::set(VAULT_KEY, dir, &json);
 }

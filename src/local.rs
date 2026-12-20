@@ -389,7 +389,16 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
                         track.track_nr = track_num;
                     }
                 }
-                Err(e) => log::warn!("local {}: couldn't read the header: {e}", path.display()),
+                Err(e) => {
+                    log::debug!("local {}: symphonia probe skipped/failed ({e}), trying ID3v2 fallback", path.display());
+                    if let Some((title, artist, album, nr, pic)) = read_id3v2(path) {
+                        if let Some(t) = title { track.title = t; }
+                        if let Some(a) = artist { track.artists.push(crate::model::Link { id: None, name: a }); }
+                        if let Some(al) = album { track.album = Some(crate::model::Link { id: None, name: al }); }
+                        if track.track_nr.is_none() { track.track_nr = nr; }
+                        if embedded.is_none() { embedded = pic; }
+                    }
+                }
             }
         }
         Err(e) => log::warn!("local {}: couldn't open: {e}", path.display()),
@@ -480,6 +489,126 @@ pub fn hint(ext: &str) -> &'static str {
         "mka" | "mkv" => "webm",
         other => EXTS.iter().find(|e| **e == other).copied().unwrap_or("mp3"),
     }
+}
+
+#[allow(clippy::type_complexity)]
+fn read_id3v2(path: &Path) -> Option<(Option<String>, Option<String>, Option<String>, Option<u16>, Option<Picture>)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hdr = [0u8; 10];
+    f.read_exact(&mut hdr).ok()?;
+    if &hdr[0..3] != b"ID3" {
+        return None;
+    }
+    let ver = hdr[3];
+    if ver != 3 && ver != 4 {
+        return None;
+    }
+    let tag_len = (((hdr[6] & 0x7F) as usize) << 21)
+        | (((hdr[7] & 0x7F) as usize) << 14)
+        | (((hdr[8] & 0x7F) as usize) << 7)
+        | ((hdr[9] & 0x7F) as usize);
+    let cap = tag_len.min(16 * 1024 * 1024);
+    let mut buf = vec![0u8; cap];
+    f.read_exact(&mut buf).ok()?;
+
+    let mut pos = 0usize;
+    if (hdr[5] & 0x40) != 0 && buf.len() >= 4 {
+        let ext_len = if ver == 4 {
+            syncsafe(&buf[0..4])
+        } else {
+            u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize + 4
+        };
+        pos = pos.saturating_add(ext_len).min(buf.len());
+    }
+
+    let (mut title, mut artist, mut album, mut track_nr, mut pic) = (None, None, None, None, None);
+    while pos + 10 <= buf.len() {
+        let id = &buf[pos..pos + 4];
+        if id == [0, 0, 0, 0] {
+            break;
+        }
+        let size = if ver == 4 {
+            syncsafe(&buf[pos + 4..pos + 8])
+        } else {
+            u32::from_be_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]) as usize
+        };
+        pos += 10;
+        if size == 0 || pos + size > buf.len() {
+            break;
+        }
+        let frame = &buf[pos..pos + size];
+        pos += size;
+        match id {
+            b"TIT2" if title.is_none() => title = decode_id3_text(frame),
+            b"TPE1" if artist.is_none() => artist = decode_id3_text(frame),
+            b"TALB" if album.is_none() => album = decode_id3_text(frame),
+            b"TRCK" if track_nr.is_none() => {
+                track_nr = decode_id3_text(frame).and_then(|s| s.split('/').next()?.trim().parse::<u16>().ok());
+            }
+            b"APIC" if pic.is_none() => pic = decode_id3_apic(frame),
+            _ => {}
+        }
+    }
+    Some((title, artist, album, track_nr, pic))
+}
+
+fn syncsafe(b: &[u8]) -> usize {
+    (((b[0] & 0x7F) as usize) << 21)
+        | (((b[1] & 0x7F) as usize) << 14)
+        | (((b[2] & 0x7F) as usize) << 7)
+        | ((b[3] & 0x7F) as usize)
+}
+
+fn decode_id3_text(frame: &[u8]) -> Option<String> {
+    let (&enc, rest) = frame.split_first()?;
+    let s = match enc {
+        0 => rest.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect::<String>(),
+        1 | 2 => {
+            let (le, body) = if rest.starts_with(&[0xFF, 0xFE]) {
+                (true, &rest[2..])
+            } else if rest.starts_with(&[0xFE, 0xFF]) {
+                (false, &rest[2..])
+            } else {
+                (enc == 2, rest)
+            };
+            let u16s: Vec<u16> = body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) })
+                .take_while(|&u| u != 0)
+                .collect();
+            String::from_utf16_lossy(&u16s)
+        }
+        3 => String::from_utf8_lossy(rest).trim_end_matches('\0').to_owned(),
+        _ => return None,
+    };
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn decode_id3_apic(frame: &[u8]) -> Option<Picture> {
+    let (&enc, rest) = frame.split_first()?;
+    let mime_end = rest.iter().position(|&b| b == 0)?;
+    let after_mime = rest.get(mime_end + 1..)?;
+    let (&_pic_type, desc) = after_mime.split_first()?;
+    let img_start = match enc {
+        0 | 3 => desc.iter().position(|&b| b == 0).map(|p| p + 1)?,
+        1 | 2 => {
+            let mut i = 0;
+            while i + 1 < desc.len() {
+                if desc[i] == 0 && desc[i + 1] == 0 {
+                    break;
+                }
+                i += 2;
+            }
+            if i + 1 >= desc.len() { return None; }
+            i + 2
+        }
+        _ => return None,
+    };
+    picture(desc.get(img_start..)?)
 }
 
 #[cfg(test)]
@@ -617,6 +746,13 @@ mod tests {
         let flac_fallback = probe_info(&dir.join("missing.flac"), "flac", "Local file", 10_000_000, 180_000);
         assert!(flac_fallback.lossless());
         assert_eq!(flac_fallback.badge(), "Lossless");
+
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let covered_mp3 = dir.join("covered.mp3");
+        std::fs::write(&covered_mp3, mp3(Some(&png))).unwrap();
+        let (_, _, pic) = read_tags(&covered_mp3, "mp3");
+        assert!(pic.is_some(), "ID3v2 fallback reads embedded cover from MP3");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

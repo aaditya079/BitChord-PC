@@ -603,25 +603,127 @@ struct ActiveLink {
     out_tx: tokio::sync::mpsc::UnboundedSender<SessionMsg>,
 }
 
-fn load_store(path: &Path) -> SavedStore {
-    let mut store: SavedStore = std::fs::read(path)
-        .ok()
+const VAULT_KEY: &str = "mobile connect";
+
+fn load_store(data_dir: &Path) -> SavedStore {
+    let legacy_path = data_dir.join("mobile_connect.json");
+    let mut store: SavedStore = crate::vault::get(VAULT_KEY, data_dir)
         .and_then(|b| serde_json::from_slice(&b).ok())
+        .or_else(|| {
+            let legacy: SavedStore = std::fs::read(&legacy_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())?;
+            save_store(data_dir, &legacy);
+            let _ = std::fs::remove_file(&legacy_path);
+            Some(legacy)
+        })
         .unwrap_or_default();
     if store.own_id.is_empty() {
         store.own_id = format!("pc-{}", crypto::random_id());
-        save_store(path, &store);
+        save_store(data_dir, &store);
     }
     store
 }
 
-fn save_store(path: &Path, store: &SavedStore) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+fn save_store(data_dir: &Path, store: &SavedStore) {
+    if let Ok(bytes) = serde_json::to_vec(store) {
+        let _ = crate::vault::set(VAULT_KEY, data_dir, &bytes);
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(store) {
-        let _ = std::fs::write(path, bytes);
+}
+
+fn default_gateways() -> Vec<String> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(res) = std::process::Command::new("ipconfig")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && let Ok(text) = String::from_utf8(res.stdout)
+        {
+            for line in text.lines() {
+                if let Some(rest) = line.split("Default Gateway").nth(1)
+                    && let Some((_, val)) = rest.split_once(':')
+                {
+                    let ip = val.trim();
+                    if ip.parse::<Ipv4Addr>().is_ok() && !ip.starts_with("0.") && !out.contains(&ip.to_owned()) {
+                        out.push(ip.to_owned());
+                    }
+                }
+            }
+        }
     }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(route) = std::fs::read_to_string("/proc/net/route") {
+            for line in route.lines().skip(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 3 && cols[1] == "00000000" && let Ok(hex) = u32::from_str_radix(cols[2], 16) && hex != 0 {
+                    let ip = Ipv4Addr::from(hex.to_be_bytes()).to_string();
+                    if !out.contains(&ip) {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(res) = std::process::Command::new("route").args(["-n", "get", "default"]).output()
+            && let Ok(text) = String::from_utf8(res.stdout)
+        {
+            for line in text.lines() {
+                if let Some(gw) = line.trim().strip_prefix("gateway:") {
+                    let ip = gw.trim();
+                    if ip.parse::<Ipv4Addr>().is_ok() && !out.contains(&ip.to_owned()) {
+                        out.push(ip.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn probe_gateway(host: String, port: u16, own_id: String, tx: crossbeam_channel::Sender<DiscoveredPhone>) {
+    let url = format!("ws://{host}:{port}{CONNECT_PATH}");
+    let Ok(Ok((mut ws, _))) = tokio::time::timeout(Duration::from_millis(900), tokio_tungstenite::connect_async(&url)).await else {
+        return;
+    };
+    let nonce = base64::engine::general_purpose::STANDARD.encode(crypto::random_id().as_bytes());
+    let hello = Hello {
+        t: "hello".into(),
+        v: CONNECT_VERSION,
+        id: own_id,
+        name: pc_name(),
+        platform: std::env::consts::OS.into(),
+        form: "desktop".into(),
+        app: format!("BitChord-PC/{}", env!("CARGO_PKG_VERSION")),
+        nonce,
+        known: None,
+    };
+    if ws.send(Message::Text(serde_json::to_string(&hello).unwrap_or_default().into())).await.is_err() {
+        return;
+    }
+    if let Ok(Some(Ok(Message::Text(txt)))) = tokio::time::timeout(Duration::from_millis(900), ws.next()).await
+        && let Ok(back) = serde_json::from_str::<WireHelloOrOffer>(&txt)
+        && back.t == "hello"
+        && back.v == CONNECT_VERSION
+        && !back.id.is_empty()
+    {
+        let _ = tx.send(DiscoveredPhone {
+            id: back.id,
+            name: if back.name.is_empty() { format!("BitChord ({host})") } else { back.name },
+            host,
+            port,
+            paired: false,
+            connected: false,
+            state: None,
+            queue: None,
+        });
+    }
+    let _ = ws.close(None).await;
 }
 
 fn pc_name() -> String {
@@ -638,8 +740,7 @@ async fn run_manager(
     running: Arc<AtomicBool>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let store_path = data_dir.join("mobile_connect.json");
-    let mut store = load_store(&store_path);
+    let mut store = load_store(&data_dir);
     let own_id = store.own_id.clone();
 
     let mut devices: HashMap<String, DiscoveredPhone> = HashMap::new();
@@ -661,9 +762,10 @@ async fn run_manager(
 
     let (mdns_tx, mdns_rx) = crossbeam_channel::unbounded::<DiscoveredPhone>();
     let mdns_run = Arc::clone(&running);
+    let mdns_tx_bg = mdns_tx.clone();
     std::thread::Builder::new()
         .name("bitchord-mobile-mdns".into())
-        .spawn(move || mdns_discover_loop(mdns_run, mdns_tx))
+        .spawn(move || mdns_discover_loop(mdns_run, mdns_tx_bg))
         .ok();
 
     #[allow(clippy::large_enum_variant)]
@@ -686,6 +788,7 @@ async fn run_manager(
     let mut pairing: Option<PairingView> = None;
     let mut remote_id: Option<String> = None;
     let mut last_auto_dial: HashMap<String, Instant> = HashMap::new();
+    let mut last_gw_probe = Instant::now() - Duration::from_secs(60);
 
     let push_snap = |devices: &HashMap<String, DiscoveredPhone>,
                      active: &Option<ActiveLink>,
@@ -707,6 +810,14 @@ async fn run_manager(
     while running.load(Ordering::Relaxed) {
         tokio::select! {
             _ = tick.tick() => {
+                if active.is_none() && pairing.is_none() && last_gw_probe.elapsed() >= Duration::from_secs(12) {
+                    last_gw_probe = Instant::now();
+                    for gw in default_gateways() {
+                        let tx = mdns_tx.clone();
+                        let oid = own_id.clone();
+                        tokio::spawn(probe_gateway(gw, CONNECT_DEFAULT_PORT, oid, tx));
+                    }
+                }
                 while let Ok(d) = mdns_rx.try_recv() {
                     let entry = devices.entry(d.id.clone()).or_insert_with(|| d.clone());
                     entry.name = d.name;
@@ -776,7 +887,7 @@ async fn run_manager(
                         }
                         Cmd::Forget(id) => {
                             store.keys.remove(&id);
-                            save_store(&store_path, &store);
+                            save_store(&data_dir, &store);
                             if let Some(d) = devices.get_mut(&id) {
                                 d.paired = false;
                                 d.connected = false;
@@ -861,7 +972,7 @@ async fn run_manager(
                                 port,
                                 key_b64: base64::engine::general_purpose::STANDARD.encode(k),
                             });
-                            save_store(&store_path, &store);
+                            save_store(&data_dir, &store);
                         }
                         let entry = devices.entry(id.clone()).or_insert_with(|| DiscoveredPhone {
                             id: id.clone(),

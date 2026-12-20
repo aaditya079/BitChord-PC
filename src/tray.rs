@@ -29,6 +29,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
     Show,
+    MiniPopup,
     PlayPause,
     Next,
     Prev,
@@ -88,13 +89,18 @@ impl Tray {
         static HANDLERS: Once = Once::new();
         HANDLERS.call_once(|| {
             let w = wake.clone();
-            TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
+                    push(Cmd::MiniPopup, &w);
+                }
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
                     push(Cmd::Show, &w);
                 }
+                _ => {}
             }));
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| match e.id.as_ref() {
                 "show" => push(Cmd::Show, &wake),
+                "mini-popup" => push(Cmd::MiniPopup, &wake),
                 "play-pause" => push(Cmd::PlayPause, &wake),
                 "next" => push(Cmd::Next, &wake),
                 "previous" => push(Cmd::Prev, &wake),
@@ -218,6 +224,7 @@ impl TrayMenu {
     fn new(playing: bool, autostart_on: bool) -> Self {
         let song = MenuItem::with_id("song", "Nothing playing", false, None);
         let open = MenuItem::with_id("show", "Open BitChord", true, None);
+        let mini = MenuItem::with_id("mini-popup", "Mini Player Popup", true, None);
         let previous = MenuItem::with_id("previous", "Previous", false, None);
         let play = MenuItem::with_id("play-pause", if playing { "Pause" } else { "Play" }, false, None);
         let next = MenuItem::with_id("next", "Next", false, None);
@@ -227,6 +234,7 @@ impl TrayMenu {
             &song,
             &PredefinedMenuItem::separator(),
             &open,
+            &mini,
             &PredefinedMenuItem::separator(),
             &previous,
             &play,

@@ -175,6 +175,21 @@ impl App {
                 self.connect_last_push = now;
             }
         }
+        while let Some(act) = crate::thumbar::poll() {
+            match act {
+                crate::thumbar::Action::ToggleShuffle => self.shuffle_toggle(),
+                crate::thumbar::Action::Prev => self.prev(),
+                crate::thumbar::Action::TogglePlay => self.toggle(),
+                crate::thumbar::Action::Next => self.next(),
+                crate::thumbar::Action::CycleRepeat => {
+                    self.queue.repeat = match self.queue.repeat {
+                        super::Repeat::Off => super::Repeat::All,
+                        super::Repeat::All => super::Repeat::One,
+                        super::Repeat::One => super::Repeat::Off,
+                    };
+                }
+            }
+        }
         self.pump_mobile_connect(now);
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {

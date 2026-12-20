@@ -900,6 +900,7 @@ pub struct App {
     mobile_last_state: Option<(bool, Option<String>, u64, bool, u8, f32)>,
     mobile_last_push: f64,
     mobile_last_queue: Option<(Vec<String>, Option<usize>)>,
+    pub tray_popup_open: bool,
     queue_open: bool,
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
@@ -1550,6 +1551,7 @@ impl App {
             mobile_last_state: None,
             mobile_last_push: 0.0,
             mobile_last_queue: None,
+            tray_popup_open: false,
             queue_open: false,
             fullscreen: false,
             video_full: false,
@@ -2624,6 +2626,7 @@ impl eframe::App for App {
             dev_screenshot(&ctx, now);
         }
         desktop_lyrics::draw(self, &ctx);
+        self.paint_tray_popup(&ctx);
     }
 
     /// Dev hook: `YTM_FAKE_POINTER=x,y` parks a synthetic pointer there, for testing

@@ -37,6 +37,7 @@ mod login;
 mod lyrics;
 mod m3u;
 mod media;
+mod memory;
 pub mod mobile_connect;
 mod model;
 mod motion;
@@ -53,6 +54,7 @@ mod spotify;
 mod sponsorblock;
 pub mod subsonic;
 mod stream;
+pub mod thumbar;
 mod theme;
 mod transfer;
 mod translate;
@@ -271,6 +273,7 @@ fn main() -> eframe::Result {
                 fullscreen::set_hwnd(h);
                 ui::set_titlebar_hwnd(h);
                 ui::set_mini_hwnd(h);
+                thumbar::set_hwnd(h, wake);
                 // eframe sets only the small icon; the taskbar button wants the big one.
                 appicon::set_window_icon(appicon::get(appicon::load(backend.data_dir())));
             }

@@ -1218,6 +1218,32 @@ pub(crate) fn retry_after_delay(headers: &reqwest::header::HeaderMap, status: re
     Some(Duration::from_secs(secs))
 }
 
+fn addon_auth_headers(raw_url: &str) -> Option<(String, String)> {
+    let token = std::env::var("BITCHORD_ADDON_TOKEN").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())?;
+    let key_str = std::env::var("BITCHORD_ADDON_KEY").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())?;
+    use base64::Engine as _;
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&key_str)
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(&key_str))
+        .unwrap_or_else(|_| key_str.into_bytes());
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let proof = sign_addon_proof(&token, &key, "GET", raw_url, ts)?;
+    Some((token, proof))
+}
+
+pub(crate) fn sign_addon_proof(_token: &str, key: &[u8], method: &str, raw_url: &str, ts: u64) -> Option<String> {
+    use base64::Engine as _;
+    use hmac::Mac as _;
+    let u = url::Url::parse(raw_url).ok()?;
+    let host = u.host_str()?;
+    let path = u.path();
+    let payload = format!("bitchord-addon-proof/v1\n{method}\n{host}\n{path}\n{ts}");
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(key).ok()?;
+    mac.update(payload.as_bytes());
+    let sig = mac.finalize().into_bytes();
+    Some(format!("{ts}.{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig)))
+}
+
 async fn get_json(http: &reqwest::Client, url: &str, timeout: Duration) -> anyhow::Result<Value> {
     let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
     if !host.is_empty()
@@ -1233,7 +1259,11 @@ async fn get_json(http: &reqwest::Client, url: &str, timeout: Duration) -> anyho
     // addon does answer, and a second refusal is the addon's real answer to us.
     for attempt in 0..2 {
         let t0 = std::time::Instant::now();
-        let response = http.get(url).timeout(timeout).header("Accept", "application/json").header("User-Agent", agent()).send().await.map_err(|e| {
+        let mut req = http.get(url).timeout(timeout).header("Accept", "application/json").header("User-Agent", agent());
+        if let Some((tok, proof)) = addon_auth_headers(url) {
+            req = req.header("X-BitChord-Token", tok).header("X-BitChord-Proof", proof);
+        }
+        let response = req.send().await.map_err(|e| {
             record_host_status(&host, false, "unreachable".to_owned());
             addon_err(e)
         })?;

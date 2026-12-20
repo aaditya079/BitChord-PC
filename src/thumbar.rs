@@ -1,0 +1,366 @@
+//! Windows taskbar thumbnail toolbar (`ITaskbarList3::ThumbBarAddButtons`).
+//!
+//! Hovering over BitChord in the Windows taskbar shows Shuffle, Previous,
+//! Play/Pause, Next, and Repeat buttons directly in the thumbnail preview,
+//! with light/dark theme-aware vector glyphs.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    ToggleShuffle,
+    Prev,
+    TogglePlay,
+    Next,
+    CycleRepeat,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub has_track: bool,
+    pub playing: bool,
+    pub has_next: bool,
+    pub shuffle: bool,
+    /// 0 = off, 1 = all, 2 = one
+    pub repeat: u8,
+}
+
+#[cfg(not(windows))]
+pub fn set_hwnd(_hwnd: *mut std::ffi::c_void, _wake: impl Fn() + Send + Sync + 'static) {}
+
+#[cfg(not(windows))]
+pub fn update(_state: State) {}
+
+#[cfg(not(windows))]
+pub fn poll() -> Option<Action> {
+    None
+}
+
+#[cfg(windows)]
+pub use imp::{poll, set_hwnd, update};
+
+#[cfg(windows)]
+mod imp {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
+        ReleaseDC,
+    };
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, ITaskbarList3, SetWindowSubclass, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED,
+        THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconIndirect, DestroyIcon, HICON, ICONINFO, RegisterWindowMessageW, WM_COMMAND,
+    };
+    use windows::core::w;
+
+    use super::{Action, State};
+
+    const ID_SHUFFLE: u32 = 0;
+    const ID_PREV: u32 = 1;
+    const ID_PLAY: u32 = 2;
+    const ID_NEXT: u32 = 3;
+    const ID_REPEAT: u32 = 4;
+    const SUBCLASS_ID: usize = 0xB17C_0001;
+    const ICON_SIZE: i32 = 32;
+
+    static WINDOW: AtomicUsize = AtomicUsize::new(0);
+    static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
+    static ADDED: AtomicBool = AtomicBool::new(false);
+    static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+    static QUEUE: Mutex<VecDeque<Action>> = Mutex::new(VecDeque::new());
+    static LAST_STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    pub fn set_hwnd(hwnd: *mut std::ffi::c_void, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = WAKE.set(Box::new(wake));
+        let raw = hwnd as usize;
+        if WINDOW.swap(raw, Ordering::SeqCst) == raw {
+            return;
+        }
+        unsafe {
+            let msg = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
+            TASKBAR_MSG.store(msg, Ordering::Relaxed);
+            let _ = SetWindowSubclass(HWND(hwnd), Some(subclass_proc), SUBCLASS_ID, 0);
+        }
+        let st = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default();
+        apply(st);
+    }
+
+    pub fn update(state: State) {
+        {
+            let mut last = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == Some(state) && ADDED.load(Ordering::Relaxed) {
+                return;
+            }
+            *last = Some(state);
+        }
+        apply(state);
+    }
+
+    pub fn poll() -> Option<Action> {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+    }
+
+    fn push_action(a: Action) {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push_back(a);
+        if let Some(w) = WAKE.get() {
+            w();
+        }
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        let tb_msg = TASKBAR_MSG.load(Ordering::Relaxed);
+        if tb_msg != 0 && msg == tb_msg {
+            ADDED.store(false, Ordering::Relaxed);
+            let st = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default();
+            apply(st);
+        } else if msg == WM_COMMAND && ((wparam.0 >> 16) as u32) == THBN_CLICKED {
+            match (wparam.0 & 0xFFFF) as u32 {
+                ID_SHUFFLE => push_action(Action::ToggleShuffle),
+                ID_PREV => push_action(Action::Prev),
+                ID_PLAY => push_action(Action::TogglePlay),
+                ID_NEXT => push_action(Action::Next),
+                ID_REPEAT => push_action(Action::CycleRepeat),
+                _ => {}
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    fn apply(state: State) {
+        let raw = WINDOW.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = HWND(raw as *mut _);
+        unsafe {
+            let Ok(tb): windows::core::Result<ITaskbarList3> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+            else {
+                return;
+            };
+            if tb.HrInit().is_err() {
+                return;
+            }
+            let light = is_light_taskbar();
+            let icons = [
+                make_icon(Glyph::Shuffle(state.shuffle), light),
+                make_icon(Glyph::Prev, light),
+                make_icon(if state.playing { Glyph::Pause } else { Glyph::Play }, light),
+                make_icon(Glyph::Next, light),
+                make_icon(Glyph::Repeat(state.repeat), light),
+            ];
+            let repeat_tip = match state.repeat {
+                1 => "Repeat all",
+                2 => "Repeat one",
+                _ => "Repeat off",
+            };
+            let btns = [
+                btn(ID_SHUFFLE, icons[0], if state.shuffle { "Shuffle on" } else { "Shuffle off" }, state.has_track),
+                btn(ID_PREV, icons[1], "Previous", state.has_track),
+                btn(ID_PLAY, icons[2], if state.playing { "Pause" } else { "Play" }, state.has_track),
+                btn(ID_NEXT, icons[3], "Next", state.has_track && state.has_next),
+                btn(ID_REPEAT, icons[4], repeat_tip, state.has_track),
+            ];
+            let res = if ADDED.load(Ordering::Relaxed) {
+                tb.ThumbBarUpdateButtons(hwnd, &btns)
+            } else {
+                let r = tb.ThumbBarAddButtons(hwnd, &btns);
+                if r.is_ok() {
+                    ADDED.store(true, Ordering::Relaxed);
+                }
+                r
+            };
+            if res.is_err() && ADDED.load(Ordering::Relaxed) {
+                ADDED.store(false, Ordering::Relaxed);
+                if tb.ThumbBarAddButtons(hwnd, &btns).is_ok() {
+                    ADDED.store(true, Ordering::Relaxed);
+                }
+            }
+            for ic in icons {
+                if !ic.0.is_null() {
+                    let _ = DestroyIcon(ic);
+                }
+            }
+        }
+    }
+
+    fn btn(id: u32, icon: HICON, tip: &str, enabled: bool) -> THUMBBUTTON {
+        let mut b = THUMBBUTTON {
+            dwMask: THB_FLAGS | THB_ICON | THB_TOOLTIP,
+            iId: id,
+            hIcon: icon,
+            dwFlags: if enabled { THBF_ENABLED } else { THBF_DISABLED },
+            ..Default::default()
+        };
+        for (dst, src) in b.szTip.iter_mut().zip(tip.encode_utf16()) {
+            *dst = src;
+        }
+        b
+    }
+
+    fn is_light_taskbar() -> bool {
+        let mut val: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("SystemUsesLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut val).cast()),
+                Some(&raw mut size),
+            )
+        };
+        ok.is_ok() && val != 0
+    }
+
+    #[derive(Clone, Copy)]
+    enum Glyph {
+        Shuffle(bool),
+        Prev,
+        Play,
+        Pause,
+        Next,
+        Repeat(u8),
+    }
+
+    fn make_icon(glyph: Glyph, light_bg: bool) -> HICON {
+        let base: (u8, u8, u8) = if light_bg { (28, 28, 32) } else { (245, 245, 248) };
+        let active: (u8, u8, u8) = if light_bg { (200, 48, 48) } else { (255, 110, 110) };
+        let (r, g, b) = match glyph {
+            Glyph::Shuffle(true) => active,
+            Glyph::Repeat(1 | 2) => active,
+            _ => base,
+        };
+        let mut pixels = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
+        for y in 0..ICON_SIZE {
+            for x in 0..ICON_SIZE {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let d = match glyph {
+                    Glyph::Play => sd_tri((px, py), (10.0, 7.0), (10.0, 25.0), (25.0, 16.0)),
+                    Glyph::Pause => sd_box(px, py, 11.5, 16.0, 2.2, 8.5).min(sd_box(px, py, 20.5, 16.0, 2.2, 8.5)),
+                    Glyph::Prev => sd_box(px, py, 8.5, 16.0, 1.5, 8.0).min(sd_tri((px, py), (24.0, 8.0), (24.0, 24.0), (11.0, 16.0))),
+                    Glyph::Next => sd_box(px, py, 23.5, 16.0, 1.5, 8.0).min(sd_tri((px, py), (8.0, 8.0), (8.0, 24.0), (21.0, 16.0))),
+                    Glyph::Shuffle(_) => {
+                        let s1 = sd_seg(px, py, 6.0, 10.0, 12.0, 10.0)
+                            .min(sd_seg(px, py, 12.0, 10.0, 20.0, 22.0))
+                            .min(sd_seg(px, py, 20.0, 22.0, 25.0, 22.0));
+                        let s2 = sd_seg(px, py, 6.0, 22.0, 12.0, 22.0)
+                            .min(sd_seg(px, py, 12.0, 22.0, 20.0, 10.0))
+                            .min(sd_seg(px, py, 20.0, 10.0, 25.0, 10.0));
+                        let a1 = sd_seg(px, py, 22.0, 7.0, 26.0, 10.0).min(sd_seg(px, py, 22.0, 13.0, 26.0, 10.0));
+                        let a2 = sd_seg(px, py, 22.0, 19.0, 26.0, 22.0).min(sd_seg(px, py, 22.0, 25.0, 26.0, 22.0));
+                        s1.min(s2).min(a1).min(a2) - 1.3
+                    }
+                    Glyph::Repeat(mode) => {
+                        let top = sd_seg(px, py, 7.0, 10.0, 24.0, 10.0)
+                            .min(sd_seg(px, py, 7.0, 10.0, 7.0, 15.0))
+                            .min(sd_seg(px, py, 21.0, 7.0, 25.0, 10.0))
+                            .min(sd_seg(px, py, 21.0, 13.0, 25.0, 10.0));
+                        let bot = sd_seg(px, py, 8.0, 22.0, 25.0, 22.0)
+                            .min(sd_seg(px, py, 25.0, 17.0, 25.0, 22.0))
+                            .min(sd_seg(px, py, 11.0, 19.0, 7.0, 22.0))
+                            .min(sd_seg(px, py, 11.0, 25.0, 7.0, 22.0));
+                        let mut d = top.min(bot) - 1.3;
+                        if mode == 2 {
+                            d = d.min(sd_circle(px, py, 16.0, 16.0, 2.3));
+                        }
+                        d
+                    }
+                };
+                let cov = (0.75 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let a = (cov * 255.0).round() as u8;
+                    let idx = ((y * ICON_SIZE + x) * 4) as usize;
+                    // Premultiplied BGRA for 32-bit DIB
+                    let pm = |c: u8| ((u16::from(c) * u16::from(a)) / 255) as u8;
+                    pixels[idx] = pm(b);
+                    pixels[idx + 1] = pm(g);
+                    pixels[idx + 2] = pm(r);
+                    pixels[idx + 3] = a;
+                }
+            }
+        }
+
+        unsafe {
+            let hdc = GetDC(None);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: ICON_SIZE,
+                    biHeight: -ICON_SIZE,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let Ok(hbm_color) = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &raw mut bits, None, 0) else {
+                let _ = ReleaseDC(None, hdc);
+                return HICON::default();
+            };
+            if !bits.is_null() {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+            }
+            let hbm_mask = CreateBitmap(ICON_SIZE, ICON_SIZE, 1, 1, None);
+            let ii = ICONINFO {
+                fIcon: true.into(),
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: hbm_mask,
+                hbmColor: hbm_color,
+            };
+            let hicon = CreateIconIndirect(&ii).unwrap_or_default();
+            let _ = DeleteObject(hbm_color.into());
+            let _ = DeleteObject(hbm_mask.into());
+            let _ = ReleaseDC(None, hdc);
+            hicon
+        }
+    }
+
+    fn sd_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
+        (px - cx).hypot(py - cy) - r
+    }
+
+    fn sd_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32) -> f32 {
+        let dx = (px - cx).abs() - hw;
+        let dy = (py - cy).abs() - hh;
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
+    }
+
+    fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let (pax, pay) = (px - ax, py - ay);
+        let (bax, bay) = (bx - ax, by - ay);
+        let denom = bax * bax + bay * bay;
+        let h = if denom > 0.0 { ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0) } else { 0.0 };
+        (pax - bax * h).hypot(pay - bay * h)
+    }
+
+    fn sd_tri((px, py): (f32, f32), (ax, ay): (f32, f32), (bx, by): (f32, f32), (cx, cy): (f32, f32)) -> f32 {
+        let d0 = sd_seg(px, py, ax, ay, bx, by);
+        let d1 = sd_seg(px, py, bx, by, cx, cy);
+        let d2 = sd_seg(px, py, cx, cy, ax, ay);
+        let s0 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        let s1 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+        let s2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+        let inside = (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0) || (s0 <= 0.0 && s1 <= 0.0 && s2 <= 0.0);
+        let d = d0.min(d1).min(d2);
+        if inside { -d } else { d }
+    }
+}

@@ -619,6 +619,22 @@ impl App {
         // The menu shows the song, with Play/Pause, Next and Previous under it, and
         // hovering the icon shows the song too; they follow the player.
         let playing = self.playing() || self.buffering;
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        crate::memory::on_visibility_change(self.hidden_to_tray || minimized);
+        let has_next = self.queue.index.is_some_and(|i| i + 1 < self.queue.tracks.len())
+            || self.queue.repeat != super::Repeat::Off
+            || self.autoplay;
+        crate::thumbar::update(crate::thumbar::State {
+            has_track: self.current().is_some(),
+            playing,
+            has_next,
+            shuffle: self.queue.shuffled(),
+            repeat: match self.queue.repeat {
+                super::Repeat::Off => 0,
+                super::Repeat::All => 1,
+                super::Repeat::One => 2,
+            },
+        });
         let song = self.current().map(|t| (t.title.clone(), t.artist_line()));
         if let Some(t) = &mut self.tray {
             t.set_now(song.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str())), playing);
@@ -667,7 +683,17 @@ impl App {
         // The tray's clicks, handled like the keyboard's own transport keys.
         for cmd in crate::tray::take() {
             match cmd {
-                crate::tray::Cmd::Show => self.bring_back(ctx, is_wayland(frame)),
+                crate::tray::Cmd::Show => {
+                    self.tray_popup_open = false;
+                    self.bring_back(ctx, is_wayland(frame));
+                }
+                crate::tray::Cmd::MiniPopup => {
+                    if self.hidden_to_tray || ctx.input(|i| i.viewport().minimized == Some(true)) {
+                        self.tray_popup_open = !self.tray_popup_open;
+                    } else {
+                        self.bring_back(ctx, is_wayland(frame));
+                    }
+                }
                 crate::tray::Cmd::PlayPause => self.toggle(),
                 crate::tray::Cmd::Next => self.next(),
                 crate::tray::Cmd::Prev => self.prev(),
@@ -732,6 +758,141 @@ impl App {
                 Err(e) => log::debug!("media cover: {e:#}"),
             }
         });
+    }
+
+    /// Rich frameless mini-player popup near the taskbar when clicking the tray icon while hidden.
+    pub(super) fn paint_tray_popup(&mut self, ctx: &egui::Context) {
+        if !self.tray_popup_open {
+            return;
+        }
+        let id = egui::ViewportId::from_hash_of("tray_mini_popup");
+        let size = egui::vec2(340.0, 146.0);
+        let pos = ctx.input(|i| i.viewport().monitor_size).map(|m| egui::pos2((m.x - size.x - 16.0).max(16.0), (m.y - size.y - 56.0).max(16.0)));
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("BitChord Mini")
+            .with_inner_size(size)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_resizable(false)
+            .with_taskbar(false);
+        if let Some(p) = pos {
+            builder = builder.with_position(p);
+        }
+
+        let mut close_now = false;
+        let mut open_full = false;
+        let mut do_prev = false;
+        let mut do_toggle = false;
+        let mut do_next = false;
+        let mut do_like = false;
+        let mut seek_to: Option<f32> = None;
+
+        let cur = self.current().cloned();
+        let playing = self.playing();
+        let pos_secs = self.audio.status.position().as_secs_f32();
+        let dur_secs = self.audio.status.duration().map(|d| d.as_secs_f32()).or_else(|| cur.as_ref().and_then(|t| t.duration.map(|d| d as f32))).unwrap_or(0.0);
+        let liked = cur.as_ref().is_some_and(|t| self.liked.contains(&t.id));
+        let accent = self.accent;
+
+        ctx.show_viewport_immediate(id, builder, |vctx, _| {
+            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+                close_now = true;
+            }
+            egui::CentralPanel::default()
+                .frame(super::notes::surface().corner_radius(14.0).inner_margin(12.0))
+                .show(vctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (art_rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+                        if let Some(t) = &cur {
+                            super::widgets::paint_cover(ui, art_rect, &t.thumbs, 8.0, 1.0);
+                        } else {
+                            ui.painter().rect_filled(art_rect, 8.0, crate::theme::glass(0.08));
+                        }
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            let title = cur.as_ref().map_or("Nothing playing", |t| t.title.as_str());
+                            let artist = cur.as_ref().map_or_else(|| "BitChord".to_owned(), |t| t.artist_line());
+                            ui.add(egui::Label::new(egui::RichText::new(title).font(crate::theme::bold(14.0)).color(crate::theme::text())).truncate());
+                            ui.add(egui::Label::new(egui::RichText::new(artist).font(crate::theme::regular(12.0)).color(crate::theme::text_dim())).truncate());
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.button(egui::RichText::new(if liked { "♥" } else { "♡" }).color(if liked { accent } else { crate::theme::text_dim() })).clicked() {
+                                    do_like = true;
+                                }
+                                if ui.button(egui::RichText::new("Open").font(crate::theme::regular(11.5))).clicked() {
+                                    open_full = true;
+                                }
+                                if ui.button(egui::RichText::new("×").font(crate::theme::regular(12.0))).clicked() {
+                                    close_now = true;
+                                }
+                            });
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    let frac = if dur_secs > 0.0 { (pos_secs / dur_secs).clamp(0.0, 1.0) } else { 0.0 };
+                    let (bar_rect, bar_resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::click());
+                    let track_rect = egui::Rect::from_center_size(bar_rect.center(), egui::vec2(bar_rect.width(), 4.0));
+                    ui.painter().rect_filled(track_rect, 2.0, crate::theme::glass(0.14));
+                    let fill_rect = egui::Rect::from_min_size(track_rect.min, egui::vec2(track_rect.width() * frac, track_rect.height()));
+                    ui.painter().rect_filled(fill_rect, 2.0, accent);
+                    if bar_resp.clicked() && dur_secs > 0.0 && let Some(ptr) = bar_resp.interact_pointer_pos() {
+                        let f = ((ptr.x - track_rect.min.x) / track_rect.width().max(1.0)).clamp(0.0, 1.0);
+                        seek_to = Some(f * dur_secs);
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(super::fmt_time(pos_secs as u32)).font(crate::theme::regular(11.0)).color(crate::theme::text_faint()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(super::fmt_time(dur_secs as u32)).font(crate::theme::regular(11.0)).color(crate::theme::text_faint()));
+                        });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let w = ui.available_width();
+                            ui.add_space(((w - 150.0) * 0.5).max(0.0));
+                            if ui.button(egui::RichText::new("⏮").font(crate::theme::bold(14.0))).clicked() {
+                                do_prev = true;
+                            }
+                            if ui.button(egui::RichText::new(if playing { "⏸" } else { "▶" }).font(crate::theme::bold(15.0)).color(accent)).clicked() {
+                                do_toggle = true;
+                            }
+                            if ui.button(egui::RichText::new("⏭").font(crate::theme::bold(14.0))).clicked() {
+                                do_next = true;
+                            }
+                        });
+                    });
+                });
+            if playing {
+                vctx.request_repaint_after(Duration::from_millis(250));
+            }
+        });
+
+        if close_now {
+            self.tray_popup_open = false;
+        }
+        if open_full {
+            self.tray_popup_open = false;
+            self.show_window(ctx);
+        }
+        if do_prev {
+            self.prev();
+        }
+        if do_toggle {
+            self.toggle();
+        }
+        if do_next {
+            self.next();
+        }
+        if do_like && let Some(t) = cur {
+            self.apply(super::Action::Like(t, !liked));
+        }
+        if let Some(s) = seek_to {
+            self.apply(super::Action::Seek(s));
+        }
     }
 }
 
