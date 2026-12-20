@@ -2,6 +2,19 @@
 
 All notable changes to **BitChord PC** are documented in this file.
 
+## [2.7.4] - 2026-12-20
+
+### Added
+- **Spotify-Style BitChord Mobile Connect Parity** (`src/mobile_connect.rs`, `src/ui/responses.rs`, `src/ui/shell.rs`): Immediate PC state/queue push on connect/reconnect (`MobileEvent::Connected`), bidirectional remote-playback tracking (`pc_playing` / `remote_id`), canonical control action normalization, a 1-click **Devices / Connect** button in the bottom player bar, a clickable **"Listening on `<Phone>`"** pill, and live phone track/art/progress + remote control routing directly from the player bar.
+- **Collapsible Lyrics Sources Dropdown** (`src/ui/settings_pages.rs`): Collapsed **Lyrics sources** in **Settings › Lyrics** into a toggleable dropdown showing `"X / Y enabled"` (auto-expands on search).
+
+### Fixed
+- **Desktop Lyrics Overlay Overhaul** (`src/thumbar.rs`, `src/ui/desktop_lyrics.rs`): Stripped native Windows caption/DWM box (`WS_CAPTION`/`WS_SYSMENU`, `DWMSBT_NONE`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`), added `WM_NCCALCSIZE` + `WM_ERASEBKGND` + 8px DPI-scaled `WM_NCHITTEST` border resizing, replaced broken icon font glyphs with crisp vector padlock/`×` pills, separated resize/drag hitboxes, and added slide-up/fade-in transitions, drop shadow + accent glow, and breathing underline shimmer.
+- **Cross Control QR Code & Device Row Layout** (`src/ui/dialogs.rs`): Cached `(url, egui::TextureHandle)` so the QR code renders instead of a blank white square, and stacked connected phone rows onto two clean lines to prevent overlapping text/buttons.
+
+### Security
+- **Site CSP Headers & Poison-Safe Locks** (`site/_headers`, `build.rs`, `src/ytmapi.rs`, `src/webmusic.rs`, `src/theme.rs`, `src/shader.rs`, `src/audio.rs`, `src/ui/`): Added `Content-Security-Policy` and security headers for the static site, warned on `WebView2Loader.dll` copy failure in `build.rs`, and replaced remaining lock `.unwrap()` calls with poison recovery.
+
 ## [2.7.3] - 2026-12-20
 
 ### Security
