@@ -16,14 +16,15 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   publish:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Publish
         env:
@@ -32,6 +33,10 @@ jobs:
           TAG: ${{ inputs.tag }}
           TITLE: ${{ inputs.title }}
         run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "Invalid TAG: '$TAG'" >&2
+            exit 1
+          fi
           notes=".github/release-notes/$TAG.md"
           [ -f "$notes" ] || { echo "no $notes"; exit 1; }
           gh release view "$TAG" --json isDraft,name,assets

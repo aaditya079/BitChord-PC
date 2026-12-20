@@ -86,7 +86,7 @@ impl OpusSource {
             channels,
             buf: Vec::new(),
             pos: 0,
-            skip: pre_skip * channels as usize,
+            skip: pre_skip.saturating_mul(channels as usize),
             duration: (duration_ms > 0).then(|| Duration::from_millis(duration_ms)),
         })
     }
@@ -102,12 +102,13 @@ impl OpusSource {
                 continue;
             }
             let ch = self.channels as usize;
-            self.buf.resize(MAX_FRAME * ch, 0.0);
+            let frame_samples = MAX_FRAME.saturating_mul(ch);
+            self.buf.resize(frame_samples, 0.0);
             match self.decoder.decode(&packet.data, MAX_FRAME, &mut self.buf) {
                 Ok(n) => {
-                    self.buf.truncate(n * ch);
+                    self.buf.truncate(n.saturating_mul(ch).min(self.buf.len()));
                     let drop = self.skip.min(self.buf.len());
-                    self.skip -= drop;
+                    self.skip = self.skip.saturating_sub(drop);
                     self.pos = drop;
                     if self.pos < self.buf.len() {
                         return true;
@@ -137,7 +138,7 @@ impl rodio::Source for OpusSource {
     /// the resampler after a player's queue keeps 48 kHz for the songs queued after
     /// this one, and a 44.1 kHz song then plays 9 % fast.
     fn current_span_len(&self) -> Option<usize> {
-        Some((self.buf.len() - self.pos).max(self.channels as usize))
+        Some(self.buf.len().saturating_sub(self.pos).max(self.channels as usize))
     }
     fn channels(&self) -> rodio::ChannelCount {
         NonZero::new(self.channels).unwrap_or(NonZero::<u16>::MIN)
@@ -158,13 +159,15 @@ impl rodio::Source for OpusSource {
             t.seconds as f64 + t.frac
         });
         let ahead = (pos.as_secs_f64() - at).max(0.0);
+        let ahead = if ahead.is_finite() { ahead } else { 0.0 };
         // A fresh decoder: nothing from before the jump carries over.
         if let Ok(d) = OpusDecoder::new(RATE as i32, self.channels as usize) {
             self.decoder = d;
         }
         self.buf.clear();
         self.pos = 0;
-        self.skip = (ahead * RATE as f64) as usize * self.channels as usize;
+        let skip_frames = (ahead * RATE as f64).round().clamp(0.0, (RATE as f64) * 86_400.0) as usize;
+        self.skip = skip_frames.saturating_mul(self.channels as usize);
         Ok(())
     }
 }

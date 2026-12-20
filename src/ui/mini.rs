@@ -103,8 +103,8 @@ mod shape {
         }
         // SAFETY: the window's own message, passed on as it came.
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-        let shape = *super::SHAPE.lock().unwrap();
-        let Some((ratio, min, max)) = shape.filter(|_| msg == WM_SIZING) else { return result };
+        let shape = *super::SHAPE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((ratio, min, max)) = shape.filter(|_| msg == WM_SIZING && lparam.0 != 0) else { return result };
         let (mut outer, mut inner) = (RECT::default(), RECT::default());
         // SAFETY: the app's own window; the rectangles are ours.
         if unsafe { GetWindowRect(hwnd, &mut outer).is_err() || GetClientRect(hwnd, &mut inner).is_err() } {
@@ -337,7 +337,7 @@ impl Mini {
         #[cfg(windows)]
         {
             let px = ctx.pixels_per_point();
-            *SHAPE.lock().unwrap() = ratio.map(|r| (r, VIDEO_MIN * px, VIDEO_MAX * px));
+            *SHAPE.lock().unwrap_or_else(|e| e.into_inner()) = ratio.map(|r| (r, VIDEO_MIN * px, VIDEO_MAX * px));
         }
         let Some(ratio) = ratio else {
             if !self.showing() {

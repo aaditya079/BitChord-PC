@@ -287,8 +287,16 @@ impl Session {
         const ORIGIN: &str = "https://music.youtube.com";
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let p = path.to_owned();
-        let bytes = tokio::task::spawn_blocking(move || std::fs::read(p)).await??;
-        anyhow::ensure!(bytes.len() <= 300 * 1024 * 1024, "{name} is larger than 300 MB");
+        let meta_name = name.clone();
+        let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+            const MAX_UPLOAD_BYTES: u64 = 300 * 1024 * 1024;
+            let len = std::fs::metadata(&p)?.len();
+            anyhow::ensure!(len <= MAX_UPLOAD_BYTES, "{meta_name} is larger than 300 MB");
+            let bytes = std::fs::read(&p)?;
+            anyhow::ensure!(bytes.len() as u64 <= MAX_UPLOAD_BYTES, "{meta_name} is larger than 300 MB");
+            Ok(bytes)
+        })
+        .await??;
         let req = |url: &str| -> anyhow::Result<reqwest::RequestBuilder> {
             let req = http
                 .post(url)

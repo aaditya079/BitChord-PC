@@ -246,9 +246,12 @@ impl Bits<'_> {
 fn parse_track(moov: &[u8]) -> Option<Track> {
     let mdia = ["trak", "mdia"];
     let mdhd = find(moov, &[mdia[0], mdia[1], "mdhd"])?;
-    let timescale = if mdhd[0] == 1 { be32(mdhd, 20)? } else { be32(mdhd, 12)? };
+    let timescale = if *mdhd.first()? == 1 { be32(mdhd, 20)? } else { be32(mdhd, 12)? };
+    if timescale == 0 {
+        return None;
+    }
     let stsd = find(moov, &["trak", "mdia", "minf", "stbl", "stsd"])?;
-    let at = stsd.windows(4).position(|w| w == b"avcC")? + 4;
+    let at = stsd.windows(4).position(|w| w == b"avcC")?.checked_add(4)?;
     let c = stsd.get(at..)?;
     let nal_len = (*c.get(4)? & 3) as usize + 1;
     // The first SPS's: the one a stream starts with.
@@ -270,7 +273,7 @@ fn parse_track(moov: &[u8]) -> Option<Track> {
     copy(pps, &mut o)?;
     let default_duration = find(moov, &["mvex", "trex"]).and_then(|t| be32(t, 12)).unwrap_or(0);
     // With B-frames the first frame shows late; the edit list takes that back out.
-    let start = find(moov, &["trak", "edts", "elst"]).and_then(|e| if e[0] == 1 { be64(e, 16).map(|v| v as i64) } else { be32(e, 12).map(|v| v as i32 as i64) }).filter(|v| *v > 0).unwrap_or(0);
+    let start = find(moov, &["trak", "edts", "elst"]).and_then(|e| if *e.first()? == 1 { be64(e, 16).map(|v| v as i64) } else { be32(e, 12).map(|v| v as i32 as i64) }).filter(|v| *v > 0).unwrap_or(0);
     Some(Track { params, nal_len, timescale, default_duration, start, colors })
 }
 
@@ -286,7 +289,11 @@ pub struct Fragment {
 /// The `sidx` box's fragments. `after`: the byte right after the box, where offsets count from.
 fn parse_index(sidx: &[u8], after: u64) -> Option<Vec<Fragment>> {
     let v1 = *sidx.first()? == 1;
-    let timescale = be32(sidx, 8)? as f64;
+    let timescale_u32 = be32(sidx, 8)?;
+    if timescale_u32 == 0 {
+        return None;
+    }
+    let timescale = timescale_u32 as f64;
     let (mut time, first, mut at) = if v1 { (be64(sidx, 12)?, be64(sidx, 20)?, 28) } else { (be32(sidx, 12)? as u64, be32(sidx, 16)? as u64, 20) };
     let count = u16::from_be_bytes(sidx.get(at + 2..at + 4)?.try_into().ok()?) as usize;
     at += 4;
@@ -351,21 +358,26 @@ fn parse_moof(moof: &[u8], moof_at: usize, track: &Track, out: &mut Vec<Sample>)
     };
     let default_size = if flags & 0x10 != 0 { be32(tfhd, o)? } else { 0 };
     let tfdt = find(traf, &["tfdt"])?;
-    let mut time = if tfdt[0] == 1 { be64(tfdt, 4)? as i64 } else { be32(tfdt, 4)? as i64 };
+    let mut time = if *tfdt.first()? == 1 { be64(tfdt, 4)? as i64 } else { be32(tfdt, 4)? as i64 };
     let trun = find(traf, &["trun"])?;
     let flags = be32(trun, 0)? & 0xff_ffff;
     let count = be32(trun, 4)? as usize;
+    if count > 2_000_000usize.saturating_sub(out.len()) || track.timescale == 0 {
+        return None;
+    }
     let mut o = 8;
     // Counted from the start of the `moof`, as YouTube's files say to.
     let mut at = moof_at;
     if flags & 0x1 != 0 {
-        at = (moof_at as i64 + be32(trun, o)? as i32 as i64) as usize;
+        let data_offset = be32(trun, o)? as i32 as i64;
+        let base = i64::try_from(moof_at).ok()?;
+        at = usize::try_from(base.checked_add(data_offset)?).ok()?;
         o += 4;
     }
     if flags & 0x4 != 0 {
         o += 4;
     }
-    let scale = track.timescale.max(1) as f64;
+    let scale = track.timescale as f64;
     for _ in 0..count {
         let duration = if flags & 0x100 != 0 {
             o += 4;
@@ -388,9 +400,9 @@ fn parse_moof(moof: &[u8], moof_at: usize, track: &Track, out: &mut Vec<Sample>)
         } else {
             0
         };
-        out.push(Sample { at, size, pts: (time + offset - track.start) as f64 / scale });
-        at += size;
-        time += duration as i64;
+        out.push(Sample { at, size, pts: (time.saturating_add(offset).saturating_sub(track.start)) as f64 / scale });
+        at = at.checked_add(size)?;
+        time = time.saturating_add(duration as i64);
     }
     Some(())
 }
@@ -402,10 +414,13 @@ fn annex_b(sample: &[u8], nal_len: usize) -> Vec<u8> {
     while i + nal_len <= sample.len() {
         let len = sample[i..i + nal_len].iter().fold(0usize, |n, b| n << 8 | *b as usize);
         i += nal_len;
-        let Some(nal) = sample.get(i..i + len) else { break };
+        let Some(nal) = i.checked_add(len).and_then(|end| sample.get(i..end)) else { break };
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(nal);
-        i += len;
+        i = match i.checked_add(len) {
+            Some(next) => next,
+            None => break,
+        };
     }
     out
 }
@@ -614,13 +629,16 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
         }
         let f = fragments[next];
         next += 1;
+        if f.size == 0 {
+            continue;
+        }
         // Decoded as it arrives: each picture once its bytes are in, not after all of them.
         let mut dl = download(f.offset, f.offset + f.size as u64 - 1);
         let (mut bytes, mut done) = (Vec::with_capacity(f.size as usize), 0);
         loop {
             let more = dl.more(&mut bytes)?;
             let samples = parse_fragment(&bytes, &track);
-            while let Some(sample) = samples.get(done).filter(|s| s.at + s.size <= bytes.len()) {
+            while let Some(sample) = samples.get(done).filter(|s| s.at.checked_add(s.size).is_some_and(|end| end <= bytes.len())) {
                 done += 1;
                 let data = &bytes[sample.at..sample.at + sample.size];
                 let clock = status.position_smooth().as_secs_f64();
@@ -693,7 +711,10 @@ fn disposable(sample: &[u8], nal_len: usize) -> bool {
             }
             slices += 1;
         }
-        i += len;
+        i = match i.checked_add(len) {
+            Some(next) => next,
+            None => break,
+        };
     }
     slices > 0
 }
@@ -914,5 +935,20 @@ mod tests {
         assert_eq!(uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
         // All black: can't tell.
         assert_eq!(content_uv(&framed(egui::Rect::NOTHING)), None);
+    }
+
+    #[test]
+    fn trun_rejects_excessive_sample_count_and_negative_offset_wrap() {
+        let tfhd = boxed(b"tfhd", &u32s(&[0, 1]));
+        let tfdt = boxed(b"tfdt", &u32s(&[0, 0]));
+        // Excessive sample count (0x7fff_ffff) must not OOM or panic.
+        let trun_oom = boxed(b"trun", &u32s(&[0, 0x7fff_ffff]));
+        let moof_oom = boxed(b"moof", &boxed(b"traf", &[tfhd.clone(), tfdt.clone(), trun_oom].concat()));
+        assert!(parse_fragment(&moof_oom, &track()).is_empty());
+
+        // Negative data_offset from moof_at == 0 must not wrap to usize::MAX.
+        let trun_neg = boxed(b"trun", &u32s(&[0x1 | 0x200, 1, (-100i32) as u32, 16]));
+        let moof_neg = boxed(b"moof", &boxed(b"traf", &[tfhd, tfdt, trun_neg].concat()));
+        assert!(parse_fragment(&moof_neg, &track()).is_empty());
     }
 }

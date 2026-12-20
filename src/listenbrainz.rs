@@ -51,7 +51,7 @@ pub fn init(data_dir: &Path) {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    *STATE.lock().unwrap() = State {
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State {
         session,
         data_dir: data_dir.to_owned(),
         queue,
@@ -61,12 +61,12 @@ pub fn init(data_dir: &Path) {
 
 /// The connected ListenBrainz user name.
 pub fn user() -> Option<String> {
-    STATE.lock().unwrap().session.as_ref().map(|s| s.user_name.clone())
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).session.as_ref().map(|s| s.user_name.clone())
 }
 
 /// Disconnect and clear the saved token and queue.
 pub fn sign_out() {
-    let mut st = STATE.lock().unwrap();
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     st.session = None;
     st.queue.clear();
     st.session_gen = st.session_gen.wrapping_add(1);
@@ -104,10 +104,17 @@ pub async fn sign_in(http: &reqwest::Client, token: &str, data_dir: &Path) -> an
         .to_owned();
 
     crate::vault::set(VAULT, data_dir, format!("{user_name}\n{token}").as_bytes())?;
-    STATE.lock().unwrap().session = Some(Session {
-        user_name: user_name.clone(),
-        token: token.to_owned(),
-    });
+    {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        st.data_dir = data_dir.to_owned();
+        st.queue.clear();
+        st.session_gen = st.session_gen.wrapping_add(1);
+        st.session = Some(Session {
+            user_name: user_name.clone(),
+            token: token.to_owned(),
+        });
+        save_queue(&st);
+    }
 
     log::info!("listenbrainz: connected as {user_name}");
     Ok(user_name)
@@ -129,7 +136,7 @@ pub async fn now_playing(http: &reqwest::Client, s: &Scrobble) {
         metadata["release_name"] = json!(album);
     }
     if let Some(dur) = s.duration {
-        metadata["additional_info"]["duration_ms"] = json!(dur * 1000);
+        metadata["additional_info"]["duration_ms"] = json!(dur.saturating_mul(1000));
     }
 
     let body = json!({
@@ -162,11 +169,11 @@ pub async fn now_playing(http: &reqwest::Client, s: &Scrobble) {
 
 /// Scrobble `s`, flushing any earlier queued listens from disk.
 pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
-    let initial_gen = STATE.lock().unwrap().session_gen;
+    let initial_gen = STATE.lock().unwrap_or_else(|e| e.into_inner()).session_gen;
     let _sending = SENDING.lock().await;
 
     let (token, cur_gen) = {
-        let mut st = STATE.lock().unwrap();
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         if st.session_gen != initial_gen {
             return;
         }
@@ -178,7 +185,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
 
     loop {
         let batch: Vec<Scrobble> = {
-            let st = STATE.lock().unwrap();
+            let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             if st.session_gen != cur_gen {
                 break;
             }
@@ -203,7 +210,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
                     meta["release_name"] = json!(album);
                 }
                 if let Some(dur) = item.duration {
-                    meta["additional_info"]["duration_ms"] = json!(dur * 1000);
+                    meta["additional_info"]["duration_ms"] = json!(dur.saturating_mul(1000));
                 }
 
                 json!({
@@ -227,7 +234,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
         {
             Ok(r) if r.status().is_success() => {
                 log::info!("listenbrainz: scrobbled {} listens", batch.len());
-                let mut st = STATE.lock().unwrap();
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 if st.session_gen == cur_gen && st.queue.len() >= batch.len() {
                     st.queue.drain(..batch.len());
                     save_queue(&st);
@@ -236,7 +243,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 log::warn!("listenbrainz: unauthorized token; signing out");
                 {
-                    let mut st = STATE.lock().unwrap();
+                    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                     if st.session_gen == cur_gen {
                         st.session = None;
                         st.queue.clear();
@@ -253,12 +260,12 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
                     r.status(),
                     batch.len()
                 );
-                save_queue(&STATE.lock().unwrap());
+                save_queue(&STATE.lock().unwrap_or_else(|e| e.into_inner()));
                 break;
             }
             Err(e) => {
                 log::warn!("listenbrainz: scrobble failed, keeping {} for later: {e:#}", batch.len());
-                save_queue(&STATE.lock().unwrap());
+                save_queue(&STATE.lock().unwrap_or_else(|e| e.into_inner()));
                 break;
             }
         }
@@ -266,7 +273,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
 }
 
 fn token() -> Option<String> {
-    STATE.lock().unwrap().session.as_ref().map(|s| s.token.clone())
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).session.as_ref().map(|s| s.token.clone())
 }
 
 fn save_queue(st: &State) {

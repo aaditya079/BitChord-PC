@@ -1,5 +1,5 @@
 use std::{
-    convert::{TryFrom, TryInto},
+    convert::TryFrom,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -123,11 +123,10 @@ where
         });
 
         b.method("OpenUri", ("Uri",), (), {
-            let event_handler = event_handler.clone();
-
-            move |_, _, (uri,): (String,)| {
-                (event_handler.lock().unwrap())(MediaControlEvent::OpenUri(uri));
-                Ok(())
+            move |_, _, (_uri,): (String,)| {
+                Err::<(), _>(dbus_crossroads::MethodErr::failed(
+                    "URI scheme not supported",
+                ))
             }
         });
 
@@ -163,7 +162,14 @@ where
             .set({
                 let event_handler = event_handler.clone();
                 move |_, _, volume: f64| {
-                    (event_handler.lock().unwrap())(MediaControlEvent::SetVolume(volume));
+                    if !volume.is_finite() || volume < 0.0 {
+                        return Err(dbus_crossroads::MethodErr::invalid_arg(
+                            "volume must be finite and non-negative",
+                        ));
+                    }
+                    (event_handler.lock().unwrap_or_else(|e| e.into_inner()))(
+                        MediaControlEvent::SetVolume(volume),
+                    );
                     Ok(Some(volume))
                 }
             })
@@ -179,11 +185,9 @@ where
                     }
                     | MediaPlayback::Paused {
                         progress: Some(progress),
-                    } => progress.0.as_micros(),
+                    } => progress.0.as_micros().min(i64::MAX as u128) as i64,
                     _ => 0,
-                }
-                .try_into()
-                .unwrap();
+                };
                 Ok(progress)
             }
         });

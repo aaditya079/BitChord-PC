@@ -58,7 +58,7 @@ impl From<MediaMetadata<'_>> for OwnedMetadata {
             artist: other.artist.map(|s| s.to_string()),
             album: other.album.map(|s| s.to_string()),
             cover_url: other.cover_url.map(|s| s.to_string()),
-            duration: other.duration.map(|d| d.as_micros().try_into().unwrap()),
+            duration: other.duration.map(|d| d.as_micros().min(i64::MAX as u128) as i64),
         }
     }
 }
@@ -254,9 +254,10 @@ impl PlayerInterface {
         }
     }
 
-    fn open_uri(&self, uri: String) {
-        // NOTE: we should check if the URI is in the `SupportedUriSchemes` list.
-        self.send_event(MediaControlEvent::OpenUri(uri));
+    fn open_uri(&self, _uri: String) -> zbus::fdo::Result<()> {
+        Err(zbus::fdo::Error::NotSupported(
+            "URI scheme not supported".to_string(),
+        ))
     }
 
     #[dbus_interface(property)]
@@ -320,8 +321,14 @@ impl PlayerInterface {
     }
 
     #[dbus_interface(property)]
-    fn set_volume(&self, volume: f64) {
+    fn set_volume(&self, volume: f64) -> zbus::fdo::Result<()> {
+        if !volume.is_finite() || volume < 0.0 {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "volume must be finite and non-negative".to_string(),
+            ));
+        }
         self.send_event(MediaControlEvent::SetVolume(volume));
+        Ok(())
     }
 
     #[dbus_interface(property)]
@@ -336,7 +343,7 @@ impl PlayerInterface {
             _ => 0,
         };
 
-        position.try_into().unwrap_or(0)
+        position.min(i64::MAX as u128) as i64
     }
 
     #[dbus_interface(property)]

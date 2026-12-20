@@ -92,7 +92,7 @@ pub async fn lookup(http: &reqwest::Client, endpoint: &str, name: &str) -> Optio
         }
     };
     let status = resp.status();
-    let body = match resp.bytes().await {
+    let body = match crate::images::read_limited(resp, 2 * 1024 * 1024).await {
         Ok(b) => b,
         Err(e) => {
             log::info!("artist signature: the answer from the service broke off ({e})");
@@ -131,7 +131,7 @@ pub async fn lookup(http: &reqwest::Client, endpoint: &str, name: &str) -> Optio
         }
     };
     let status = resp.status();
-    let bytes = match resp.bytes().await {
+    let bytes = match crate::images::read_limited(resp, crate::images::MAX_IMAGE_BYTES).await {
         Ok(b) => b,
         Err(e) => {
             log::info!("artist signature: the asset for '{name}' broke off ({e})");
@@ -142,7 +142,19 @@ pub async fn lookup(http: &reqwest::Client, endpoint: &str, name: &str) -> Optio
         log::info!("artist signature: the asset for '{name}' answered {status}");
         return None;
     }
-    let img = match image::load_from_memory(&bytes) {
+    let mut reader = match image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format() {
+        Ok(r) => r,
+        Err(e) => {
+            log::debug!("artist signature: the asset is not an image ({e})");
+            return None;
+        }
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let img = match reader.decode() {
         Ok(i) => i.to_rgba8(),
         Err(e) => {
             log::debug!("artist signature: the asset is not an image ({e})");

@@ -454,6 +454,7 @@ fn status_badge(position_ms: u64, duration_ms: u64, paused: bool, source: Option
 }
 
 fn rendered_badge(step: u8, paused: bool) -> &'static str {
+    let step = step.min(20);
     static URLS: [[OnceLock<String>; 21]; 2] = [const { [const { OnceLock::new() }; 21] }; 2];
     URLS[usize::from(paused)][usize::from(step)].get_or_init(|| {
         let (color, glyph) = if paused { ("#ffcc77", "Ⅱ") } else { ("#55dd99", "▶") };
@@ -641,9 +642,16 @@ fn make_preview(key: String, bytes: &[u8], animated: bool) -> anyhow::Result<Arc
     };
     let mut frames = Vec::new();
     if animated {
+        const MAX_PREVIEW_FRAMES: usize = 512;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(2048);
+        limits.max_image_height = Some(2048);
+        limits.max_alloc = Some(64 * 1024 * 1024);
         let mut at: u32 = 0;
         let mut next: u32 = 0;
-        for frame in GifDecoder::new(Cursor::new(bytes))?.into_frames() {
+        let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
+        image::ImageDecoder::set_limits(&mut decoder, limits)?;
+        for frame in decoder.into_frames().take(MAX_PREVIEW_FRAMES) {
             let frame = frame?;
             let delay: Duration = frame.delay().into();
             let end = at.saturating_add(delay.as_millis() as u32);
@@ -890,7 +898,8 @@ pub fn badge_bytes(step: u8, paused: bool) -> &'static [u8] {
         badges!("playing"; "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20");
     const PAUSED: [&[u8]; 21] =
         badges!("paused"; "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20");
-    if paused { PAUSED[usize::from(step)] } else { PLAYING[usize::from(step)] }
+    let idx = usize::from(step.min(20));
+    if paused { PAUSED[idx] } else { PLAYING[idx] }
 }
 
 #[cfg(test)]

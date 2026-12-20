@@ -213,8 +213,13 @@ fn bullet(t: &str) -> Option<(&str, Option<u32>)> {
         return Some((b, None));
     }
     let digits = t.chars().take_while(char::is_ascii_digit).count();
-    (digits > 0 && digits < 10 && matches!(t.chars().nth(digits), Some('.' | ')') if t.chars().nth(digits + 1).is_some_and(char::is_whitespace)))
-        .then(|| (t[digits + 2..].trim(), Some(t[..digits].parse().ok()).flatten()))
+    if digits > 0 && digits < 10 {
+        let mut chars = t[digits..].chars();
+        if matches!(chars.next(), Some('.' | ')')) && chars.next().is_some_and(char::is_whitespace) {
+            return Some((chars.as_str().trim(), t[..digits].parse().ok()));
+        }
+    }
+    None
 }
 
 /// An image the whole line is: markdown `![alt](url)` or `<img …>`. `None` when the
@@ -339,7 +344,7 @@ fn tag(s: &str) -> Option<(Tag, &str)> {
                     rest = &rest[end + 1..];
                 }
             } else {
-                let len = rest.chars().take_while(|c| !c.is_whitespace() && *c != '>').count();
+                let len = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
                 value = rest[..len].to_owned();
                 rest = &rest[len..];
             }
@@ -360,7 +365,11 @@ fn drop_scripts(md: &str) -> String {
         // never comes takes the rest of the body, so nothing of it leaks back in.
         let open_end = tag(after).map(|(_, r)| after.len() - r.len()).unwrap_or(after.len());
         let content_end = find_ci(&after[open_end..], "</script>").or_else(|| find_ci(&after[open_end..], "</style")).map_or(after.len(), |e| open_end + e);
-        let close_end = if content_end < after.len() { content_end + 9 } else { content_end };
+        let close_end = if content_end < after.len() {
+            after[content_end..].find('>').map_or(after.len(), |g| content_end + g + 1)
+        } else {
+            content_end
+        };
         let skip = close_end.max(open_end).min(after.len());
         rest = &after[skip..];
     }
@@ -493,7 +502,10 @@ fn spans(s: &str) -> Vec<Span> {
                                 Some(url) => out.push(Span::Link { text: label, url, style }),
                                 None => text.push_str(&label),
                             }
-                            rest = rest.get(end..).and_then(|r| r.strip_prefix("</a>")).unwrap_or("");
+                            rest = rest
+                                .get(end..)
+                                .and_then(|r| r.get(..4).filter(|p| p.eq_ignore_ascii_case("</a>")).and_then(|_| r.get(4..)))
+                                .unwrap_or("");
                         }
                         ("img", _) => {
                             if let Some(img) = img_from(&t) {

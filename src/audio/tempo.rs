@@ -28,6 +28,9 @@ impl Default for Speed {
 impl Speed {
     /// Rounded, so a slider's steps land on exactly 1x, which costs nothing.
     pub fn set(&self, speed: f32) {
+        if !speed.is_finite() {
+            return;
+        }
         let speed = (speed.clamp(MIN_SPEED, MAX_SPEED) * 1000.0).round() / 1000.0;
         self.0.store(speed.to_bits(), Ordering::Relaxed);
     }
@@ -189,7 +192,8 @@ impl<S: rodio::Source> Tempo<S> {
 
     /// The next frame at the listener's speed onto `out`. False once the song's over.
     fn next_frame(&mut self) -> bool {
-        let speed = self.speed.get();
+        let raw_speed = self.speed.get();
+        let speed = if raw_speed.is_finite() { raw_speed.clamp(MIN_SPEED, MAX_SPEED) } else { 1.0 };
         if speed == 1.0 {
             self.t = self.t.round();
         } else if self.kernel.speed != speed {

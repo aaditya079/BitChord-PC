@@ -25,32 +25,17 @@ pub enum ResolvedSpotify {
     Collection { title: String, #[allow(dead_code)] kind: SpotifyKind, #[allow(dead_code)] tracks: Vec<(String, String)> },
 }
 
+fn is_valid_spotify_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 /// Detects and parses a Spotify URL or URI if valid.
 pub fn parse_spotify_link(input: &str) -> Option<SpotifyLink> {
     let s = input.trim();
     if let Some(rest) = s.strip_prefix("spotify:") {
         let (kind_str, id) = rest.split_once(':')?;
         let id = id.split('?').next().unwrap_or(id).trim().to_owned();
-        let kind = match kind_str {
-            "track" => SpotifyKind::Track,
-            "playlist" => SpotifyKind::Playlist,
-            "album" => SpotifyKind::Album,
-            _ => return None,
-        };
-        let clean_url = format!("https://open.spotify.com/{kind_str}/{id}");
-        return Some(SpotifyLink { kind, id, clean_url });
-    }
-
-    if s.contains("open.spotify.com/") {
-        let path = s.split("open.spotify.com/").nth(1)?;
-        let mut segments = path.split('/').filter(|seg| !seg.is_empty());
-        let mut kind_str = segments.next()?;
-        if kind_str.starts_with("intl-") {
-            kind_str = segments.next()?;
-        }
-        let id_part = segments.next()?;
-        let id = id_part.split('?').next().unwrap_or(id_part).trim().to_owned();
-        if id.is_empty() {
+        if !is_valid_spotify_id(&id) {
             return None;
         }
         let kind = match kind_str {
@@ -63,7 +48,27 @@ pub fn parse_spotify_link(input: &str) -> Option<SpotifyLink> {
         return Some(SpotifyLink { kind, id, clean_url });
     }
 
-    None
+    let url = url::Url::parse(s).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("open.spotify.com") {
+        return None;
+    }
+    let mut segments = url.path_segments()?.filter(|seg| !seg.is_empty());
+    let mut kind_str = segments.next()?;
+    if kind_str.starts_with("intl-") {
+        kind_str = segments.next()?;
+    }
+    let id = segments.next()?.trim().to_owned();
+    if !is_valid_spotify_id(&id) {
+        return None;
+    }
+    let kind = match kind_str {
+        "track" => SpotifyKind::Track,
+        "playlist" => SpotifyKind::Playlist,
+        "album" => SpotifyKind::Album,
+        _ => return None,
+    };
+    let clean_url = format!("https://open.spotify.com/{kind_str}/{id}");
+    Some(SpotifyLink { kind, id, clean_url })
 }
 
 /// Resolves a Spotify link to title, artists, and track list.
@@ -180,5 +185,22 @@ mod tests {
         assert_eq!(pl_intl.id, "37i9dQZF1DXcBWIGoYBM5M");
 
         assert!(parse_spotify_link("https://youtube.com/watch?v=123").is_none());
+    }
+
+    #[test]
+    fn reject_spoofed_hosts_and_invalid_ids() {
+        for bad in [
+            "https://evil.com/open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "https://open.spotify.com.evil.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "https://open.spotify.com@evil.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "https://evil.com/?next=open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "http://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "https://open.spotify.com/track/not-valid-id!",
+            "https://open.spotify.com/track/",
+            "spotify:track:bad_id",
+            "spotify:track:",
+        ] {
+            assert!(parse_spotify_link(bad).is_none(), "should reject {bad}");
+        }
     }
 }

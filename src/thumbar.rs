@@ -55,15 +55,17 @@ mod imp {
     };
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList3, SetWindowSubclass, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_DISABLED,
         THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, FindWindowW, GWLP_HWNDPARENT, GetWindowLongPtrW, HICON, HWND_TOPMOST,
-        ICONINFO, IsWindow, IsWindowVisible, RegisterWindowMessageW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND, WM_POWERBROADCAST,
+        CreateIconIndirect, DestroyIcon, FindWindowW, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowThreadProcessId,
+        HICON, HWND_TOPMOST, ICONINFO, IsWindow, IsWindowVisible, RegisterWindowMessageW, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        WM_COMMAND, WM_POWERBROADCAST,
     };
     use windows::core::w;
 
@@ -125,6 +127,11 @@ mod imp {
                 return;
             };
             if hwnd.0.is_null() {
+                return;
+            }
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != GetCurrentProcessId() {
                 return;
             }
             let raw = hwnd.0 as isize;

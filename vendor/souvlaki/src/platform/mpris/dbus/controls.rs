@@ -6,7 +6,6 @@ use dbus::message::SignalArgs;
 use dbus::Path;
 use std::collections::HashMap;
 use std::convert::From;
-use std::convert::TryInto;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -114,8 +113,7 @@ impl From<MediaMetadata<'_>> for OwnedMetadata {
             artist: other.artist.map(|s| s.to_string()),
             album: other.album.map(|s| s.to_string()),
             cover_url: other.cover_url.map(|s| s.to_string()),
-            // TODO: This should probably not have an unwrap
-            duration: other.duration.map(|d| d.as_micros().try_into().unwrap()),
+            duration: other.duration.map(|d| d.as_micros().min(i64::MAX as u128) as i64),
         }
     }
 }
@@ -228,7 +226,9 @@ where
     conn.start_receive(
         dbus::message::MatchRule::new_method_call(),
         Box::new(move |msg, conn| {
-            cr.handle_message(msg, conn).unwrap();
+            if cr.handle_message(msg, conn).is_err() {
+                eprintln!("souvlaki: failed to handle D-Bus message");
+            }
             true
         }),
     );

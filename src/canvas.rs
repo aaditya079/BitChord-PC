@@ -108,11 +108,21 @@ async fn apple_token(http: &reqwest::Client) -> Option<String> {
         }
     }
     let found = async {
-        let html = http.get("https://music.apple.com/us/browse").header("User-Agent", UA).send().await.ok()?.text().await.ok()?;
+        let resp = http.get("https://music.apple.com/us/browse").header("User-Agent", UA).send().await.ok()?;
+        let html_bytes = crate::images::read_limited(resp, 4 * 1024 * 1024).await.ok()?;
+        let html = String::from_utf8(html_bytes).ok()?;
         let mut scripts: Vec<&str> = html.match_indices("/assets/index").filter_map(|(at, _)| html[at..].split(['"', '\'']).next()).filter(|p| p.ends_with(".js")).collect();
         scripts.dedup();
         for path in scripts {
-            let Ok(js) = async { http.get(format!("https://music.apple.com{path}")).header("User-Agent", UA).send().await?.text().await }.await else { continue };
+            let Ok(js) = async {
+                let resp = http.get(format!("https://music.apple.com{path}")).header("User-Agent", UA).send().await?;
+                let js_bytes = crate::images::read_limited(resp, 16 * 1024 * 1024).await?;
+                anyhow::Ok(String::from_utf8(js_bytes)?)
+            }
+            .await
+            else {
+                continue;
+            };
             let pick = js.match_indices("eyJ").find_map(|(at, _)| {
                 let jwt: String = js[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
                 (jwt.split('.').count() == 3).then_some(())?;
@@ -354,7 +364,11 @@ pub(crate) async fn load_bounded(http: &reqwest::Client, url: &str, side: u32, l
         return Ok(clip.clone());
     }
     let base = url::Url::parse(url)?;
-    let text = |u: url::Url| async move { anyhow::Ok(http.get(u).header("User-Agent", UA).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?) };
+    let text = |u: url::Url| async move {
+        let resp = http.get(u).header("User-Agent", UA).timeout(Duration::from_secs(20)).send().await?.error_for_status()?;
+        let raw = crate::images::read_limited(resp, 2 * 1024 * 1024).await?;
+        anyhow::Ok(String::from_utf8(raw)?)
+    };
     let bytes = |u: url::Url, limit: usize| async move {
         let mut response = http.get(u).header("User-Agent", UA).timeout(Duration::from_secs(30)).send().await?.error_for_status()?;
         let mut out = Vec::new();

@@ -805,7 +805,7 @@ struct Saving(Arc<std::sync::Mutex<DownloadQueue>>, String);
 
 impl Drop for Saving {
     fn drop(&mut self) {
-        self.0.lock().unwrap().saving.remove(&self.1);
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).saving.remove(&self.1);
     }
 }
 
@@ -1551,7 +1551,8 @@ impl Backend {
                     } else {
                         // The backdrop is a 64 px blur; fetch near that, not the 544 px art.
                         let url = model::sized(&url, 2 * crate::art::SIZE);
-                        let bytes = self.http().get(&url).send().await?.error_for_status()?.bytes().await?;
+                        let resp = self.http().get(&url).send().await?.error_for_status()?;
+                        let bytes = crate::images::read_limited(resp, crate::images::MAX_IMAGE_BYTES).await?;
                         tokio::task::spawn_blocking(move || crate::art::process(&bytes)).await??
                     };
                     Resp::Art { key, art }
@@ -2022,14 +2023,14 @@ impl Backend {
         let moot = || {
             self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation
                 || LATEST.load(Ordering::Relaxed) != ticket
-                || self.prefetched.lock().unwrap().as_ref().is_some_and(|(id, _)| *id == video_id)
+                || self.prefetched.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(id, _)| *id == video_id)
         };
         if moot() {
             return Ok(());
         }
         // The URL is looked up meanwhile, but the playing song finishes downloading
         // first: it gets the whole bandwidth.
-        let playing = self.current.lock().unwrap().as_ref().map(|(_, s)| s.clone());
+        let playing = self.current.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, s)| s.clone());
         let (found, ()) = tokio::join!(self.find_stream(&video_id, meta.as_ref(), true), async {
             if let Some(s) = playing {
                 s.finished().await;
@@ -2040,7 +2041,7 @@ impl Backend {
         }
         log::debug!("prefetch {video_id}");
         let shared = self.start_stream(&video_id, found?, true, meta.as_ref());
-        if let Some((_, old)) = self.prefetched.lock().unwrap().replace((video_id, shared)) {
+        if let Some((_, old)) = self.prefetched.lock().unwrap_or_else(|e| e.into_inner()).replace((video_id, shared)) {
             old.cancel();
         }
         Ok(())
@@ -2103,7 +2104,7 @@ impl Backend {
     /// counts too: starting a song clears it, and a restored session sets it.
     async fn stream_duration(&self, video_id: &str) -> Option<u32> {
         for _ in 0..150 {
-            let ms = self.current.lock().unwrap().as_ref().filter(|(id, _)| id == video_id).map(|(_, s)| s.duration_ms);
+            let ms = self.current.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(id, _)| id == video_id).map(|(_, s)| s.duration_ms);
             let ms = ms.filter(|ms| *ms > 0).or_else(|| self.audio.status.duration().map(|d| d.as_millis() as u64));
             if let Some(ms) = ms.filter(|ms| *ms > 0) {
                 return Some((ms / 1000) as u32);
@@ -2163,17 +2164,17 @@ impl Backend {
             return Ok(());
         }
         let mut video_id = song.as_ref().map_or(listed, |s| s.id.as_str()).to_owned();
-        let prefetched = self.prefetched.lock().unwrap().take();
+        let prefetched = self.prefetched.lock().unwrap_or_else(|e| e.into_inner()).take();
         // A reverted song must not replay its buffered hi-res copy: it re-resolves to YouTube.
-        let reverted = self.reverted.lock().unwrap().contains(&video_id);
-        let replay = self.current.lock().unwrap().take().filter(|(id, s)| !reverted && *id == video_id && s.is_complete()).map(|(_, s)| s);
+        let reverted = self.reverted.lock().unwrap_or_else(|e| e.into_inner()).contains(&video_id);
+        let replay = self.current.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(id, s)| !reverted && *id == video_id && s.is_complete()).map(|(_, s)| s);
         let ready = match prefetched {
             // Not one whose download failed (refused, say): that opens afresh.
             // Nor a file stream fetched before file streams turned out to be cut off.
             Some((id, s)) if id == video_id && s.error().is_none() && !(self.visionos_hls.load(Ordering::Relaxed) && s.segments.is_none() && !s.is_complete()) => Some(s),
             // Replaying the current song keeps the next one's prefetch.
             other if replay.is_some() => {
-                *self.prefetched.lock().unwrap() = other;
+                *self.prefetched.lock().unwrap_or_else(|e| e.into_inner()) = other;
                 replay
             }
             // Playback went elsewhere: that prefetch is moot.
@@ -2235,7 +2236,7 @@ impl Backend {
             }
         }
         let video_id = video_id.as_str();
-        *self.current.lock().unwrap() = Some((video_id.to_owned(), shared.clone()));
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some((video_id.to_owned(), shared.clone()));
         log::debug!("play {video_id} (gen {generation}): stream open in {:?}", t0.elapsed());
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
             shared.cancel();
@@ -2264,7 +2265,7 @@ impl Backend {
             }
             Ok(d)
         };
-        self.current_rung.store(0, Ordering::Relaxed);
+        self.current_rung.store(0, Ordering::Release);
         let current_rung = self.current_rung.clone();
         tokio::task::spawn_blocking(move || match open() {
             Ok(decoder) => {
@@ -2274,7 +2275,9 @@ impl Backend {
                 if let Some(mut info) = shared2.info.clone() {
                     info.sample_rate = Some(rodio::Source::sample_rate(&decoder).get());
                     info.channels = Some(rodio::Source::channels(&decoder).get() as u8);
-                    current_rung.store(info.rung(), Ordering::Relaxed);
+                    if audio.status.wanted_gen.load(Ordering::Relaxed) == generation {
+                        current_rung.fetch_max(info.rung(), Ordering::AcqRel);
+                    }
                     let _ = tx.send(Resp::AudioInfo { generation, info });
                 }
                 wake();
@@ -2410,7 +2413,7 @@ impl Backend {
             return None;
         }
         let cell = {
-            let mut songs = self.songs.lock().unwrap();
+            let mut songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
             let key = format!("{listed} {premium} {clean}");
             match songs.get(&key) {
                 Some(cell) => cell.clone(),
@@ -2547,7 +2550,7 @@ impl Backend {
     async fn download(&self, t: &Track, for_video: Option<String>, behind_player: bool) -> anyhow::Result<(PathBuf, bool)> {
         // One save of a song at a time: one on its way already, this waits and takes its file.
         let _saving = loop {
-            if self.batch.lock().unwrap().saving.insert(t.id.clone()) {
+            if self.batch.lock().unwrap_or_else(|e| e.into_inner()).saving.insert(t.id.clone()) {
                 break Saving(self.batch.clone(), t.id.clone());
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -2568,7 +2571,7 @@ impl Backend {
         let shared = s.buffer(false);
         let ahead: Option<stream::Ahead> = behind_player.then(|| {
             let current = self.current.clone();
-            Arc::new(move || current.lock().unwrap().as_ref().map(|(_, s)| s.clone())) as stream::Ahead
+            Arc::new(move || current.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, s)| s.clone())) as stream::Ahead
         });
         stream::download_behind(self.http(), s.media, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format.clone(), None, s.size)), s.ranging, ahead).await;
         if let Some(e) = shared.error() {
@@ -2576,7 +2579,12 @@ impl Backend {
         }
         let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
         let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
-            Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
+            Some(url) => async {
+                let resp = self.http().get(url).send().await?.error_for_status()?;
+                crate::images::read_limited(resp, crate::images::MAX_IMAGE_BYTES).await
+            }
+            .await
+            .ok(),
             None => None,
         };
         let vid = t.id.clone();
@@ -2623,7 +2631,7 @@ impl Backend {
         if !confirmed {
             // Those on their way for this run already aren't asked about again.
             let new = {
-                let q = self.batch.lock().unwrap();
+                let q = self.batch.lock().unwrap_or_else(|e| e.into_inner());
                 todo.iter().filter(|t| key.as_ref().is_none_or(|k| !q.wanted.get(&t.id).is_some_and(|ks| ks.contains(k)))).count()
             };
             if new > LARGE_DOWNLOAD {
@@ -2631,7 +2639,7 @@ impl Backend {
             }
         }
         let skipped = listed.len() - todo.len();
-        let mut q = self.batch.lock().unwrap();
+        let mut q = self.batch.lock().unwrap_or_else(|e| e.into_inner());
         let (key, queued) = q.add(key, title, listed.len(), todo);
         log::info!("download {key}: {queued} songs queued, {skipped} downloaded already");
         for _ in 0..q.more_workers() {
@@ -2647,7 +2655,7 @@ impl Backend {
     /// Download queued songs, one after another, until none are left.
     async fn download_worker(&self) {
         loop {
-            let next = self.batch.lock().unwrap().next();
+            let next = self.batch.lock().unwrap_or_else(|e| e.into_inner()).next();
             let Some(t) = next else { return };
             // On a task of its own, so a panic in it fails this song, not the whole queue.
             let (this, song) = (self.clone(), t.clone());
@@ -2656,7 +2664,7 @@ impl Backend {
                 log::warn!("download {}: {e:#}", t.id);
             }
             {
-                let mut q = self.batch.lock().unwrap();
+                let mut q = self.batch.lock().unwrap_or_else(|e| e.into_inner());
                 q.finish(&t, &result);
                 let _ = self.tx.send(q.snapshot());
             }
@@ -2697,7 +2705,7 @@ impl Backend {
     /// wants them too), and the ones downloading now finish.
     pub fn cancel_downloads(&self, key: &str) {
         {
-            let mut q = self.batch.lock().unwrap();
+            let mut q = self.batch.lock().unwrap_or_else(|e| e.into_inner());
             if !q.cancel(key) {
                 return;
             }
@@ -2717,13 +2725,13 @@ impl Backend {
     /// `allow_hires`: the sources before YouTube are tried (playback only).
     async fn resolve(&self, video_id: &str, best: bool, track: Option<&Track>, allow_hires: bool, prefetch: bool) -> anyhow::Result<(Source, ResolvedStream)> {
         let hq = best || self.hq.load(Ordering::Relaxed);
-        let reverted = self.reverted.lock().unwrap().contains(video_id);
+        let reverted = self.reverted.lock().unwrap_or_else(|e| e.into_inner()).contains(video_id);
         if allow_hires
             && !reverted
             && let Some(track) = track
         {
-            let sources = self.sources.read().unwrap().clone();
-            let hires_clients = self.hires.read().unwrap().clone();
+            let sources = self.sources.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let hires_clients = self.hires.read().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some((kind, source, s)) = self.resolve_sources_parallel(&sources, &hires_clients, track, prefetch, HIRES_WAIT).await {
                 match s.info.as_ref() {
                     Some(info) => log::info!("{video_id}: {} audio from {}", info.badge(), info.source),
@@ -2917,7 +2925,7 @@ impl Backend {
             }
             Source::HiRes => {
                 let track = track.ok_or_else(|| anyhow::anyhow!("no song to look up"))?;
-                let sources = self.hires.read().unwrap().clone();
+                let sources = self.hires.read().unwrap_or_else(|e| e.into_inner()).clone();
                 anyhow::ensure!(!sources.is_empty(), "no hi-res source is set");
                 self.from_hires(&sources, track, false).await.ok_or_else(|| anyhow::anyhow!("no hi-res source has a copy"))?
             }
@@ -3068,7 +3076,7 @@ impl Backend {
         // Snapshotted first: this future has to stay Send (a download's refresher calls it
         // through resolve_from), and a for loop keeps its iterator expression's guard alive
         // for the whole loop — over every await in the body.
-        let sources = self.sources.read().unwrap().clone();
+        let sources = self.sources.read().unwrap_or_else(|e| e.into_inner()).clone();
         for (kind, on) in sources {
             if !on {
                 continue;
@@ -3211,7 +3219,7 @@ impl Backend {
 
     /// Send a song back to YouTube audio: later plays of it skip the hi-res sources.
     pub fn revert_quality(&self, video_id: &str) {
-        let mut reverted = self.reverted.lock().unwrap();
+        let mut reverted = self.reverted.lock().unwrap_or_else(|e| e.into_inner());
         // One id per user action; a session that long has forgotten songs worth
         // re-asking the sources about anyway.
         if reverted.len() >= 512 {
@@ -3222,7 +3230,7 @@ impl Backend {
 
     /// Allow hi-res sources again for a song that was sent back to YouTube audio.
     pub fn upgrade_quality(&self, video_id: &str) {
-        self.reverted.lock().unwrap().remove(video_id);
+        self.reverted.lock().unwrap_or_else(|e| e.into_inner()).remove(video_id);
     }
 
     /// Play YouTube immediately and upgrade to hi-res in the background: the play path
@@ -3240,15 +3248,15 @@ impl Backend {
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
             return;
         }
-        if self.reverted.lock().unwrap().contains(&video_id) {
+        if self.reverted.lock().unwrap_or_else(|e| e.into_inner()).contains(&video_id) {
             return;
         }
         // Snapshot the configured sources and the addon clients together: the
         // upgrade can come from any of them, in the order Settings › Music sources
         // lists them. YouTube is the fallback the user is already playing, so it's
         // skipped here.
-        let sources = self.sources.read().unwrap().clone();
-        let hires_clients = self.hires.read().unwrap().clone();
+        let sources = self.sources.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let hires_clients = self.hires.read().unwrap_or_else(|e| e.into_inner()).clone();
         let has_upgrade_path = sources.iter().any(|(kind, on)| *on && *kind != MusicSource::Youtube);
         if !has_upgrade_path {
             return;
@@ -3287,13 +3295,13 @@ impl Backend {
             log::debug!("hi-res upgrade for {video_id} dropped: generation changed");
             return;
         }
-        if self.reverted.lock().unwrap().contains(&video_id) {
+        if self.reverted.lock().unwrap_or_else(|e| e.into_inner()).contains(&video_id) {
             log::debug!("hi-res upgrade for {video_id} dropped: reverted to YouTube");
             return;
         }
 
         if let Some(info) = stream_res.info.as_ref() {
-            let cur = self.current_rung.load(Ordering::Relaxed);
+            let cur = self.current_rung.load(Ordering::Acquire);
             if info.rung() <= cur {
                 log::info!("{video_id}: skipping redundant upgrade ({} rung {} <= current rung {cur})", info.badge(), info.rung());
                 return;
@@ -3356,12 +3364,27 @@ impl Backend {
             shared.cancel();
             return;
         }
-        if self.reverted.lock().unwrap().contains(&video_id) {
+        if self.reverted.lock().unwrap_or_else(|e| e.into_inner()).contains(&video_id) {
             shared.cancel();
             return;
         }
 
-        *self.current.lock().unwrap() = Some((video_id, shared.clone()));
+        if let Some(info) = shared.info.as_ref() {
+            let new_rung = info.rung();
+            let mut cur = self.current_rung.load(Ordering::Acquire);
+            loop {
+                if new_rung <= cur {
+                    log::info!("{video_id}: skipping superseded upgrade ({} rung {new_rung} <= current rung {cur})", info.badge());
+                    shared.cancel();
+                    return;
+                }
+                match self.current_rung.compare_exchange_weak(cur, new_rung, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => break,
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some((video_id, shared.clone()));
         if let Some(mut info) = shared.info.clone() {
             info.sample_rate = Some(rodio::Source::sample_rate(&decoder).get());
             info.channels = Some(rodio::Source::channels(&decoder).get() as u8);
@@ -3382,7 +3405,7 @@ impl Backend {
     /// Upgrade the active song if it is playing standard YouTube quality and not reverted.
     pub fn try_upgrade_active(&self, generation: u64, track: Option<Track>) {
         let (video_id, has_hires) = {
-            let current = self.current.lock().unwrap();
+            let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
             let Some((id, shared)) = current.as_ref() else { return };
             (id.clone(), shared.info.is_some())
         };
@@ -3422,13 +3445,13 @@ impl Backend {
         cfg.retain(|(kind, _)| MusicSource::ALL.contains(kind));
         let set: Vec<String> = cfg.iter().map(|(k, on)| format!("{}={}", k.label(), if *on { "on" } else { "off" })).collect();
         log::info!("music sources: {}", set.join(", "));
-        *self.sources.write().unwrap() = cfg;
+        *self.sources.write().unwrap_or_else(|e| e.into_inner()) = cfg;
     }
 
     /// Whether a source's row is on, as the last `set_sources` set it. YouTube counts as
     /// on while nothing has been set (a fresh backend, before its Settings arrive).
     fn source_on(&self, kind: MusicSource) -> bool {
-        let cfg = self.sources.read().unwrap();
+        let cfg = self.sources.read().unwrap_or_else(|e| e.into_inner());
         if cfg.is_empty() {
             return kind == MusicSource::Youtube || matches!(kind, MusicSource::Addons);
         }
@@ -3465,7 +3488,7 @@ impl Backend {
         if rejected > 0 && !clients.is_empty() {
             log::warn!("hi-res sources: {rejected} entry(s) aren't http(s) links and were skipped");
         }
-        *self.hires.write().unwrap() = clients;
+        *self.hires.write().unwrap_or_else(|e| e.into_inner()) = clients;
     }
 
     /// Like or unlike a selection, one at a time, then check Liked Music and try again

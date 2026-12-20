@@ -186,11 +186,33 @@ fn rand_u64(min: u64, max: u64) -> u64 {
     min + nanos % (max - min).max(1)
 }
 
+fn is_valid_gateway_url(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    if u.scheme() != "wss" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "discord.gg" || host.ends_with(".discord.gg")
+}
+
+fn gateway_url(resume_url: Option<&str>) -> String {
+    match resume_url {
+        Some(url) if is_valid_gateway_url(url) => url.to_owned(),
+        _ => GATEWAY.to_string(),
+    }
+}
+
 /// The gateway (DiscordWebSocket.kt): connect, pump, back off 1 s doubling to
 /// 60 s, the heartbeat watchdog that drops a socket whose heartbeat went
 /// unanswered, and the replay of the last presence onto a new session. The
 /// socket lives on the backend's runtime; dropping the task closes it.
 struct Gateway {
+    token: String,
     shared: Arc<Mutex<Shared>>,
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
     handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -212,8 +234,9 @@ impl Gateway {
     ) -> Arc<Gateway> {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        let handle = backend.spawn_handle(Self::run(token, shared.clone(), command_rx, status));
+        let handle = backend.spawn_handle(Self::run(token.clone(), shared.clone(), command_rx, status));
         Arc::new(Gateway {
+            token,
             shared,
             commands,
             handle: Mutex::new(Some(handle)),
@@ -241,12 +264,8 @@ impl Gateway {
         let mut backoff = INITIAL_RECONNECT_MS;
         'outer: loop {
             report(("connecting", None));
-            let url = shared
-                .lock()
-                .await
-                .resume_url
-                .clone()
-                .unwrap_or_else(|| GATEWAY.to_string());
+            let resume = shared.lock().await.resume_url.clone();
+            let url = gateway_url(resume.as_deref());
             // Through the proxy setting, like every other socket (see jam.rs).
             let connect = async {
                 let u = url::Url::parse(&url)?;
@@ -331,7 +350,11 @@ impl Gateway {
                                             let d = payload.get("d").cloned().unwrap_or(Value::Null);
                                             let mut guard = shared.lock().await;
                                             guard.session_id = d.get("session_id").and_then(|s| s.as_str()).map(|s| s.to_string());
-                                            guard.resume_url = d.get("resume_gateway_url").and_then(|r| r.as_str()).map(|r| format!("{r}/?v=9&encoding=json"));
+                                            guard.resume_url = d
+                                                .get("resume_gateway_url")
+                                                .and_then(|r| r.as_str())
+                                                .map(|r| format!("{}/?v=9&encoding=json", r.trim_end_matches('/')))
+                                                .filter(|u| is_valid_gateway_url(u));
                                             guard.ready = true;
                                             drop(guard);
                                             opened = true;
@@ -466,7 +489,7 @@ impl Service {
     }
 
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// ExternalAssets.kt: Discord's CDN mirror of an http image, as an `mp:` asset;
@@ -556,7 +579,12 @@ impl Service {
             }
             let Some(card) = card else {
                 if let Some(gateway) = this.gateway.lock().await.clone() {
-                    gateway.send(Command::ClearActivity);
+                    if gateway.token == token {
+                        gateway.send(Command::ClearActivity);
+                    } else {
+                        this.gateway.lock().await.take();
+                        gateway.close().await;
+                    }
                 }
                 let idle = this.clone();
                 let handle = this.backend.spawn_handle(async move {
@@ -574,13 +602,16 @@ impl Service {
             let gateway = {
                 let mut current = this.gateway.lock().await;
                 match current.as_ref() {
-                    Some(existing) => existing.clone(),
-                    None => {
+                    Some(existing) if existing.token == token => existing.clone(),
+                    existing => {
+                        if let Some(old) = existing {
+                            old.close().await;
+                        }
                         let backend = this.backend.clone();
                         let status_shared = this.status.clone();
                         let status: Arc<dyn Fn(Status) + Send + Sync> =
                             Arc::new(move |s: Status| {
-                                *status_shared.lock().unwrap() = s;
+                                *status_shared.lock().unwrap_or_else(|e| e.into_inner()) = s;
                                 backend.wake();
                             });
                         let gateway = Gateway::spawn(&this.backend, token.clone(), status);
@@ -618,7 +649,7 @@ impl Service {
         if let Some(gateway) = self.gateway.lock().await.take() {
             gateway.close().await;
         }
-        *self.status.lock().unwrap() = ("off", None);
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = ("off", None);
         self.artwork.lock().await.clear();
         self.backend.wake();
     }
@@ -726,5 +757,34 @@ mod tests {
     fn heartbeat_reports_the_sequence() {
         assert_eq!(heartbeat_frame(0)["d"], Value::Null);
         assert_eq!(heartbeat_frame(42)["d"], 42);
+    }
+
+    #[test]
+    fn gateway_url_validates_resume_url_and_falls_back() {
+        assert_eq!(
+            gateway_url(Some("wss://gateway.discord.gg/?v=9&encoding=json")),
+            "wss://gateway.discord.gg/?v=9&encoding=json"
+        );
+        assert_eq!(
+            gateway_url(Some("wss://gateway-us-east1-b.discord.gg/?v=9&encoding=json")),
+            "wss://gateway-us-east1-b.discord.gg/?v=9&encoding=json"
+        );
+        assert_eq!(
+            gateway_url(Some("wss://discord.gg/?v=9&encoding=json")),
+            "wss://discord.gg/?v=9&encoding=json"
+        );
+        // Wrong scheme, spoofed hosts, userinfo tricks, and malformed URLs fall back to GATEWAY.
+        for bad in [
+            "ws://gateway.discord.gg/?v=9&encoding=json",
+            "https://gateway.discord.gg/?v=9&encoding=json",
+            "wss://evil-discord.gg/?v=9&encoding=json",
+            "wss://discord.gg.evil.com/?v=9&encoding=json",
+            "wss://discord.gg@evil.com/?v=9&encoding=json",
+            "not a url",
+            "",
+        ] {
+            assert_eq!(gateway_url(Some(bad)), GATEWAY, "should reject {bad}");
+        }
+        assert_eq!(gateway_url(None), GATEWAY);
     }
 }

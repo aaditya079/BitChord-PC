@@ -196,7 +196,7 @@ pub struct Line {
 
 impl Line {
     pub fn end(&self) -> i32 {
-        self.start + self.dur
+        self.start.saturating_add(self.dur)
     }
 }
 
@@ -442,7 +442,7 @@ impl Client {
             return Ok(vec![]);
         }
         let v: Value = resp.error_for_status()?.json().await?;
-        Ok(from_unison(&v["data"], q.duration.unwrap_or(0) as i32 * 1000))
+        Ok(from_unison(&v["data"], q.duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32))
     }
 
     /// lrc.red: find the track in its catalogue, then fetch its TTML (word or line timed).
@@ -481,7 +481,7 @@ impl Client {
             .error_for_status()?
             .text()
             .await?;
-        let t = parse_ttml(&text, q.duration.unwrap_or(0) as i32 * 1000);
+        let t = parse_ttml(&text, q.duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32);
         // lrc.red declares its own timing on the root; fall back to the parsed spans.
         let word = if text.contains("lrc:timing=\"Line\"") {
             false
@@ -606,7 +606,7 @@ impl Client {
 
     async fn paxsenix_inner(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
         let (title, artist) = lyrics_search_terms(q);
-        let dur_ms = q.duration.unwrap_or(0) as i32 * 1000;
+        let dur_ms = q.duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32;
         let Some(token) = self.apple_web_token().await else { return Ok(vec![]) };
         let search: String = self
             .http
@@ -675,7 +675,7 @@ impl Client {
         let answers = futures_util::future::join_all(asks).await;
         for body in answers.into_iter().flatten() {
             let Ok(v) = serde_json::from_str::<Value>(&body) else { continue };
-            let lines = from_lyricsplus(&v, q.duration.unwrap_or(0) as i32 * 1000);
+            let lines = from_lyricsplus(&v, q.duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32);
             if let Some(l) = Lyrics::new(Provider::LyricsPlusRich, lines, None, vec![]) {
                 return vec![l];
             }
@@ -1441,14 +1441,14 @@ fn insert_instrumentals(lines: Vec<Line>, song_ms: i32) -> Vec<Line> {
         out.push(l.clone());
         if i + 1 < n {
             let end = l.end();
-            let f = lines[i + 1].start - end;
+            let f = lines[i + 1].start.saturating_sub(end);
             if f > INSTRUMENTAL_GAP_MS {
                 out.push(gap(end, f));
             }
         }
     }
-    if song_ms - last_end > INSTRUMENTAL_GAP_MS {
-        out.push(gap(last_end, song_ms - last_end));
+    if song_ms.saturating_sub(last_end) > INSTRUMENTAL_GAP_MS {
+        out.push(gap(last_end, song_ms.saturating_sub(last_end)));
     }
     out
 }
@@ -2170,7 +2170,7 @@ fn ttml_parts(node: roxmltree::Node, line_start: i32) -> (Vec<Part>, String, boo
                     continue;
                 }
                 s.push_str(t);
-                let start = e.last().map_or(line_start, |p| p.start + p.dur);
+                let start = e.last().map_or(line_start, |p| p.start.saturating_add(p.dur));
                 e.push(Part { start, dur: 0, text: t.to_owned(), bg });
             } else if m.is_element() && m.tag_name().name() == "span" {
                 let p = span_text(m);
@@ -2179,7 +2179,7 @@ fn ttml_parts(node: roxmltree::Node, line_start: i32) -> (Vec<Part>, String, boo
                 }
                 let b = ttml_time(attr(m, "begin").unwrap_or_default());
                 let h = ttml_time(attr(m, "end").unwrap_or_default());
-                e.push(Part { start: b, dur: h - b, text: p.clone(), bg });
+                e.push(Part { start: b, dur: h.saturating_sub(b), text: p.clone(), bg });
                 s.push_str(&p);
                 timed = true;
             }
@@ -2196,7 +2196,7 @@ fn ttml_parts(node: roxmltree::Node, line_start: i32) -> (Vec<Part>, String, boo
 pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
     let empty = |language| Ttml { lines: vec![], word_synced: false, language, songwriters: vec![] };
     let src = bind_prefixes(&text.replace("\\\"", "\""));
-    let Ok(doc) = roxmltree::Document::parse_with_options(&src, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }) else {
+    let Ok(doc) = roxmltree::Document::parse(&src) else {
         return empty(None);
     };
     let tt = doc.root_element();
@@ -2239,7 +2239,7 @@ pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
         if let Some(k) = attr(p, "key") {
             keys.entry(k.to_owned()).or_default().push(lines.len());
         }
-        lines.push(Line { start, dur: end - start, text, parts, agent, ..Default::default() });
+        lines.push(Line { start, dur: end.saturating_sub(start), text, parts, agent, ..Default::default() });
     }
     // Translations and transliterations, matched to lines by key.
     let meta_root = head_meta.and_then(|m| m.descendants().find(|n| n.tag_name().name() == "iTunesMetadata")).or(head_meta);
@@ -2384,5 +2384,17 @@ mod tests {
         assert_eq!(bl.sync, Sync::Word);
         assert!(bl.lines.iter().any(|l| l.timed_roman.len() > 3));
         assert_eq!(bl.songwriters, vec!["野田洋次郎"]);
+    }
+
+    #[test]
+    fn ttml_rejects_dtd_and_entity_bombs() {
+        let xxe = r#"<?xml version="1.0"?>
+<!DOCTYPE tt [
+  <!ENTITY lol "lol">
+  <!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+]>
+<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.0" end="2.0">&lol2;</p></div></body></tt>"#;
+        let t = parse_ttml(xxe, 0);
+        assert!(t.lines.is_empty(), "DTD/XXE payload must be rejected");
     }
 }

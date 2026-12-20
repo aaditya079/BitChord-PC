@@ -182,9 +182,27 @@
     });
     bars.onmouseleave = function () { readout.textContent = 'Last 30 days, UTC'; };
     $('axis-start').textContent = dayLabel(days[0].day);
-    $('table').innerHTML = days.slice().reverse().filter(function (d) { return d.rooms || d.joins; }).map(function (d) {
-      return '<tr><td>' + dayLabel(d.day) + '</td><td>' + d.rooms + '</td><td>' + d.joins + '</td><td>' + d.peak_listeners + '</td></tr>';
-    }).join('') || '<tr><td colspan="4">No jams yet.</td></tr>';
+    var table = $('table');
+    table.textContent = '';
+    var rows = days.slice().reverse().filter(function (d) { return (Number(d.rooms) || 0) || (Number(d.joins) || 0); });
+    if (!rows.length) {
+      var emptyRow = document.createElement('tr');
+      var emptyCell = document.createElement('td');
+      emptyCell.colSpan = 4;
+      emptyCell.textContent = 'No jams yet.';
+      emptyRow.appendChild(emptyCell);
+      table.appendChild(emptyRow);
+    } else {
+      rows.forEach(function (d) {
+        var tr = document.createElement('tr');
+        [dayLabel(d.day), Number(d.rooms) || 0, Number(d.joins) || 0, Number(d.peak_listeners) || 0].forEach(function (val) {
+          var td = document.createElement('td');
+          td.textContent = String(val);
+          tr.appendChild(td);
+        });
+        table.appendChild(tr);
+      });
+    }
   }
 
   function ago(ms) {

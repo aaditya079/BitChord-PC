@@ -18,6 +18,21 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// (scrolled away before its texture existed) would otherwise keep them for the session.
 /// The decoded copy of the same load is dropped with it, by the App's `sweep`.
 const KEEP_READY: Duration = Duration::from_secs(60);
+/// Maximum bytes accepted for a single downloaded image or thumbnail.
+pub(crate) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reads a response body up to `max` bytes, rejecting oversized `Content-Length`
+/// headers upfront and aborting chunked streams as soon as they exceed the cap.
+pub(crate) async fn read_limited(mut resp: reqwest::Response, max: usize) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(resp.content_length().is_none_or(|n| n <= max as u64), "response exceeds {max}-byte limit");
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        anyhow::ensure!(chunk.len() <= max.saturating_sub(bytes.len()), "response exceeds {max}-byte limit");
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 /// Thumbnails up to this size are also kept on disk, so the next launch shows them at
 /// once (the account picture, playlist covers, the home feed).
 const DISK_MAX_FILE: usize = 256 * 1024;
@@ -38,7 +53,7 @@ static ABANDONED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Forgets everything the loaders still hold for images nobody has asked about — the
 /// decoded copies of abandoned loads. Called every frame; nothing to do almost always.
 pub fn sweep(ctx: &egui::Context) {
-    let abandoned = std::mem::take(&mut *ABANDONED.lock().unwrap());
+    let abandoned = std::mem::take(&mut *ABANDONED.lock().unwrap_or_else(|e| e.into_inner()));
     for uri in abandoned {
         ctx.forget_image(&uri);
     }
@@ -108,7 +123,7 @@ impl BytesLoader for HttpImages {
         if local.is_none() && !is_http(uri) {
             return Err(LoadError::NotSupported);
         }
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         match cache.get_mut(uri) {
             Some(Entry::Ready(bytes, mime, asked)) => {
                 *asked = Instant::now();
@@ -137,7 +152,7 @@ impl BytesLoader for HttpImages {
                     Ok(bytes) => Entry::Ready(Arc::from(bytes), None, Instant::now()),
                     Err(e) => Entry::Failed(e.to_string(), Instant::now()),
                 };
-                if let Some(slot) = cache.lock().unwrap().get_mut(&uri) {
+                if let Some(slot) = cache.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&uri) {
                     *slot = entry;
                 }
                 backend.wake();
@@ -146,7 +161,7 @@ impl BytesLoader for HttpImages {
             if let Ok(bytes) = std::fs::read(&file) {
                 // Touch it, so trimming drops pictures that aren't used any more.
                 let _ = std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
-                if let Some(slot) = cache.lock().unwrap().get_mut(&uri) {
+                if let Some(slot) = cache.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&uri) {
                     *slot = Entry::Ready(Arc::from(bytes), None, Instant::now());
                 }
                 backend.wake();
@@ -159,7 +174,8 @@ impl BytesLoader for HttpImages {
                     .get(reqwest::header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned);
-                Ok::<_, reqwest::Error>((resp.bytes().await?, mime))
+                let bytes = read_limited(resp, MAX_IMAGE_BYTES).await?;
+                Ok::<_, anyhow::Error>((bytes, mime))
             }
             .await;
             let entry = match res {
@@ -172,7 +188,7 @@ impl BytesLoader for HttpImages {
                 Err(e) => Entry::Failed(e.to_string(), Instant::now()),
             };
             // Only store if not forgotten while in flight.
-            if let Some(slot) = cache.lock().unwrap().get_mut(&uri) {
+            if let Some(slot) = cache.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&uri) {
                 *slot = entry;
             }
             backend.wake();
@@ -181,17 +197,17 @@ impl BytesLoader for HttpImages {
     }
 
     fn forget(&self, uri: &str) {
-        self.cache.lock().unwrap().remove(uri);
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).remove(uri);
     }
 
     fn forget_all(&self) {
-        self.cache.lock().unwrap().clear();
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     fn byte_size(&self) -> usize {
         self.cache
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|e| match e {
                 Entry::Ready(b, _, _) => b.len(),
@@ -201,7 +217,7 @@ impl BytesLoader for HttpImages {
     }
 
     fn has_pending(&self) -> bool {
-        self.cache.lock().unwrap().values().any(|e| matches!(e, Entry::Pending))
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).values().any(|e| matches!(e, Entry::Pending))
     }
 
     fn end_pass(&self, _pass_index: u64) {
@@ -209,8 +225,8 @@ impl BytesLoader for HttpImages {
         // loading, or a load nobody's asked about lately (its widget went away before
         // the texture was made). The decoded copy sits in egui's image loaders, which
         // only the context can reach — the URIs land in `ABANDONED` for the App's sweep.
-        let mut abandoned = ABANDONED.lock().unwrap();
-        self.cache.lock().unwrap().retain(|uri, e| match e {
+        let mut abandoned = ABANDONED.lock().unwrap_or_else(|e| e.into_inner());
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).retain(|uri, e| match e {
             Entry::Pending => true,
             Entry::Ready(.., asked) => {
                 let keep = asked.elapsed() < KEEP_READY;
@@ -271,7 +287,7 @@ impl TextureLoader for Textures {
             return Err(LoadError::NotSupported);
         }
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let pass = state.pass;
             if let Some(t) = state.cache.get_mut(uri).filter(|t| t.options == options) {
                 t.last_used = pass;
@@ -292,7 +308,7 @@ impl TextureLoader for Textures {
                 for l in loaders.image.lock().iter() {
                     l.forget(uri);
                 }
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let last_used = state.pass;
                 state.cache.insert(uri.to_owned(), Texture { handle, options, size, last_used, drawn: Instant::now() });
                 Ok(TexturePoll::Ready { texture })
@@ -301,15 +317,15 @@ impl TextureLoader for Textures {
     }
 
     fn forget(&self, uri: &str) {
-        self.state.lock().unwrap().cache.remove(uri);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).cache.remove(uri);
     }
 
     fn forget_all(&self) {
-        self.state.lock().unwrap().cache.clear();
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).cache.clear();
     }
 
     fn end_pass(&self, pass_index: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.pass = pass_index;
         state.cache.retain(|_, t| t.handle.byte_size() < BIG || t.drawn.elapsed() < BIG_UNUSED);
         let mut total = state.cache.values().map(|t| t.handle.byte_size()).sum::<usize>();
@@ -330,6 +346,6 @@ impl TextureLoader for Textures {
     }
 
     fn byte_size(&self) -> usize {
-        self.state.lock().unwrap().cache.values().map(|t| t.handle.byte_size()).sum()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).cache.values().map(|t| t.handle.byte_size()).sum()
     }
 }

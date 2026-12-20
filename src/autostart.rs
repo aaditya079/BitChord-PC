@@ -154,16 +154,33 @@ fn entry() -> Option<std::path::PathBuf> {
     Some(config.join("autostart").join(format!("{NAME}.desktop")))
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn escape_desktop_exec_arg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '"' | '$' | '`' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(target_os = "linux")]
 fn desktop_entry() -> String {
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = escape_desktop_exec_arg(&exe);
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Version=1.0\n\
          Name=BitChord\n\
          Comment=Native BitChord client\n\
-         Exec={exe}\n\
+         Exec=\"{exe}\"\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n"
     )
@@ -178,19 +195,53 @@ fn plist() -> Option<std::path::PathBuf> {
     Some(home.join("Library").join("LaunchAgents").join(format!("com.bitchord.{NAME}.plist")))
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(target_os = "macos")]
 fn agent() -> String {
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let name = escape_xml(NAME);
+    let exe = escape_xml(&exe);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n\
          <dict>\n\
-         \x20 <key>Label</key><string>com.bitchord.{NAME}</string>\n\
+         \x20 <key>Label</key><string>com.bitchord.{name}</string>\n\
          \x20 <key>ProgramArguments</key>\n\
          \x20 <array><string>{exe}</string></array>\n\
          \x20 <key>RunAtLoad</key><true/>\n\
          </dict>\n\
          </plist>\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{escape_desktop_exec_arg, escape_xml};
+
+    #[test]
+    fn desktop_exec_escapes_special_chars() {
+        assert_eq!(escape_desktop_exec_arg("/usr/bin/bit chord"), "/usr/bin/bit chord");
+        assert_eq!(escape_desktop_exec_arg(r#"/opt/"a"$b`c\%d"#), r#"/opt/\"a\"\$b\`c\\%%d"#);
+    }
+
+    #[test]
+    fn plist_xml_escapes_special_chars() {
+        assert_eq!(escape_xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+    }
 }

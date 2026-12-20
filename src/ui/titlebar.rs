@@ -422,6 +422,13 @@ pub fn set_view(ns_view: *mut std::ffi::c_void) {
     mac::init(ns_view);
 }
 
+/// macOS: clear the stored view pointer on window teardown.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub fn clear_view() {
+    mac::init(std::ptr::null_mut());
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::sync::atomic::{AtomicPtr, Ordering};
@@ -447,7 +454,10 @@ mod mac {
         // SAFETY: winit's view of the main window, alive as long as the app's loop that
         // calls this, and used on the main thread.
         let view = unsafe { &*(ptr as *const NSView) };
-        let Some(window) = view.window() else { return false };
+        let Some(window) = view.window() else {
+            VIEW.store(std::ptr::null_mut(), Ordering::Relaxed);
+            return false;
+        };
         let mask = window.styleMask();
         // Borderless is the mini player; full screen has macOS's own top, sliding down.
         if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
@@ -603,7 +613,7 @@ mod frame {
                 let _ = DefSubclassProc(hwnd, msg, wparam, lparam);
                 return LRESULT(0);
             }
-            if msg != WM_NCCALCSIZE || wparam.0 == 0 {
+            if msg != WM_NCCALCSIZE || wparam.0 == 0 || lparam.0 == 0 {
                 return DefSubclassProc(hwnd, msg, wparam, lparam);
             }
             let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);

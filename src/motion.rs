@@ -74,6 +74,8 @@ static STREAMS: LazyLock<Mutex<HashMap<String, Weak<Motion>>>> = LazyLock::new(D
 /// Clips the disk cache keeps, dropping the oldest first; a dropped one re-downloads
 /// when its sleeve shows again.
 const DISK_BUDGET: u64 = 128 * 1024 * 1024;
+/// Maximum size of a single animated cover / canvas clip download (64 MiB).
+const MAX_CLIP_BYTES: usize = 64 * 1024 * 1024;
 
 /// Keep the clip cache under its budget, dropping the least recently written files.
 fn trim(dir: &std::path::Path) {
@@ -150,7 +152,7 @@ fn run_mp4(motion: Arc<Motion>, ctx: egui::Context, url: String, max_width: u32)
 
 fn fetch_mp4(url: &str) -> Option<PathBuf> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    rt.block_on(cache_mp4(&crate::proxy::http(), &crate::data_dir(), url, usize::MAX)).ok()
+    rt.block_on(cache_mp4(&crate::proxy::http(), &crate::data_dir(), url, MAX_CLIP_BYTES)).ok()
 }
 
 /// Share the source clip between the canvas player and the Discord GIF encoder.
@@ -175,6 +177,9 @@ pub(crate) async fn cache_mp4(http: &reqwest::Client, data_dir: &std::path::Path
         .send()
         .await?
         .error_for_status()?;
+    if let Some(len) = reply.content_length() {
+        anyhow::ensure!(len <= limit as u64, "canvas clip is too large");
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = reply.chunk().await? {
         anyhow::ensure!(chunk.len() <= limit.saturating_sub(bytes.len()), "canvas clip is too large");
@@ -208,8 +213,16 @@ fn fetch(master: &str, max_width: u32) -> Option<PathBuf> {
             return Some(path);
         }
         // Init segment first, then the media segments: together a complete fMP4 file.
+        let mut total = clip.init.len();
+        if total > MAX_CLIP_BYTES {
+            return None;
+        }
         let mut bytes = clip.init.clone();
         for seg in &clip.segments {
+            total = total.checked_add(seg.len())?;
+            if total > MAX_CLIP_BYTES {
+                return None;
+            }
             bytes.extend_from_slice(seg);
         }
         let tmp = path.with_extension("part");
@@ -276,6 +289,9 @@ fn parse_track(moov: &[u8]) -> Option<Mp4Track> {
     let video = h264_track(moov)?;
     let mdhd = find(video, &["mdia", "mdhd"])?;
     let timescale = if *mdhd.first()? == 1 { be32(mdhd, 20)? } else { be32(mdhd, 12)? };
+    if timescale == 0 {
+        return None;
+    }
     let stsd = find(video, &["mdia", "minf", "stbl", "stsd"])?;
     let at = stsd.windows(4).position(|w| w == b"avcC")? + 4;
     let c = stsd.get(at..)?;
@@ -351,7 +367,10 @@ fn parse_moof(moof: &[u8], moof_at: usize, track: &Mp4Track, out: &mut Vec<Sampl
     let default_size = if flags & 0x10 != 0 { be32(tfhd, o)? } else { 0 };
     let tfdt = find(traf, &["tfdt"])?;
     let mut time = if *tfdt.first()? == 1 { be64(tfdt, 4)? as i64 } else { be32(tfdt, 4)? as i64 };
-    let scale = track.timescale.max(1) as f64;
+    if track.timescale == 0 {
+        return None;
+    }
+    let scale = track.timescale as f64;
     // Counted from the start of the `moof`, as Apple's files say to.
     let mut at = moof_at;
     // Every run of samples: Apple's clips have two in each fragment, and a run without
@@ -364,7 +383,9 @@ fn parse_moof(moof: &[u8], moof_at: usize, track: &Mp4Track, out: &mut Vec<Sampl
         }
         let mut o = 8;
         if flags & 0x1 != 0 {
-            at = (moof_at as i64 + be32(trun, o)? as i32 as i64) as usize;
+            let data_offset = be32(trun, o)? as i32 as i64;
+            let base = i64::try_from(moof_at).ok()?;
+            at = usize::try_from(base.checked_add(data_offset)?).ok()?;
             o += 4;
         }
         if flags & 0x4 != 0 {
@@ -392,9 +413,9 @@ fn parse_moof(moof: &[u8], moof_at: usize, track: &Mp4Track, out: &mut Vec<Sampl
             } else {
                 0
             };
-            out.push(Sample { at, size, pts: (time + offset - track.start) as f64 / scale });
-            at += size;
-            time += duration as i64;
+            out.push(Sample { at, size, pts: (time.saturating_add(offset).saturating_sub(track.start)) as f64 / scale });
+            at = at.checked_add(size)?;
+            time = time.saturating_add(duration as i64);
         }
     }
     Some(())
@@ -515,7 +536,7 @@ fn annex_b(sample: &[u8], nal_len: usize) -> Vec<u8> {
     while i + nal_len <= sample.len() {
         let len = sample[i..i + nal_len].iter().fold(0usize, |n, b| n << 8 | *b as usize);
         i += nal_len;
-        let Some(nal) = sample.get(i..i + len) else { break };
+        let Some(nal) = i.checked_add(len).and_then(|end| sample.get(i..end)) else { break };
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(nal);
         i += len;
@@ -562,6 +583,9 @@ fn scaled_rgba(yuv: &openh264::decoder::DecodedYUV, step: usize, colors: crate::
 /// The clip's frames, decoded lap after lap on its own clock, which only runs while the
 /// music plays. Stops when the sleeve is dropped.
 fn decode(motion: &Arc<Motion>, path: &std::path::Path, ctx: &egui::Context, max_width: u32) {
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX) > MAX_CLIP_BYTES as u64 {
+        return;
+    }
     let Ok(bytes) = std::fs::read(path) else { return };
     let Some(track) = find(&bytes, &["moov"]).and_then(parse_track) else {
         log::info!("animated cover: the clip isn't H.264 in MP4");
@@ -572,7 +596,7 @@ fn decode(motion: &Arc<Motion>, path: &std::path::Path, ctx: &egui::Context, max
     let samples: Vec<(Vec<u8>, f64)> = parse_fragment(&bytes, &track)
         .into_iter()
         .filter_map(|s| {
-            let data = annex_b(bytes.get(s.at..s.at + s.size)?, track.nal_len);
+            let data = annex_b(bytes.get(s.at..s.at.checked_add(s.size)?)?, track.nal_len);
             (!data.is_empty()).then_some((data, s.pts))
         })
         .collect();

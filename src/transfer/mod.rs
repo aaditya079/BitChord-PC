@@ -260,7 +260,7 @@ impl Transfer {
             data_dir: data_dir.to_owned(),
             wake,
         });
-        *this.resumable.lock().unwrap() = this.find_resumable();
+        *this.resumable.lock().unwrap_or_else(|e| e.into_inner()) = this.find_resumable();
         this
     }
 
@@ -286,7 +286,7 @@ impl Transfer {
     }
 
     pub fn running(&self) -> bool {
-        self.job.lock().unwrap().as_ref().is_some_and(|j| j.phase.running())
+        self.job.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|j| j.phase.running())
     }
 
     /// Sign the Spotify side in or out; `None` signs out.
@@ -294,7 +294,7 @@ impl Transfer {
         match sp_dc {
             Some(c) => {
                 if let Err(e) = crate::vault::set(VAULT, &self.data_dir, c.as_bytes()) {
-                    *self.account.lock().unwrap() = Account::Failed(format!("Couldn't save the Spotify sign-in: {e}"));
+                    *self.account.lock().unwrap_or_else(|e| e.into_inner()) = Account::Failed(format!("Couldn't save the Spotify sign-in: {e}"));
                     return;
                 }
                 self.load_account(rt);
@@ -303,7 +303,7 @@ impl Transfer {
                 self.account_gen.fetch_add(1, Ordering::Relaxed);
                 crate::vault::delete(VAULT, &self.data_dir);
                 crate::login::forget(&self.spotify_profile());
-                *self.account.lock().unwrap() = Account::SignedOut;
+                *self.account.lock().unwrap_or_else(|e| e.into_inner()) = Account::SignedOut;
             }
         }
     }
@@ -320,10 +320,10 @@ impl Transfer {
     /// Read the signed-in Spotify account and its playlists.
     pub fn load_account(self: &Arc<Self>, rt: &crate::backend::Backend) {
         let Some(cookie) = self.cookie() else {
-            *self.account.lock().unwrap() = Account::SignedOut;
+            *self.account.lock().unwrap_or_else(|e| e.into_inner()) = Account::SignedOut;
             return;
         };
-        *self.account.lock().unwrap() = Account::Loading;
+        *self.account.lock().unwrap_or_else(|e| e.into_inner()) = Account::Loading;
         let generation = self.account_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let this = self.clone();
         rt.spawn(async move {
@@ -332,7 +332,7 @@ impl Transfer {
                 client.account().await
             }
             .await;
-            let mut account = this.account.lock().unwrap();
+            let mut account = this.account.lock().unwrap_or_else(|e| e.into_inner());
             if this.account_gen.load(Ordering::Relaxed) != generation {
                 return; // signed out or in again meanwhile
             }
@@ -354,7 +354,7 @@ impl Transfer {
 
     /// Read the account the first time something shows it.
     pub fn ensure_account(self: &Arc<Self>, rt: &crate::backend::Backend) {
-        if matches!(*self.account.lock().unwrap(), Account::Unknown) {
+        if matches!(*self.account.lock().unwrap_or_else(|e| e.into_inner()), Account::Unknown) {
             self.load_account(rt);
         }
     }
@@ -363,7 +363,7 @@ impl Transfer {
     pub fn look_up(self: &Arc<Self>, rt: &crate::backend::Backend, link: &str) {
         let link = link.trim().to_owned();
         {
-            let mut slot = self.lookup.lock().unwrap();
+            let mut slot = self.lookup.lock().unwrap_or_else(|e| e.into_inner());
             if slot.as_ref().is_some_and(|(l, _)| *l == link) {
                 return;
             }
@@ -390,7 +390,7 @@ impl Transfer {
             }
             .await
             .map_err(|e| e.to_string());
-            let mut slot = this.lookup.lock().unwrap();
+            let mut slot = this.lookup.lock().unwrap_or_else(|e| e.into_inner());
             if slot.as_ref().is_some_and(|(l, _)| *l == link) {
                 *slot = Some((link, Some(res)));
             }
@@ -400,7 +400,7 @@ impl Transfer {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        if let Some(j) = self.job.lock().unwrap().as_mut() {
+        if let Some(j) = self.job.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             j.paused = paused;
         }
     }
@@ -413,7 +413,7 @@ impl Transfer {
 
     /// Close a finished or failed transfer, back to the start screen.
     pub fn dismiss(&self) {
-        let mut job = self.job.lock().unwrap();
+        let mut job = self.job.lock().unwrap_or_else(|e| e.into_inner());
         if job.as_ref().is_some_and(|j| !j.phase.running()) {
             *job = None;
         }
@@ -421,7 +421,7 @@ impl Transfer {
 
     /// Record a review decision for the current doubt.
     pub fn decide(&self, doubt: usize, decision: Decision) {
-        let mut guard = self.job.lock().unwrap();
+        let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
         let Some(job) = guard.as_mut() else { return };
         if let Some(d) = job.doubts.get_mut(doubt) {
             d.decision = Some(decision);
@@ -435,7 +435,7 @@ impl Transfer {
     /// the candidates and is picked.
     pub fn decide_with(&self, doubt: usize, track: YtTrack) {
         {
-            let mut guard = self.job.lock().unwrap();
+            let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
             let Some(job) = guard.as_mut().filter(|j| j.phase == Phase::Review) else { return };
             let Some(d) = job.doubts.get_mut(doubt) else { return };
             let k = match d.candidates.iter().position(|c| c.id == track.id) {
@@ -461,7 +461,7 @@ impl Transfer {
     /// in the review.
     pub fn edit_match(self: &Arc<Self>, rt: &crate::backend::Backend, index: usize) -> Option<usize> {
         let track = {
-            let mut guard = self.job.lock().unwrap();
+            let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
             let job = guard.as_mut()?;
             if let Some(k) = job.doubts.iter().position(|d| d.index == index) {
                 return Some(k);
@@ -472,7 +472,7 @@ impl Transfer {
         let (this, api) = (self.clone(), rt.api());
         rt.spawn(async move {
             let found = candidates(&api, &track).await.unwrap_or_default();
-            if let Some(job) = this.job.lock().unwrap().as_mut()
+            if let Some(job) = this.job.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
                 && let Some(d) = job.doubts.iter_mut().find(|d| d.index == index)
             {
                 (d.candidates, d.videos) = found.into_iter().unzip();
@@ -480,12 +480,12 @@ impl Transfer {
             }
             this.wake();
         });
-        Some(self.job.lock().unwrap().as_ref()?.doubts.len() - 1)
+        Some(self.job.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.doubts.len().saturating_sub(1))
     }
 
     /// Keep the current picks for every song not reviewed yet.
     pub fn finish_review(&self) {
-        let mut guard = self.job.lock().unwrap();
+        let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
         let Some(job) = guard.as_mut() else { return };
         for d in &mut job.doubts {
             d.decision.get_or_insert(Decision::Keep);
@@ -503,8 +503,8 @@ impl Transfer {
             self.forget(&source);
         }
         self.cancel.store(false, Ordering::Relaxed);
-        *self.resumable.lock().unwrap() = None;
-        *self.job.lock().unwrap() = Some(Job {
+        *self.resumable.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.job.lock().unwrap_or_else(|e| e.into_inner()) = Some(Job {
             name: String::new(),
             source: source.clone(),
             dest,
@@ -528,10 +528,10 @@ impl Transfer {
             reviewed: false,
         });
         let (this, api) = (self.clone(), rt.api());
-        *self.pinned.lock().unwrap() = Some((api.clone(), api.epoch()));
+        *self.pinned.lock().unwrap_or_else(|e| e.into_inner()) = Some((api.clone(), api.epoch()));
         rt.spawn(async move {
             let res = this.run(&api).await;
-            let mut guard = this.job.lock().unwrap();
+            let mut guard = this.job.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(job) = guard.as_mut() {
                 match res {
                     Ok(()) => {}
@@ -544,7 +544,7 @@ impl Transfer {
                         let saved = !job.tracks.is_empty();
                         job.phase = Phase::Failed(if saved { format!("{e}. Your progress is saved; try again to pick up where it stopped.") } else { e.to_string() });
                         drop(guard);
-                        *this.resumable.lock().unwrap() = this.find_resumable();
+                        *this.resumable.lock().unwrap_or_else(|e| e.into_inner()) = this.find_resumable();
                     }
                 }
             }
@@ -563,12 +563,12 @@ impl Transfer {
     /// Throw away a stopped transfer's progress.
     pub fn discard_saved(&self, source: &Source) {
         self.forget(source);
-        *self.resumable.lock().unwrap() = self.find_resumable();
+        *self.resumable.lock().unwrap_or_else(|e| e.into_inner()) = self.find_resumable();
     }
 
     fn save(&self) {
         let saved = {
-            let guard = self.job.lock().unwrap();
+            let guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
             let Some(j) = guard.as_ref() else { return };
             if j.tracks.is_empty() {
                 return;
@@ -605,8 +605,12 @@ impl Transfer {
         (s.version == SAVED_VERSION && s.key == source.key() && s.results.len() == s.tracks.len()).then_some(s)
     }
 
-    fn with_job<R>(&self, f: impl FnOnce(&mut Job) -> R) -> R {
-        f(self.job.lock().unwrap().as_mut().expect("transfer job"))
+    fn with_job<R>(&self, f: impl FnOnce(&mut Job) -> R) -> Option<R> {
+        self.job.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(f)
+    }
+
+    fn require_job<R>(&self, f: impl FnOnce(&mut Job) -> R) -> Result<R> {
+        self.with_job(f).context("transfer job missing")
     }
 
     /// Cancelled: stop. Paused: wait here.
@@ -616,10 +620,10 @@ impl Transfer {
                 bail!("cancelled");
             }
             // The rest would go to another account or channel than the part done.
-            if self.pinned.lock().unwrap().as_ref().is_some_and(|(api, epoch)| api.epoch() != *epoch) {
+            if self.pinned.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(api, epoch)| api.epoch() != *epoch) {
                 bail!("Stopped: the YouTube Music account or channel changed");
             }
-            if !self.with_job(|j| j.paused) {
+            if !self.require_job(|j| j.paused)? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -628,12 +632,12 @@ impl Transfer {
 
     async fn run(&self, api: &Api) -> Result<()> {
         anyhow::ensure!(api.account().is_some(), "Sign in to YouTube Music first");
-        let source = self.with_job(|j| j.source.clone());
+        let source = self.require_job(|j| j.source.clone())?;
 
         // ---- read the Spotify side, or pick up saved progress (for the same destination)
-        let dest = self.with_job(|j| j.dest.clone());
+        let dest = self.require_job(|j| j.dest.clone())?;
         match self.load_saved(&source).filter(|s| s.dest == dest) {
-            Some(s) => self.with_job(|j| {
+            Some(s) => self.require_job(|j| {
                 j.read = (s.tracks.len(), s.tracks.len());
                 j.name = s.name;
                 j.tracks = s.tracks;
@@ -643,7 +647,7 @@ impl Transfer {
                 j.added = s.added;
                 j.liked = s.liked;
                 j.reviewed = s.reviewed;
-            }),
+            })?,
             None => {
                 let t = Instant::now();
                 let cookie = self.cookie();
@@ -662,20 +666,20 @@ impl Transfer {
                 if let Some(n) = std::env::var("YTM_TRANSFER_LIMIT").ok().and_then(|n| n.parse().ok()) {
                     playlist.tracks.truncate(n);
                 }
-                self.with_job(|j| {
+                self.require_job(|j| {
                     j.read_secs = Some(t.elapsed().as_secs_f32());
                     j.read = (playlist.tracks.len(), playlist.tracks.len());
                     j.results = vec![Search::Pending; playlist.tracks.len()];
                     j.name = playlist.name;
                     j.tracks = playlist.tracks;
                     j.not_songs = playlist.skipped;
-                });
+                })?;
                 self.save();
             }
         }
 
         // ---- search YouTube Music; a pass that hits network trouble leaves songs pending for the next
-        self.with_job(|j| j.phase = Phase::Searching);
+        self.require_job(|j| j.phase = Phase::Searching)?;
         self.wake();
         for pass in 0..3 {
             if pass > 0 {
@@ -685,19 +689,19 @@ impl Transfer {
                 break;
             }
         }
-        let pending = self.with_job(|j| j.count(|r| *r == Search::Pending));
+        let pending = self.require_job(|j| j.count(|r| *r == Search::Pending))?;
         anyhow::ensure!(pending == 0, "{pending} songs couldn't be searched (no connection, or YouTube Music is limiting requests)");
 
         // ---- search the doubtful songs again, with videos, for the review
-        let doubtful: Vec<usize> = self.with_job(|j| {
+        let doubtful: Vec<usize> = self.require_job(|j| {
             j.phase = Phase::Checking;
             if j.reviewed {
                 return Vec::new();
             }
             (0..j.results.len()).filter(|&i| matches!(j.results[i], Search::Unsure(_) | Search::Missing)).collect()
-        });
+        })?;
         self.wake();
-        let tracks: Vec<Track> = self.with_job(|j| doubtful.iter().map(|&i| j.tracks[i].clone()).collect());
+        let tracks: Vec<Track> = self.require_job(|j| doubtful.iter().map(|&i| j.tracks[i].clone()).collect())?;
         let mut found: Vec<(usize, Vec<(YtTrack, bool)>)> = stream::iter(doubtful.iter().copied().zip(tracks))
             .map(|(i, t)| async move {
                 if self.checkpoint().await.is_err() {
@@ -710,7 +714,7 @@ impl Transfer {
             .await;
         self.checkpoint().await?;
         found.sort_by_key(|(i, _)| *i);
-        self.with_job(|j| {
+        self.require_job(|j| {
             for (i, cands) in found {
                 // YouTube's results vary between searches, so the second one often has the exact song,
                 // or at least a likelier pick than the first.
@@ -728,18 +732,18 @@ impl Transfer {
                 let (candidates, videos) = cands.into_iter().unzip();
                 j.doubts.push(Doubt { index: i, candidates, videos, decision: None, loading: false });
             }
-        });
+        })?;
         self.save();
 
         // ---- the user goes through what's still doubtful
-        if self.with_job(|j| !j.doubts.is_empty()) {
-            self.with_job(|j| j.phase = Phase::Review);
+        if self.require_job(|j| !j.doubts.is_empty())? {
+            self.require_job(|j| j.phase = Phase::Review)?;
             self.wake();
-            while self.with_job(|j| j.current_doubt().is_some()) {
+            while self.require_job(|j| j.current_doubt().is_some())? {
                 self.review_done.notified().await;
                 self.checkpoint().await?;
             }
-            self.with_job(|j| {
+            self.require_job(|j| {
                 for d in std::mem::take(&mut j.doubts) {
                     match d.decision {
                         Some(Decision::Pick(k)) if k < d.candidates.len() => j.results[d.index] = Search::Found(d.candidates[k].clone()),
@@ -747,22 +751,22 @@ impl Transfer {
                         _ => {}
                     }
                 }
-            });
+            })?;
         }
-        self.with_job(|j| j.reviewed = true);
+        self.require_job(|j| j.reviewed = true)?;
         self.save();
 
         // ---- add them
-        self.with_job(|j| j.phase = Phase::Saving);
+        self.require_job(|j| j.phase = Phase::Saving)?;
         self.wake();
-        let (ids, picked, dest) = self.with_job(|j| {
+        let (ids, picked, dest) = self.require_job(|j| {
             if j.dest == Dest::Playlist(String::new()) {
                 j.dest = Dest::Playlist(format!("{} from Spotify", j.name));
             }
             let mut seen = HashSet::new();
             let ids: Vec<String> = j.results.iter().filter_map(Search::track).filter(|t| seen.insert(t.id.clone())).map(|t| t.id.clone()).collect();
             (ids, j.results.iter().filter(|r| r.track().is_some()).count(), j.dest.clone())
-        });
+        })?;
         anyhow::ensure!(!ids.is_empty(), "None of the songs were found on YouTube Music");
         let duplicates = picked - ids.len();
         // Dev hook: YTM_TRANSFER_DRY=1 does everything but add the songs.
@@ -773,23 +777,23 @@ impl Transfer {
             Dest::Liked => (Vec::new(), self.like_all(api, &ids).await?),
         };
 
-        let elapsed = self.with_job(|j| j.started.elapsed());
-        self.with_job(|j| {
+        let elapsed = self.require_job(|j| j.started.elapsed())?;
+        self.require_job(|j| {
             let added = if dest == Dest::Liked && !dry { j.liked } else { ids.len() };
             j.summary = Some(Summary { added, duplicates, already, playlists, elapsed });
             j.phase = Phase::Done;
-        });
+        })?;
         self.forget(&source);
         Ok(())
     }
 
     /// One pass over the pending songs; returns how many are still pending (failed).
     async fn search_pass(&self, api: &Api) -> Result<usize> {
-        let todo: Vec<(usize, Track)> = self.with_job(|j| {
+        let todo: Vec<(usize, Track)> = self.require_job(|j| {
             let todo: Vec<(usize, Track)> = (0..j.tracks.len()).filter(|&i| j.results[i] == Search::Pending).map(|i| (i, j.tracks[i].clone())).collect();
             j.search_started = Some((Instant::now(), todo.len()));
             todo
-        });
+        })?;
         let mut results = stream::iter(todo)
             .map(|(i, t)| async move {
                 if let Err(e) = self.checkpoint().await {
@@ -812,7 +816,7 @@ impl Transfer {
                     Search::Pending
                 }
             };
-            self.with_job(|j| j.results[i] = result);
+            self.require_job(|j| j.results[i] = result)?;
             if last_save.elapsed() > SAVE_EVERY {
                 self.save();
                 last_save = Instant::now();
@@ -834,10 +838,10 @@ impl Transfer {
     async fn create_playlists(&self, api: &Api, title: &str, ids: &[String]) -> Result<Vec<String>> {
         const BATCH: usize = 200;
         let parts: Vec<&[String]> = ids.chunks(PLAYLIST_MAX).collect();
-        self.with_job(|j| j.saving = (j.added.min(ids.len()), ids.len()));
+        self.require_job(|j| j.saving = (j.added.min(ids.len()), ids.len()))?;
         for (n, part) in parts.iter().enumerate() {
             let base = n * PLAYLIST_MAX;
-            let id = match self.with_job(|j| j.created.get(n).cloned()) {
+            let id = match self.require_job(|j| j.created.get(n).cloned())? {
                 Some(id) => id,
                 None => {
                     self.checkpoint().await?;
@@ -845,18 +849,18 @@ impl Transfer {
                     let first = &part[..part.len().min(BATCH)];
                     // Not retried here: one that timed out may still have made the playlist.
                     let id = ytm::create_playlist_with(api, &part_title, first).await.context("Creating the playlist failed")?;
-                    self.with_job(|j| {
+                    self.require_job(|j| {
                         j.created.push(id.clone());
                         j.added = base + first.len();
                         j.saving.0 = j.added;
-                    });
+                    })?;
                     self.save();
                     self.wake();
                     id
                 }
             };
             loop {
-                let done = self.with_job(|j| j.added.saturating_sub(base)).min(part.len());
+                let done = self.require_job(|j| j.added.saturating_sub(base))?.min(part.len());
                 if done == part.len() {
                     break;
                 }
@@ -864,15 +868,15 @@ impl Transfer {
                 let batch = &part[done..(done + BATCH).min(part.len())];
                 // Adding skips songs already in the playlist, so a repeated batch is harmless.
                 retry(|| ytm::add_videos(api, &id, batch)).await.context("Adding songs to the playlist failed")?;
-                self.with_job(|j| {
+                self.require_job(|j| {
                     j.added = base + done + batch.len();
                     j.saving.0 = j.added;
-                });
+                })?;
                 self.save();
                 self.wake();
             }
         }
-        Ok(self.with_job(|j| j.created.clone()))
+        self.require_job(|j| j.created.clone())
     }
 
     /// Like every song that isn't liked yet, oldest first, so Liked Music ends up in
@@ -883,10 +887,10 @@ impl Transfer {
         let _turn = match crate::backend::LIKES.try_lock() {
             Ok(turn) => turn,
             Err(_) => {
-                self.with_job(|j| j.waiting = true);
+                self.require_job(|j| j.waiting = true)?;
                 self.wake();
                 let turn = crate::backend::LIKES.lock().await;
-                self.with_job(|j| j.waiting = false);
+                self.require_job(|j| j.waiting = false)?;
                 turn
             }
         };
@@ -897,10 +901,10 @@ impl Transfer {
         let liked = read_liked().await?;
         let todo: Vec<&String> = ids.iter().rev().filter(|id| !liked.contains(*id)).collect();
         log::debug!("transfer: {} matched, Liked Music lists {}, {} of the matched already in it, {} to like", ids.len(), liked.len(), ids.len() - todo.len(), todo.len());
-        let earlier = self.with_job(|j| {
+        let earlier = self.require_job(|j| {
             j.saving = (j.liked, j.liked + todo.len());
             j.liked
-        });
+        })?;
         let mut last_save = Instant::now();
         for id in &todo {
             self.like_one(api, id, true).await?;
@@ -922,22 +926,22 @@ impl Transfer {
             if round == 0 {
                 // Of those, the ones skipped as liked count as liked by this transfer now.
                 gone = missing.iter().filter(|id| liked.contains(**id)).count();
-                self.with_job(|j| j.saving.1 += gone);
+                self.require_job(|j| j.saving.1 += gone)?;
             }
             log::debug!("transfer: re-check {round}: Liked Music lists {}, {} missing ({gone} skipped as liked)", now.len(), missing.len());
             if missing.is_empty() || missing.len() >= before {
                 break;
             }
             before = missing.len();
-            self.with_job(|j| j.redo = Some((0, missing.len())));
+            self.require_job(|j| j.redo = Some((0, missing.len())))?;
             self.wake();
             for (i, id) in missing.iter().enumerate() {
                 self.like_one(api, id, round == 0 && liked.contains(*id)).await?;
-                self.with_job(|j| j.redo = Some((i + 1, missing.len())));
+                self.require_job(|j| j.redo = Some((i + 1, missing.len())))?;
                 tokio::time::sleep(crate::backend::LIKE_GAP).await;
             }
         }
-        self.with_job(|j| j.redo = None);
+        self.require_job(|j| j.redo = None)?;
         self.save();
         Ok((ids.len() - todo.len() - gone).saturating_sub(earlier))
     }
@@ -970,13 +974,13 @@ impl Transfer {
             }
         }
         if count {
-            self.with_job(|j| {
+            self.require_job(|j| {
                 j.liked += 1;
                 j.saving.0 = j.liked;
-            });
+            })?;
         }
         self.wake();
-        let n = self.with_job(|j| j.liked);
+        let n = self.require_job(|j| j.liked)?;
         if count && n.is_multiple_of(25) {
             log::debug!("transfer: {n} liked");
         }

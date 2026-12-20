@@ -41,7 +41,13 @@ pub struct Art {
 }
 
 pub fn process(bytes: &[u8]) -> anyhow::Result<Art> {
-    let img = image::load_from_memory(bytes)?.to_rgb8();
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode()?.to_rgb8();
     Ok(process_rgb(&img))
 }
 
@@ -69,7 +75,7 @@ fn process_small(small: &image::RgbImage) -> Art {
 /// tint and blur), sampled nearest-neighbour so it stays cheap.
 pub fn from_cover_frame(frame: &egui::ColorImage) -> Option<Art> {
     let ([w, h], n) = (frame.size, SIZE as usize);
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|len| frame.pixels.len() < len) {
         return None;
     }
     // Motion sleeves centre-crop both landscape and portrait frames (paint_motion).

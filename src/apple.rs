@@ -392,7 +392,14 @@ pub async fn album_motion(http: &reqwest::Client, album: &str, artist: &str) -> 
     m
 }
 
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 async fn album_by_id(http: &reqwest::Client, id: &str) -> Option<Motion> {
+    if !is_valid_id(id) {
+        return None;
+    }
     let v = api(http, &format!("albums/{id}?extend=editorialVideo")).await?;
     let album = v.get("data")?.as_array()?.first()?;
     let name = album.pointer("/attributes/name")?.as_str()?;
@@ -408,6 +415,9 @@ pub async fn artist(http: &reqwest::Client, name: &str) -> Option<Artwork> {
     let v = api(http, &q).await?;
     let hits = v.pointer("/results/artists/data")?.as_array()?;
     let (id, page_name) = artist_hit(hits, name)?;
+    if !is_valid_id(&id) {
+        return None;
+    }
 
     let url = format!("https://music.apple.com/{STOREFRONT}/artist/-/{id}");
     let (code, html) = get(http, &url, None).await.ok()?;
@@ -437,7 +447,7 @@ fn artist_hit(hits: &[serde_json::Value], name: &str) -> Option<(String, String)
             } else {
                 0
             };
-            let id = h.get("id")?.as_str()?;
+            let id = h.get("id")?.as_str().filter(|id| is_valid_id(id))?;
             (s > 0).then(|| (s, std::cmp::Reverse(i), id.to_owned(), n.to_owned()))
         })
         .max_by_key(|(s, first, _, _)| (*s, *first))
@@ -450,7 +460,11 @@ fn artist_logo(html: &str) -> Option<LogoSrc> {
     // neighbouring artwork's URL and be drawn as the artist's name.
     let at = html.find("\"artistLogo\":{")?;
     // The block is a flat dictionary; a generous window keeps us inside it.
-    let block = &html[at..(at + 1400).min(html.len())];
+    let mut end = (at + 1400).min(html.len());
+    while end > at && !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let block = &html[at..end];
     let template = url_after_key(block, "{", "url")?.replace("\\/", "/");
     let (w, h) = (number_after(block, "\"width\"")?, number_after(block, "\"height\"")?);
     // Only a real template can be resized; a plain URL is taken as-is.
@@ -639,5 +653,24 @@ mod tests {
         let media = "https://mvod.itunes.apple.com/a/b/c/clip.m3u8";
         assert_eq!(resolve(media, "clip-.mp4"), "https://mvod.itunes.apple.com/a/b/c/clip-.mp4");
         assert_eq!(resolve(media, "https://x/y.m3u8"), "https://x/y.m3u8");
+    }
+
+    #[test]
+    fn artist_logo_handles_multibyte_utf8_at_window_boundary() {
+        let mut html = String::from(r#"{"artistLogo":{"dictionary":{"height":655,"url":"https://is1-ssl.mzstatic.com/image/thumb/a.png/{w}x{h}{c}.{f}","width":2880}}"#);
+        let pad_len = 1399usize.saturating_sub(html.len());
+        html.push_str(&"a".repeat(pad_len));
+        // Place a 4-byte emoji so byte index at+1400 lands inside it.
+        html.push_str("🎵🎵🎵");
+        let logo = artist_logo(&html).unwrap();
+        assert_eq!((logo.w, logo.h), (2880, 655));
+    }
+
+    #[test]
+    fn artist_hit_rejects_invalid_ids() {
+        let hit = |id: &str, name: &str| serde_json::json!({"id": id, "attributes": {"name": name}});
+        assert!(artist_hit(&[hit("../123", "Charli XCX")], "Charli XCX").is_none());
+        assert!(artist_hit(&[hit("123?foo=1", "Charli XCX")], "Charli XCX").is_none());
+        assert!(artist_hit(&[hit("", "Charli XCX")], "Charli XCX").is_none());
     }
 }

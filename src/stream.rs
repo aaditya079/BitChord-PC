@@ -232,10 +232,10 @@ impl Shared {
         let total = data.len() as u64;
         let data = Bytes::from(data);
         let shared = Self::new(total, duration_ms, loudness_db, format, info, false);
-        let n = shared.inner.lock().unwrap().blocks.len();
+        let n = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).blocks.len();
         let blocks: Vec<Option<Bytes>> = (0..n).map(|i| Some(data.slice(block_start(i) as usize..block_start(i + 1).min(total) as usize))).collect();
         {
-            let mut inner = shared.inner.lock().unwrap();
+            let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.blocks = blocks;
             inner.windowed = false;
             inner.ever = vec![true; n];
@@ -296,7 +296,7 @@ impl Shared {
 
     /// The whole file, once every block has arrived (a download nobody's reading).
     pub fn bytes(&self) -> Option<Vec<u8>> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::with_capacity(self.total as usize);
         for b in &inner.blocks {
             out.extend_from_slice(b.as_ref()?);
@@ -306,13 +306,13 @@ impl Shared {
 
     /// Every block is in memory: readers never wait and the buffer can be replayed.
     pub fn is_complete(&self) -> bool {
-        self.inner.lock().unwrap().blocks.iter().all(Option::is_some)
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).blocks.iter().all(Option::is_some)
     }
 
     /// Too big to keep whole: blocks behind the reader get dropped as it goes, so a
     /// seek to a spot whose block is gone would wait for a re-download.
     pub fn windowed(&self) -> bool {
-        self.inner.lock().unwrap().windowed
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).windowed
     }
 
     /// Wait until the download stops, however it ends.
@@ -322,36 +322,36 @@ impl Shared {
 
     /// Why the download stopped early, if it failed.
     pub fn error(&self) -> Option<String> {
-        self.inner.lock().unwrap().error.clone()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).error.clone()
     }
 
     /// The download failed on HTTP 403s that fresh URLs didn't get past.
     pub fn refused(&self) -> bool {
-        self.inner.lock().unwrap().refused
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused
     }
 
     /// A block a reader may need now is still to come (a windowed file counts only its
     /// window): downloads in the background make way for it.
     pub fn filling(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         !inner.cancelled && inner.error.is_none() && (0..inner.limit).any(|i| inner.blocks[i].is_none() && inner.in_window(i))
     }
 
     /// Stop downloading (e.g. a prefetch that was superseded).
     pub fn cancel(&self) {
-        self.inner.lock().unwrap().cancelled = true;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).cancelled = true;
         self.ready.notify_all();
         self.changed.notify_waiters();
     }
 
     /// Whether the download has been cancelled or encountered an error.
     pub fn is_stopped(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.cancelled || inner.error.is_some()
     }
 
     fn claim(&self) -> Claim {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.cancelled || inner.error.is_some() {
             return Claim::Done;
         }
@@ -373,7 +373,7 @@ impl Shared {
     }
 
     fn put(&self, idx: usize, data: Bytes) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.blocks[idx] = Some(data);
         inner.in_flight[idx] = false;
         if !std::mem::replace(&mut inner.ever[idx], true) {
@@ -398,7 +398,7 @@ impl Shared {
     fn fail(&self, err: String, refused: bool) {
         log::error!("download failed: {err}");
         FAIL_FROM.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.error = Some(err);
         inner.refused = refused;
         drop(inner);
@@ -406,7 +406,12 @@ impl Shared {
     }
 
     fn range(&self, idx: usize) -> (u64, u64) {
-        (block_start(idx), block_start(idx + 1).min(self.total) - 1)
+        if self.total == 0 {
+            return (0, 0);
+        }
+        let start = block_start(idx).min(self.total - 1);
+        let end = block_start(idx + 1).min(self.total).saturating_sub(1).max(start);
+        (start, end)
     }
 }
 
@@ -666,6 +671,18 @@ pub async fn probe_feed(http: &reqwest::Client, url: &str, ua: &str) -> anyhow::
     Ok((resp.url().to_string(), total))
 }
 
+const MAX_FETCH_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RANGE_200_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_WITH_CAPACITY: u64 = 4 * 1024 * 1024;
+const MAX_STREAM_BYTES: u64 = 512 * 1024 * 1024;
+
+fn slice_range_body(buf: Bytes, a: u64, b: u64) -> anyhow::Result<Bytes> {
+    let a_usize = usize::try_from(a).map_err(|_| anyhow::anyhow!("range start {a} out of bounds"))?;
+    let b_usize = usize::try_from(b).map_err(|_| anyhow::anyhow!("range end {b} out of bounds"))?;
+    anyhow::ensure!(a_usize <= b_usize && buf.len() > b_usize, "short read: {} bytes for range {a}-{b}", buf.len());
+    Ok(buf.slice(a_usize..=b_usize))
+}
+
 /// `expect`: the exact length a range must come back with (a segment's isn't known).
 async fn fetch(http: &reqwest::Client, url: &str, ua: &str, expect: Option<u64>) -> anyhow::Result<Bytes> {
     let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
@@ -678,8 +695,11 @@ async fn fetch(http: &reqwest::Client, url: &str, ua: &str, expect: Option<u64>)
         return Err(anyhow::Error::new(RateLimited(delay)));
     }
     resp = resp.error_for_status().map_err(reqwest::Error::without_url)?;
-    let mut buf = bytes::BytesMut::with_capacity(expect.or(resp.content_length()).unwrap_or(0) as usize);
+    let max_bytes = expect.unwrap_or(MAX_FETCH_BYTES).min(MAX_FETCH_BYTES);
+    let cap = expect.or(resp.content_length()).unwrap_or(0).min(MAX_WITH_CAPACITY) as usize;
+    let mut buf = bytes::BytesMut::with_capacity(cap);
     while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+        anyhow::ensure!((buf.len() as u64).saturating_add(chunk.len() as u64) <= max_bytes, "response exceeds maximum size ({max_bytes} bytes)");
         buf.extend_from_slice(&chunk);
     }
     if let Some(expect) = expect {
@@ -691,6 +711,7 @@ async fn fetch(http: &reqwest::Client, url: &str, ua: &str, expect: Option<u64>)
 /// A block from a server that takes standard `Range` headers. A 200 (the server ignored
 /// the range) still yields this block out of the whole body.
 async fn fetch_range(http: &reqwest::Client, url: &str, ua: &str, a: u64, b: u64, total: u64) -> anyhow::Result<Bytes> {
+    anyhow::ensure!(a <= b, "invalid byte range {a}-{b}");
     let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
     let mut resp = tokio::time::timeout(
         STALL,
@@ -709,15 +730,19 @@ async fn fetch_range(http: &reqwest::Client, url: &str, ua: &str, a: u64, b: u64
     resp = resp.error_for_status().map_err(reqwest::Error::without_url)?;
     let partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
     let expect = if partial { b - a + 1 } else { total };
-    let mut buf = bytes::BytesMut::with_capacity(expect as usize);
+    let max_bytes = if partial { expect.min(MAX_FETCH_BYTES) } else { total.min(MAX_RANGE_200_BYTES) };
+    let mut buf = bytes::BytesMut::with_capacity(expect.min(MAX_WITH_CAPACITY) as usize);
     while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+        anyhow::ensure!((buf.len() as u64).saturating_add(chunk.len() as u64) <= max_bytes, "response exceeds maximum size ({max_bytes} bytes)");
         buf.extend_from_slice(&chunk);
     }
-    anyhow::ensure!(buf.len() as u64 == expect, "short read: {} of {expect} bytes", buf.len());
+    if partial || total != crate::hires::UNKNOWN_SIZE {
+        anyhow::ensure!(buf.len() as u64 == expect, "short read: {} of {expect} bytes", buf.len());
+    }
     if partial {
         return Ok(buf.freeze());
     }
-    Ok(buf.freeze().slice(a as usize..=b as usize))
+    slice_range_body(buf.freeze(), a, b)
 }
 
 /// Whether the server honours a `Range` header with a 206. A server that answers 200
@@ -743,22 +768,24 @@ async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Ar
         .map_err(|_| stalled())?
         .and_then(reqwest::Response::error_for_status)
         .map_err(reqwest::Error::without_url)?;
-        let blocks = shared.inner.lock().unwrap().blocks.len();
+        let blocks = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).blocks.len();
         // The first block is smaller than the rest (see `FIRST`).
         let lens: Vec<usize> = (0..blocks).map(|i| {
             let (a, b) = shared.range(i);
             (b - a + 1) as usize
         }).collect();
+        let max_bytes = if shared.total == crate::hires::UNKNOWN_SIZE { MAX_STREAM_BYTES } else { shared.total };
         let mut buf = bytes::BytesMut::with_capacity(BLOCK as usize);
         let (mut idx, mut received) = (0usize, 0u64);
         while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
-            received += chunk.len() as u64;
+            received = received.saturating_add(chunk.len() as u64);
+            anyhow::ensure!(received <= max_bytes, "stream exceeds maximum size ({max_bytes} bytes)");
             buf.extend_from_slice(&chunk);
             while idx < blocks && buf.len() >= lens[idx] {
                 shared.put(idx, buf.split_to(lens[idx]).freeze());
                 idx += 1;
             }
-            if shared.inner.lock().unwrap().cancelled {
+            if shared.inner.lock().unwrap_or_else(|e| e.into_inner()).cancelled {
                 return anyhow::Ok(());
             }
         }
@@ -775,7 +802,7 @@ async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Ar
             shared.done.send_replace(true);
         }
         Err(e) => {
-            if !shared.inner.lock().unwrap().cancelled {
+            if !shared.inner.lock().unwrap_or_else(|e| e.into_inner()).cancelled {
                 shared.fail(format!("stream: {e:#}"), false);
             }
         }
@@ -795,7 +822,7 @@ impl StreamReader {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
-            let mut inner = shared.inner.lock().unwrap();
+            let mut inner = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.readers += 1;
             inner.limit = inner.blocks.len();
             inner.wants.push((id, 0));
@@ -807,7 +834,7 @@ impl StreamReader {
 
 impl Drop for StreamReader {
     fn drop(&mut self) {
-        let mut inner = self.shared.inner.lock().unwrap();
+        let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.readers -= 1;
         inner.wants.retain(|&(id, _)| id != self.id);
         if inner.readers == 0 {
@@ -821,7 +848,7 @@ impl Drop for StreamReader {
 impl StreamReader {
     /// Block `idx`, once it's here; an error if the download failed or stopped first.
     pub fn block_at(&mut self, idx: usize) -> io::Result<Bytes> {
-        let mut inner = self.shared.inner.lock().unwrap();
+        let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.want = idx;
         if idx != self.block {
             self.block = idx;
@@ -842,7 +869,7 @@ impl StreamReader {
             if inner.cancelled {
                 return Err(io::Error::other("download cancelled"));
             }
-            inner = self.shared.ready.wait(inner).unwrap();
+            inner = self.shared.ready.wait(inner).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -1166,5 +1193,20 @@ mod tests {
         println!("  {left:.1} s left");
         // Coarse: an estimate from the bitrate.
         assert!((left - (secs - half.as_secs_f64())).abs() < 5.0, "seek off");
+    }
+
+    #[test]
+    fn range_handles_zero_total_without_underflow() {
+        let shared = super::Shared::new(0, 0, None, super::Format::Aac, None, false);
+        assert_eq!(shared.range(0), (0, 0));
+        assert_eq!(shared.range(5), (0, 0));
+    }
+
+    #[test]
+    fn slice_range_body_rejects_oob_and_inverted_ranges() {
+        let body = bytes::Bytes::from_static(b"hello");
+        assert!(super::slice_range_body(body.clone(), 0, 5).is_err());
+        assert!(super::slice_range_body(body.clone(), 3, 2).is_err());
+        assert_eq!(super::slice_range_body(body, 1, 3).unwrap().as_ref(), b"ell");
     }
 }

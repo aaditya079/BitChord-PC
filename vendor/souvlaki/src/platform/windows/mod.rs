@@ -17,6 +17,7 @@ use crate::{
 pub struct MediaControls {
     controls: SystemMediaTransportControls,
     button_handler_token: Option<EventRegistrationToken>,
+    position_handler_token: Option<EventRegistrationToken>,
     display_updater: SystemMediaTransportControlsDisplayUpdater,
     timeline_properties: SystemMediaTransportControlsTimelineProperties,
 }
@@ -68,6 +69,7 @@ impl MediaControls {
             display_updater,
             timeline_properties,
             button_handler_token: None,
+            position_handler_token: None,
         })
     }
 
@@ -94,8 +96,11 @@ impl MediaControls {
             let event_handler = event_handler.clone();
 
             move |_, args: &Option<_>| {
-                let args: &SystemMediaTransportControlsButtonPressedEventArgs =
-                    args.as_ref().unwrap();
+                let Some(args): Option<&SystemMediaTransportControlsButtonPressedEventArgs> =
+                    args.as_ref()
+                else {
+                    return Ok(());
+                };
                 let button = args.Button()?;
 
                 let event = if button == SystemMediaTransportControlsButton::Play {
@@ -117,7 +122,7 @@ impl MediaControls {
                     return Ok(());
                 };
 
-                (event_handler.lock().unwrap())(event);
+                (event_handler.lock().unwrap_or_else(|e| e.into_inner()))(event);
                 Ok(())
             }
         });
@@ -125,17 +130,22 @@ impl MediaControls {
 
         let position_handler = TypedEventHandler::new({
             move |_, args: &Option<_>| {
-                let args: &PlaybackPositionChangeRequestedEventArgs = args.as_ref().unwrap();
+                let Some(args): Option<&PlaybackPositionChangeRequestedEventArgs> = args.as_ref()
+                else {
+                    return Ok(());
+                };
                 let position = Duration::from(args.RequestedPlaybackPosition()?);
 
-                (event_handler.lock().unwrap())(MediaControlEvent::SetPosition(MediaPosition(
-                    position,
-                )));
+                (event_handler.lock().unwrap_or_else(|e| e.into_inner()))(
+                    MediaControlEvent::SetPosition(MediaPosition(position)),
+                );
                 Ok(())
             }
         });
-        self.controls
-            .PlaybackPositionChangeRequested(&position_handler)?;
+        self.position_handler_token = Some(
+            self.controls
+                .PlaybackPositionChangeRequested(&position_handler)?,
+        );
 
         Ok(())
     }
@@ -143,8 +153,12 @@ impl MediaControls {
     /// Detach the event handler.
     pub fn detach(&mut self) -> Result<(), Error> {
         self.controls.SetIsEnabled(false)?;
-        if let Some(button_handler_token) = self.button_handler_token {
+        if let Some(button_handler_token) = self.button_handler_token.take() {
             self.controls.RemoveButtonPressed(button_handler_token)?;
+        }
+        if let Some(position_handler_token) = self.position_handler_token.take() {
+            self.controls
+                .RemovePlaybackPositionChangeRequested(position_handler_token)?;
         }
         Ok(())
     }
@@ -189,9 +203,8 @@ impl MediaControls {
             properties.SetAlbumTitle(&HSTRING::from(album))?;
         }
         if let Some(url) = metadata.cover_url {
-            let stream = if url.starts_with("file://") {
+            let stream = if let Some(path) = url.strip_prefix("file://") {
                 // url is a file, load it manually
-                let path = url.trim_start_matches("file://");
                 let loader =
                     windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?;
                 let results = loader.get()?;
