@@ -136,10 +136,13 @@ static HTTP: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new
 /// The client for YouTube Music and its streams. It's rebuilt when `new_circuit`
 /// picks another exit: pooled connections would otherwise stay on the old one.
 pub fn http() -> reqwest::Client {
-    if let Some(c) = HTTP.read().unwrap().as_ref() {
+    if let Some(c) = HTTP.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return c.clone();
     }
-    HTTP.write().unwrap().get_or_insert_with(|| build_for(CIRCUIT.load(std::sync::atomic::Ordering::Relaxed))).clone()
+    HTTP.write()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(|| build_for(CIRCUIT.load(std::sync::atomic::Ordering::Relaxed)))
+        .clone()
 }
 
 fn build_for(n: u32) -> reqwest::Client {
@@ -189,7 +192,7 @@ pub async fn new_circuit(available: impl AsyncFn(&reqwest::Client) -> bool) -> b
         if let Ok(((n, c), _)) = futures_util::future::select_ok(tries.map(Box::pin)).await {
             log::info!("proxy: switched to another exit (circuit {n})");
             CIRCUIT.store(n, Relaxed);
-            *HTTP.write().unwrap() = Some(c);
+            *HTTP.write().unwrap_or_else(|e| e.into_inner()) = Some(c);
             return true;
         }
     }
@@ -257,13 +260,67 @@ fn no_proxy(host: &str) -> bool {
 /// A local, password-free HTTP proxy (CONNECT only) on a random loopback port that
 /// forwards through the custom proxy with its credentials. Runs on the caller's
 /// tokio runtime for the life of the app.
+static RELAY_SEM: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(64)));
+
+fn allowed_relay_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    const SUFFIXES: &[&str] = &[
+        "google.com",
+        "youtube.com",
+        "youtu.be",
+        "gstatic.com",
+        "googleapis.com",
+        "googleusercontent.com",
+        "spotify.com",
+        "scdn.co",
+        "discord.com",
+        "discordapp.com",
+        "discord.gg",
+        "last.fm",
+        "listenbrainz.org",
+        "cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+    ];
+    SUFFIXES.iter().any(|s| h == *s || h.ends_with(&format!(".{s}")))
+}
+
+async fn read_http_head(stream: &mut TcpStream, limit: usize) -> anyhow::Result<Vec<u8>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut head = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut line = Vec::new();
+            let n = reader.read_until(b'\n', &mut line).await?;
+            anyhow::ensure!(n > 0, "unexpected EOF while reading headers");
+            anyhow::ensure!(head.len() + n <= limit, "oversized header");
+            head.extend_from_slice(&line);
+            if head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("header read timed out"))??;
+    Ok(head)
+}
+
 pub async fn start_relay() -> anyhow::Result<u16> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
         loop {
-            let Ok((mut client, _)) = listener.accept().await else { continue };
+            let Ok((mut client, peer)) = listener.accept().await else { continue };
+            if !peer.ip().is_loopback() {
+                continue;
+            }
+            let Ok(permit) = std::sync::Arc::clone(&RELAY_SEM).try_acquire_owned() else {
+                continue;
+            };
             tokio::spawn(async move {
+                let _permit = permit;
                 if let Err(e) = relay_one(&mut client).await {
                     log::debug!("proxy relay: {e:#}");
                 }
@@ -276,11 +333,7 @@ pub async fn start_relay() -> anyhow::Result<u16> {
 }
 
 async fn relay_one(client: &mut TcpStream) -> anyhow::Result<()> {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        anyhow::ensure!(head.len() < 8192, "oversized request");
-        head.push(client.read_u8().await?);
-    }
+    let head = read_http_head(client, 8192).await?;
     let text = String::from_utf8_lossy(&head);
     let mut first = text.lines().next().unwrap_or_default().split_whitespace();
     let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
@@ -288,8 +341,13 @@ async fn relay_one(client: &mut TcpStream) -> anyhow::Result<()> {
         client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n").await?;
         anyhow::bail!("{method} isn't CONNECT");
     }
-    let (host, port) = target.rsplit_once(':').ok_or_else(|| anyhow::anyhow!("bad target {target}"))?;
-    let mut upstream = match connect(host, port.parse()?).await {
+    let (host, port_str) = target.rsplit_once(':').ok_or_else(|| anyhow::anyhow!("bad target {target}"))?;
+    let port: u16 = port_str.parse()?;
+    if port != 443 || !allowed_relay_host(host) {
+        client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await?;
+        anyhow::bail!("refused relay target {host}:{port}");
+    }
+    let mut upstream = match connect(host, port).await {
         Ok(s) => s,
         Err(e) => {
             client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await?;
@@ -363,12 +421,7 @@ async fn http_connect(s: &mut TcpStream, p: &url::Url, host: &str, port: u16) ->
     }
     req += "\r\n";
     s.write_all(req.as_bytes()).await?;
-    // Read the response head byte by byte, so nothing past it is consumed.
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        anyhow::ensure!(head.len() < 8192, "proxy sent an oversized response");
-        head.push(s.read_u8().await?);
-    }
+    let head = read_http_head(s, 8192).await?;
     let status = String::from_utf8_lossy(&head);
     let line = status.lines().next().unwrap_or_default();
     anyhow::ensure!(line.split_whitespace().nth(1) == Some("200"), "proxy refused the connection: {line}");

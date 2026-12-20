@@ -249,10 +249,27 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     Ok(s)
 }
 
+fn sweep_stale_cookies(data_dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(s) = name.to_str()
+                && s.starts_with("cookies-")
+                && s.ends_with(".txt")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path, video_id: &str, cookie: &str) -> anyhow::Result<Stream> {
+    sweep_stale_cookies(data_dir);
     // Unique name per call; removed on every exit path by the guard below.
-    let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let jar = data_dir.join(format!("cookies-{nonce}.txt"));
+    let mut rnd = [0u8; 8];
+    crate::connect::csprng_bytes(&mut rnd);
+    let nonce = u64::from_le_bytes(rnd);
+    let jar = data_dir.join(format!("cookies-{nonce:016x}.txt"));
     struct Remove<'a>(&'a Path);
     impl Drop for Remove<'_> {
         fn drop(&mut self) {
@@ -266,6 +283,14 @@ fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path,
             txt.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}\n"));
         }
     }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&jar)?;
+        f.write_all(txt.as_bytes())?;
+    }
+    #[cfg(not(unix))]
     std::fs::write(&jar, txt)?;
 
     let mut cmd = Command::new(bin);
@@ -296,15 +321,22 @@ fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path,
     std::thread::spawn(move || {
         for _ in 0..90 {
             std::thread::sleep(Duration::from_secs(1));
-            if watch.load(std::sync::atomic::Ordering::Relaxed) {
+            if watch.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
+        }
+        if watch.load(std::sync::atomic::Ordering::Acquire) {
+            return;
         }
         log::warn!("yt-dlp took too long; stopping it");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let mut kill = Command::new("taskkill");
+            let tk = std::env::var_os("SystemRoot")
+                .map(|r| PathBuf::from(r).join("System32").join("taskkill.exe"))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+            let mut kill = Command::new(tk);
             kill.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             kill.creation_flags(0x0800_0000);
             let _ = kill.status();
@@ -316,7 +348,7 @@ fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path,
         }
     });
     let out = child.wait_with_output();
-    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    done.store(true, std::sync::atomic::Ordering::Release);
     let out = out?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);

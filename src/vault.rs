@@ -80,8 +80,29 @@ mod store {
         if (WRITE_CHUNK == CHUNK && secret.len().is_multiple_of(CHUNK)) || secret.is_empty() {
             parts.push(&[]);
         }
+        // Snapshot existing chunks so a mid-write failure never leaves mixed old+new chunks.
+        let mut backup = Vec::new();
+        for p in 0.. {
+            match entry(key, p)?.get_secret() {
+                Ok(b) => {
+                    let full = b.len() == CHUNK;
+                    backup.push(b);
+                    if !full {
+                        break;
+                    }
+                }
+                Err(keyring::Error::NoEntry) => break,
+                Err(_) => break,
+            }
+        }
         for (i, part) in parts.iter().enumerate() {
-            entry(key, i)?.set_secret(part)?;
+            if let Err(e) = entry(key, i)?.set_secret(part) {
+                for (bi, prev) in backup.iter().enumerate() {
+                    let _ = entry(key, bi).and_then(|ent| ent.set_secret(prev));
+                }
+                let _ = delete_from(key, backup.len());
+                return Err(e.into());
+            }
         }
         delete_from(key, parts.len())
     }

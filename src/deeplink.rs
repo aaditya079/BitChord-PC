@@ -123,12 +123,12 @@ pub fn from_args() -> Option<Invite> {
 
 /// Queue an invite for the UI (e.g. from the launch arguments).
 pub fn push(invite: Invite) {
-    PENDING.lock().unwrap().push(invite);
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(invite);
 }
 
 /// Invites received since the last call, oldest first.
 pub fn take() -> Vec<Invite> {
-    std::mem::take(&mut *PENDING.lock().unwrap())
+    std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Whether a later launch asked for the window since the last call.
@@ -139,11 +139,11 @@ pub fn take_show() -> bool {
 /// Set the UI's wake-up, once the context exists: what a later launch handed over is
 /// only picked up on a pass, and a hidden window repaints rarely.
 pub fn set_wake(wake: Arc<dyn Fn() + Send + Sync>) {
-    *WAKE.lock().unwrap() = Some(wake);
+    *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
 }
 
 fn wake() {
-    if let Some(w) = WAKE.lock().unwrap().as_ref() {
+    if let Some(w) = WAKE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         w();
     }
 }

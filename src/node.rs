@@ -105,7 +105,15 @@ pub async fn ensure(http: &reqwest::Client, data_dir: &Path) -> anyhow::Result<P
         std::fs::create_dir_all(&dest_dir)?;
         let archive = dest_dir.join(&filename);
         std::fs::write(&archive, &bytes)?;
-        let mut cmd = Command::new("tar");
+        let tar_bin = if cfg!(windows) {
+            std::env::var_os("SystemRoot")
+                .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("tar.exe"))
+        } else {
+            PathBuf::from("tar")
+        };
+        let mut cmd = Command::new(tar_bin);
         cmd.arg("-xf").arg(&archive).arg("-C").arg(&dest_dir);
         #[cfg(windows)]
         {

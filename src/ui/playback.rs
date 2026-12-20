@@ -209,10 +209,12 @@ impl App {
         }
         let at = shifted(self.audio.status.position(), -self.video_offset());
         self.playing_as = None;
+        let as_song = self.current().is_some_and(|t| t.music_video);
         if self.playing() || self.buffering {
-            self.play_current_at(at, false);
+            self.start_current_ex(at, false, as_song, true);
         } else {
             self.resume_at = Some(at);
+            self.resume_as_song = as_song;
         }
     }
 
@@ -227,7 +229,7 @@ impl App {
         let at = shifted(self.audio.status.position(), found.offset_ms);
         self.playing_as = Some(PlayingAs { generation: self.generation, listed, song: found.video });
         if self.playing() || self.buffering {
-            self.start_current(at, false, true);
+            self.start_current_ex(at, false, true, true);
         } else {
             self.resume_at = Some(at);
         }
@@ -424,7 +426,7 @@ impl App {
     pub(super) fn play_song_version(&mut self) {
         let at = self.audio.status.position();
         if self.playing() || self.buffering {
-            self.start_current(at, false, true);
+            self.start_current_ex(at, false, true, true);
         } else {
             self.resume_at = Some(at);
             self.resume_as_song = true;
@@ -432,6 +434,10 @@ impl App {
     }
 
     fn start_current(&mut self, at: Duration, report: bool, as_song: bool) {
+        self.start_current_ex(at, report, as_song, false);
+    }
+
+    fn start_current_ex(&mut self, at: Duration, report: bool, as_song: bool, keep_audio: bool) {
         let as_song = std::mem::take(&mut self.resume_as_song) || as_song;
         let Some(track) = self.current().cloned() else { return };
         // A natural Automix handoff keeps the outgoing song on screen until the next one
@@ -458,8 +464,11 @@ impl App {
         let shown = carried.clone().unwrap_or_else(|| track.clone());
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
-        // on); going back or picking a song cuts over.
-        self.audio.send(if self.handoff && at.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
+        // on); going back or picking a song cuts over, while Song/Video switches keep
+        // the current audio playing until the replacement stream lands.
+        if !keep_audio {
+            self.audio.send(if self.handoff && at.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
+        }
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
         self.seek_drag = None;

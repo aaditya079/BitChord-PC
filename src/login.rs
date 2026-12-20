@@ -359,8 +359,10 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
 /// and posts it to the IPC handler (DiscordLoginScreen's TOKEN_SNIPPET, and the same
 /// trick ForkChord's agent shim plays).
 const DISCORD_TOKEN_SCRIPT: &str = concat!(
-    "(function(){var grab=function(){try{var f=document.createElement('iframe');",
-    "f.style.display='none';(document.body||document.documentElement).appendChild(f);",
+    "(function(){if(!/(^|\\.)discord\\.com$/i.test(location.hostname))return;",
+    "var grab=function(){try{if(!/(^|\\.)discord\\.com$/i.test(location.hostname))return;",
+    "var f=document.createElement('iframe');f.style.display='none';",
+    "(document.body||document.documentElement).appendChild(f);",
     "var t=f.contentWindow.localStorage.getItem('token');f.remove();",
     "if(t&&t.length>20){window.ipc.postMessage(t);}}catch(e){}};",
     "grab();window.addEventListener('load',grab);setInterval(grab,2000);})();"

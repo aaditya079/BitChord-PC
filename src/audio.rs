@@ -1237,6 +1237,10 @@ impl LockFreeSink {
                         break;
                     };
                     let total = buf_frames as usize * ch;
+                    if ptr.is_null() || total == 0 {
+                        let _ = unsafe { render_client.ReleaseBuffer(0, 0) };
+                        continue;
+                    }
                     if is_float {
                         let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, total) };
                         fill_f32(slice, &mut consumer);

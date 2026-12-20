@@ -390,17 +390,14 @@ pub mod crypto {
             }
         }
 
-        pub fn seal(&mut self, plain: &[u8]) -> Vec<u8> {
-            self.sent = self.sent.wrapping_add(1);
+        pub fn seal(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
+            self.sent = self.sent.checked_add(1)?;
             let iv = counter_iv(self.sent);
-            let body = self
-                .send_cipher
-                .encrypt(Nonce::from_slice(&iv), plain)
-                .expect("AES-256-GCM encryption");
+            let body = self.send_cipher.encrypt(Nonce::from_slice(&iv), plain).ok()?;
             let mut out = Vec::with_capacity(8 + body.len());
             out.extend_from_slice(&self.sent.to_be_bytes());
             out.extend_from_slice(&body);
-            out
+            Some(out)
         }
 
         pub fn open(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
@@ -1129,7 +1126,8 @@ async fn run_manager(
             let (c2s, s2c) = crypto::session_keys(&key, &client_nonce, &server_nonce);
             let mut ch = crypto::Channel::new(&c2s, &s2c);
             let ready = serde_json::to_vec(&SessionMsg::Ready { name: Some(pc_name()) }).unwrap_or_default();
-            if ws.send(Message::Binary(ch.seal(&ready).into())).await.is_err() {
+            let Some(frame) = ch.seal(&ready) else { return };
+            if ws.send(Message::Binary(frame.into())).await.is_err() {
                 return;
             }
             let Ok(Some(Ok(Message::Binary(bin)))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await else {
@@ -1186,7 +1184,8 @@ async fn run_manager(
                 return;
             }
             let ready = serde_json::to_vec(&SessionMsg::Ready { name: Some(pc_name()) }).unwrap_or_default();
-            if ws.send(Message::Binary(ch.seal(&ready).into())).await.is_err() {
+            let Some(frame) = ch.seal(&ready) else { return };
+            if ws.send(Message::Binary(frame.into())).await.is_err() {
                 return;
             }
             (ch, Some(key))
@@ -1206,7 +1205,8 @@ async fn run_manager(
             tokio::select! {
                 Some(msg) = out_rx.recv() => {
                     if let Ok(json) = serde_json::to_vec(&msg)
-                        && ws.send(Message::Binary(channel.seal(&json).into())).await.is_err()
+                        && let Some(frame) = channel.seal(&json)
+                        && ws.send(Message::Binary(frame.into())).await.is_err()
                     {
                         break "send error".to_owned();
                     }
@@ -1257,36 +1257,124 @@ fn mdns_discover_loop(running: Arc<AtomicBool>, tx: Sender<DiscoveredPhone>) {
     }
 }
 
+fn read_dns_name(pkt: &[u8], mut off: usize) -> Option<(String, usize)> {
+    let mut labels = Vec::new();
+    let mut end_off = None;
+    let mut jumps = 0;
+    while off < pkt.len() {
+        let len = pkt[off];
+        if len == 0 {
+            if end_off.is_none() {
+                end_off = Some(off + 1);
+            }
+            return Some((labels.join("."), end_off?));
+        }
+        if (len & 0xC0) == 0xC0 {
+            if off + 1 >= pkt.len() || jumps >= 8 {
+                return None;
+            }
+            if end_off.is_none() {
+                end_off = Some(off + 2);
+            }
+            off = (((len & 0x3F) as usize) << 8) | (pkt[off + 1] as usize);
+            jumps += 1;
+            continue;
+        }
+        let l = len as usize;
+        off += 1;
+        if off + l > pkt.len() {
+            return None;
+        }
+        labels.push(String::from_utf8_lossy(&pkt[off..off + l]).into_owned());
+        off += l;
+    }
+    None
+}
+
 pub(crate) fn parse_bitchord_mdns(pkt: &[u8], peer_ip: IpAddr) -> Option<DiscoveredPhone> {
     if pkt.len() < 12 || (pkt[2] & 0x80) == 0 {
         return None;
     }
-    let text = String::from_utf8_lossy(pkt);
-    if !text.contains("_bitchord._tcp") {
-        return None;
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let rr_total = u16::from_be_bytes([pkt[6], pkt[7]]) as usize
+        + u16::from_be_bytes([pkt[8], pkt[9]]) as usize
+        + u16::from_be_bytes([pkt[10], pkt[11]]) as usize;
+    let mut off = 12usize;
+    for _ in 0..qdcount {
+        let (_, next) = read_dns_name(pkt, off)?;
+        off = next.checked_add(4)?;
+        if off > pkt.len() {
+            return None;
+        }
     }
-    // Extract port from SRV / TXT or fallback to default 47231
+
+    let mut is_bitchord = false;
     let mut port = CONNECT_DEFAULT_PORT;
     let mut id = None::<String>;
     let mut name = None::<String>;
 
-    for key in ["id=", "name=", "n=", "port="] {
-        if let Some(pos) = text.find(key) {
-            let rest = &text[pos + key.len()..];
-            let val: String = rest.chars().take_while(|c| !c.is_control() && *c != '\0').take(64).collect();
-            if !val.is_empty() {
-                match key {
-                    "id=" => id = Some(val),
-                    "name=" | "n=" => name = Some(val),
-                    "port=" => {
-                        if let Ok(p) = val.parse::<u16>() {
-                            port = p;
-                        }
-                    }
-                    _ => {}
+    for _ in 0..rr_total {
+        let (rr_name, after_name) = read_dns_name(pkt, off)?;
+        if after_name + 10 > pkt.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([pkt[after_name], pkt[after_name + 1]]);
+        let rdlen = u16::from_be_bytes([pkt[after_name + 8], pkt[after_name + 9]]) as usize;
+        let rdata_start = after_name + 10;
+        let rdata_end = rdata_start.checked_add(rdlen)?;
+        if rdata_end > pkt.len() {
+            break;
+        }
+        if rr_name.to_ascii_lowercase().contains("_bitchord._tcp") {
+            is_bitchord = true;
+        }
+        let rdata = &pkt[rdata_start..rdata_end];
+        match rtype {
+            12 => {
+                if let Some((ptr_target, _)) = read_dns_name(pkt, rdata_start)
+                    && ptr_target.to_ascii_lowercase().contains("_bitchord._tcp")
+                {
+                    is_bitchord = true;
                 }
             }
+            33 if rdlen >= 6 => {
+                port = u16::from_be_bytes([rdata[4], rdata[5]]);
+            }
+            16 => {
+                let mut pos = 0usize;
+                while pos < rdata.len() {
+                    let tlen = rdata[pos] as usize;
+                    pos += 1;
+                    if pos + tlen > rdata.len() {
+                        break;
+                    }
+                    let kv = std::str::from_utf8(&rdata[pos..pos + tlen]).unwrap_or_default();
+                    pos += tlen;
+                    if let Some((k, v)) = kv.split_once('=') {
+                        let val = v.trim();
+                        if val.is_empty() {
+                            continue;
+                        }
+                        match k.trim() {
+                            "id" => id = Some(val.chars().take(64).collect()),
+                            "name" | "n" => name = Some(val.chars().take(64).collect()),
+                            "port" => {
+                                if let Ok(p) = val.parse::<u16>() {
+                                    port = p;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
+        off = rdata_end;
+    }
+
+    if !is_bitchord {
+        return None;
     }
     let host = peer_ip.to_string();
     Some(DiscoveredPhone {
@@ -1359,7 +1447,7 @@ mod tests {
         );
 
         let mut pc = Channel::new(&c2s, &s2c);
-        let frame = pc.seal(br#"{"t":"ready"}"#);
+        let frame = pc.seal(br#"{"t":"ready"}"#).unwrap();
         assert_eq!(
             to_hex(&frame),
             "0000000000000001127adc3851297a36a8a24bdb9988b8f379cba30a0503bff86b86cd81b0"

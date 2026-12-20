@@ -47,10 +47,31 @@ impl SubsonicConfig {
     }
 
     fn make_salt() -> String {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        format!("{:08x}", (nanos as u32) ^ 0x5A17_BEEF)
+        let mut buf = [0u8; 8];
+        crate::connect::csprng_bytes(&mut buf);
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]
+        )
+    }
+
+    pub fn is_transport_safe(&self) -> bool {
+        let Ok(u) = url::Url::parse(&self.base()) else { return false };
+        if u.scheme() == "https" {
+            return true;
+        }
+        if u.scheme() != "http" {
+            return false;
+        }
+        let Some(host) = u.host_str() else { return false };
+        let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        if h == "localhost" || h.ends_with(".local") || h == "::1" {
+            return true;
+        }
+        if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+            return ip.is_loopback() || ip.is_private() || ip.is_link_local();
+        }
+        false
     }
 
     fn auth_query(&self) -> String {
@@ -82,6 +103,10 @@ impl SubsonicConfig {
 /// Tests connectivity and credentials with `ping.view`.
 pub async fn ping(http: &reqwest::Client, cfg: &SubsonicConfig) -> anyhow::Result<String> {
     anyhow::ensure!(cfg.configured(), "Subsonic server URL, username, and password are required");
+    anyhow::ensure!(
+        cfg.is_transport_safe(),
+        "Refusing cleartext HTTP to a public Subsonic host; use HTTPS (HTTP is allowed only on localhost/LAN)"
+    );
     let url = format!("{}/rest/ping.view?{}", cfg.base(), cfg.auth_query());
     let v: Value = http
         .get(&url)

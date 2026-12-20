@@ -1415,7 +1415,14 @@ impl App {
             subsonic: crate::subsonic::SubsonicConfig {
                 url: get("subsonic_url").unwrap_or_default(),
                 username: get("subsonic_user").unwrap_or_default(),
-                password: get("subsonic_pass").unwrap_or_default(),
+                password: crate::vault::get("subsonic password", &data_dir)
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .or_else(|| {
+                        let legacy = get("subsonic_pass").filter(|s| !s.is_empty())?;
+                        let _ = crate::vault::set("subsonic password", &data_dir, legacy.as_bytes());
+                        Some(legacy)
+                    })
+                    .unwrap_or_default(),
             },
             subsonic_status: Arc::new(std::sync::Mutex::new(None)),
             cast_devices: Arc::new(std::sync::Mutex::new((false, Vec::new()))),
@@ -2733,7 +2740,12 @@ impl eframe::App for App {
         }
         storage.set_string("subsonic_url", self.subsonic.url.clone());
         storage.set_string("subsonic_user", self.subsonic.username.clone());
-        storage.set_string("subsonic_pass", self.subsonic.password.clone());
+        storage.set_string("subsonic_pass", String::new());
+        if self.subsonic.password.is_empty() {
+            crate::vault::delete("subsonic password", self.backend.data_dir());
+        } else {
+            let _ = crate::vault::set("subsonic password", self.backend.data_dir(), self.subsonic.password.as_bytes());
+        }
         let folder = crate::downloads::folder();
         storage.set_string("download_dir", if folder == crate::downloads::default_folder() { String::new() } else { folder.display().to_string() });
         let (device, device_name) = self.output_device.clone().unzip();
@@ -2939,8 +2951,11 @@ fn relaunch() {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let script = format!("ping -n 3 127.0.0.1 >NUL & start \"\" \"{}\"", exe.display());
-        let _ = std::process::Command::new("cmd").arg("/C").raw_arg(&script).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn();
+        let _ = std::process::Command::new("cmd")
+            .args(["/D", "/V:OFF", "/C", "ping -n 3 127.0.0.1 >NUL & start \"\" \"%BITCHORD_RELAUNCH_EXE%\""])
+            .env("BITCHORD_RELAUNCH_EXE", &exe)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn();
     }
     #[cfg(not(windows))]
     {

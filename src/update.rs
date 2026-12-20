@@ -603,9 +603,12 @@ impl Updater {
         if portable_dir().is_some() {
             return swap_exe(installer, exe, relaunch);
         }
-        // Stage the installer in %TEMP%\bitchord-update outside the user profile app dir,
+        // Stage the installer in a randomized directory outside the user profile app dir,
         // and pass paths via environment variables with `cmd /D /V:OFF /C`.
-        let stage_dir = std::env::temp_dir().join("bitchord-update");
+        let mut rnd = [0u8; 4];
+        crate::connect::csprng_bytes(&mut rnd);
+        let suffix = u32::from_le_bytes(rnd);
+        let stage_dir = std::env::temp_dir().join(format!("bitchord-update-{}-{suffix:08x}", std::process::id()));
         let _ = std::fs::create_dir_all(&stage_dir);
         let staged = stage_dir.join(installer.file_name().unwrap_or_else(|| std::ffi::OsStr::new("bitchord-setup.exe")));
         let launch_bin = if std::fs::copy(installer, &staged).is_ok() { staged } else { installer.to_path_buf() };

@@ -125,7 +125,7 @@ impl ConnectServer {
         let pin = generate_pin();
         let url = format!("http://{lan_ip}:{port}/?pin={pin}");
         let rate_limiter = Arc::new(PinRateLimiter::default());
-        let tokens = Arc::new(std::sync::RwLock::new(std::collections::HashSet::<String>::new()));
+        let tokens = Arc::new(std::sync::RwLock::new(std::collections::HashMap::<String, std::time::Instant>::new()));
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (state_tx, _) = broadcast::channel(32);
@@ -326,7 +326,7 @@ fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-fn csprng_bytes(buf: &mut [u8]) {
+pub(crate) fn csprng_bytes(buf: &mut [u8]) {
     #[cfg(windows)]
     {
         use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
@@ -380,9 +380,10 @@ struct PinRateLimiter {
 impl PinRateLimiter {
     const MAX_FAILURES: u32 = 5;
     const WINDOW: Duration = Duration::from_secs(60);
+    const MAX_TRACKED_IPS: usize = 256;
 
     fn is_blocked(&self, ip: IpAddr) -> bool {
-        let mut map = self.attempts.lock().unwrap();
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&(count, since)) = map.get(&ip) {
             if since.elapsed() >= Self::WINDOW {
                 map.remove(&ip);
@@ -394,7 +395,15 @@ impl PinRateLimiter {
     }
 
     fn record_failure(&self, ip: IpAddr) {
-        let mut map = self.attempts.lock().unwrap();
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= Self::MAX_TRACKED_IPS {
+            map.retain(|_, (_, since)| since.elapsed() < Self::WINDOW);
+            if map.len() >= Self::MAX_TRACKED_IPS
+                && let Some(oldest) = map.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| *k)
+            {
+                map.remove(&oldest);
+            }
+        }
         let entry = map.entry(ip).or_insert((0, std::time::Instant::now()));
         if entry.1.elapsed() >= Self::WINDOW {
             *entry = (1, std::time::Instant::now());
@@ -404,8 +413,35 @@ impl PinRateLimiter {
     }
 
     fn clear(&self, ip: IpAddr) {
-        self.attempts.lock().unwrap().remove(&ip);
+        self.attempts.lock().unwrap_or_else(|e| e.into_inner()).remove(&ip);
     }
+}
+
+const TOKEN_TTL: Duration = Duration::from_secs(24 * 3600);
+const MAX_TOKENS: usize = 64;
+
+fn token_valid(tokens: &std::sync::RwLock<std::collections::HashMap<String, std::time::Instant>>, tok: &str) -> bool {
+    let map = tokens.read().unwrap_or_else(|e| e.into_inner());
+    map.get(tok).is_some_and(|t| t.elapsed() < TOKEN_TTL)
+}
+
+fn store_token(tokens: &std::sync::RwLock<std::collections::HashMap<String, std::time::Instant>>, tok: String) {
+    let mut map = tokens.write().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, t| t.elapsed() < TOKEN_TTL);
+    if map.len() >= MAX_TOKENS
+        && let Some(oldest) = map.iter().min_by_key(|(_, t)| *t).map(|(k, _)| k.clone())
+    {
+        map.remove(&oldest);
+    }
+    map.insert(tok, std::time::Instant::now());
+}
+
+fn has_ws_upgrade_header(head: &str) -> bool {
+    let header_block = head.split("\r\n\r\n").next().or_else(|| head.split("\n\n").next()).unwrap_or(head);
+    header_block.lines().skip(1).any(|line| {
+        line.split_once(':')
+            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("upgrade") && v.trim().eq_ignore_ascii_case("websocket"))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -419,12 +455,16 @@ async fn handle_connection(
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     pin: Arc<String>,
     rate_limiter: Arc<PinRateLimiter>,
-    tokens: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    tokens: Arc<std::sync::RwLock<std::collections::HashMap<String, std::time::Instant>>>,
 ) {
     let mut peek_buf = vec![0u8; MAX_HEADER_BYTES];
     let mut n = 0;
+    let mut prev_n = 0;
     let peek_res = tokio::time::timeout(REQUEST_DEADLINE, async {
         loop {
+            if stream.readable().await.is_err() {
+                break;
+            }
             match stream.peek(&mut peek_buf).await {
                 Ok(bytes) if bytes > 0 => {
                     n = bytes;
@@ -432,10 +472,13 @@ async fn handle_connection(
                     if s.contains("\r\n\r\n") || s.contains("\n\n") || n >= MAX_HEADER_BYTES {
                         break;
                     }
+                    if bytes == prev_n {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    prev_n = bytes;
                 }
                 _ => break,
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
         }
     })
     .await;
@@ -444,9 +487,7 @@ async fn handle_connection(
     }
     let peek_str = String::from_utf8_lossy(&peek_buf[..n]);
 
-    let is_ws = peek_str.contains("Upgrade: websocket")
-        || peek_str.contains("upgrade: websocket")
-        || peek_str.contains("Upgrade: WebSocket");
+    let is_ws = has_ws_upgrade_header(&peek_str);
 
     if is_ws {
         let req_path = peek_str
@@ -463,7 +504,7 @@ async fn handle_connection(
             let _ = stream.shutdown().await;
             return;
         }
-        let token_ok = query_param(req_path, "token").is_some_and(|t| tokens.read().unwrap().contains(t));
+        let token_ok = query_param(req_path, "token").is_some_and(|t| token_valid(&tokens, t));
         let pin_ok = query_param(req_path, "pin") == Some(pin.as_str());
         if !token_ok && !pin_ok {
             rate_limiter.record_failure(peer.ip());
@@ -559,7 +600,7 @@ async fn handle_http_client(
     latest_state: Arc<std::sync::RwLock<ConnectPlayerState>>,
     pin: &str,
     rate_limiter: &PinRateLimiter,
-    tokens: &std::sync::RwLock<std::collections::HashSet<String>>,
+    tokens: &std::sync::RwLock<std::collections::HashMap<String, std::time::Instant>>,
 ) {
     let mut lines = peek_str.lines();
     let first_line = lines.next().unwrap_or("");
@@ -602,7 +643,7 @@ async fn handle_http_client(
     let check_auth = |path: &str| -> Result<(), String> {
         let token_ok = bearer
             .or_else(|| query_param(path, "token"))
-            .is_some_and(|t| tokens.read().unwrap().contains(t));
+            .is_some_and(|t| token_valid(tokens, t));
         if token_ok {
             return Ok(());
         }
@@ -629,7 +670,7 @@ async fn handle_http_client(
         ("POST", "/connect/pair") | ("GET", "/api/auth") => match check_pin(path) {
             Ok(()) => {
                 let tok = generate_bearer_token();
-                tokens.write().unwrap().insert(tok.clone());
+                store_token(tokens, tok.clone());
                 let resp = format!("{{\"ok\":true,\"token\":\"{tok}\"}}");
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
