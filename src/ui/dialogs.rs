@@ -339,66 +339,226 @@ impl App {
 
     fn connect_dialog(&mut self, ui: &mut Ui, accent: Color32) -> bool {
         let mut done = false;
-        ui.label(
-            egui::RichText::new("Scan the QR code with your phone camera or visit the link on your local Wi-Fi network to control BitChord.")
-                .font(theme::regular(13.5))
-                .color(theme::text_dim()),
-        );
-        ui.add_space(14.0);
+        egui::ScrollArea::vertical().max_height(460.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.label(egui::RichText::new("BitChord Mobile App").font(theme::bold(15.0)).color(theme::text()));
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Link directly with BitChord on Android on the same Wi-Fi or hotspot to hand off playback and control either device.")
+                    .font(theme::regular(13.0))
+                    .color(theme::text_dim()),
+            );
+            ui.add_space(10.0);
 
-        if let Some(srv) = &self.connect {
-            let url = srv.url().to_owned();
-            let pin = srv.pin().to_owned();
-            let clients = srv.client_count();
+            if let Some(mc) = self.mobile_connect.clone() {
+                let snap = mc.snapshot();
+                if let Some(p) = &snap.pairing {
+                    match &p.status {
+                        crate::mobile_connect::PairingStatus::Connecting => {
+                            ui.label(egui::RichText::new(format!("Connecting to {}...", p.device_name)).font(theme::semibold(13.0)).color(theme::text_dim()));
+                        }
+                        crate::mobile_connect::PairingStatus::WaitingCode(code) => {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("Pairing code for {}:", p.device_name)).font(theme::bold(13.0)).color(theme::text()));
+                                ui.add_space(6.0);
+                                ui.label(egui::RichText::new(code).font(theme::bold(18.0)).color(accent));
+                            });
+                        }
+                        crate::mobile_connect::PairingStatus::Paired => {
+                            ui.label(egui::RichText::new(format!("Paired with {}", p.device_name)).font(theme::semibold(13.0)).color(accent));
+                        }
+                        crate::mobile_connect::PairingStatus::Failed(err) => {
+                            ui.label(egui::RichText::new(format!("Pairing failed ({}): {err}", p.device_name)).font(theme::regular(12.5)).color(theme::RED));
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
 
-            if let Some(qr_img) = srv.qr_image() {
-                let tex = ui.ctx().load_texture("connect-qr-code", qr_img, egui::TextureOptions::NEAREST);
-                ui.vertical_centered(|ui| {
-                    let size = egui::vec2(180.0, 180.0);
-                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    ui.painter().rect_filled(rect.expand(6.0), 8.0, Color32::WHITE);
-                    ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                if let Some(rid) = &snap.remote_id {
+                    let phone = snap.devices.iter().find(|d| &d.id == rid);
+                    let pname = phone.map_or("Phone", |d| d.name.as_str());
+                    let pstate = phone.and_then(|d| d.state.as_ref());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("Playing on {pname}")).font(theme::bold(13.5)).color(accent));
+                        if let Some(st) = pstate && let Some(tr) = &st.track {
+                            ui.label(egui::RichText::new(format!("— {}", tr.title)).font(theme::regular(13.0)).color(theme::text_dim()));
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let is_playing = pstate.is_some_and(|s| s.playing);
+                        if ui.button(egui::RichText::new("Prev").font(theme::regular(12.5))).clicked() {
+                            mc.send_control(crate::mobile_connect::ControlPayload {
+                                action: "prev".into(),
+                                position_ms: None,
+                                id: None,
+                                index: None,
+                                volume: None,
+                                repeat: None,
+                                shuffle: None,
+                                autoplay: None,
+                            });
+                        }
+                        if ui.button(egui::RichText::new(if is_playing { "Pause" } else { "Play" }).font(theme::bold(12.5))).clicked() {
+                            mc.send_control(crate::mobile_connect::ControlPayload {
+                                action: if is_playing { "pause" } else { "play" }.into(),
+                                position_ms: None,
+                                id: None,
+                                index: None,
+                                volume: None,
+                                repeat: None,
+                                shuffle: None,
+                                autoplay: None,
+                            });
+                        }
+                        if ui.button(egui::RichText::new("Next").font(theme::regular(12.5))).clicked() {
+                            mc.send_control(crate::mobile_connect::ControlPayload {
+                                action: "next".into(),
+                                position_ms: None,
+                                id: None,
+                                index: None,
+                                volume: None,
+                                repeat: None,
+                                shuffle: None,
+                                autoplay: None,
+                            });
+                        }
+                        if ui.button(egui::RichText::new("Take Back to PC").font(theme::bold(12.5)).color(accent)).clicked() {
+                            mc.take_back();
+                            self.toast("Taking playback back to PC");
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
+
+                if snap.devices.is_empty() {
+                    ui.label(egui::RichText::new("Searching for BitChord Mobile on LAN...").font(theme::regular(12.5)).color(theme::text_faint()));
+                } else {
+                    for d in &snap.devices {
+                        ui.horizontal(|ui| {
+                            let badge = if d.connected { "Connected" } else if d.paired { "Paired" } else { "Found" };
+                            ui.label(egui::RichText::new(&d.name).font(theme::semibold(13.0)).color(theme::text()));
+                            ui.label(egui::RichText::new(format!("({}:{})", d.host, d.port)).font(theme::regular(11.5)).color(theme::text_faint()));
+                            ui.label(egui::RichText::new(badge).font(theme::semibold(11.5)).color(if d.connected { accent } else { theme::text_dim() }));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if d.paired && ui.button(egui::RichText::new("Forget").font(theme::regular(12.0))).clicked() {
+                                    mc.forget(d.id.clone());
+                                }
+                                if d.connected {
+                                    if ui.button(egui::RichText::new("Disconnect").font(theme::regular(12.0))).clicked() {
+                                        mc.disconnect();
+                                    }
+                                    if snap.remote_id.as_deref() != Some(d.id.as_str())
+                                        && !self.queue.tracks.is_empty()
+                                        && ui.button(egui::RichText::new("Send to Phone").font(theme::bold(12.0)).color(accent)).clicked()
+                                    {
+                                        let was_playing = self.playing();
+                                        let load = crate::mobile_connect::LoadPayload {
+                                            tracks: self.queue.tracks.iter().map(Self::track_to_connect).collect(),
+                                            index: self.queue.index.unwrap_or(0),
+                                            position_ms: self.audio.status.position().as_millis() as u64,
+                                            playing: was_playing,
+                                            repeat: Some(self.mobile_repeat()),
+                                            shuffle: Some(self.queue.shuffled()),
+                                        };
+                                        mc.transfer_to_phone(d.id.clone(), load);
+                                        if was_playing {
+                                            self.toggle();
+                                        }
+                                        self.toast(format!("Sent playback to {}", d.name));
+                                    }
+                                } else if ui.button(egui::RichText::new(if d.paired { "Reconnect" } else { "Pair" }).font(theme::bold(12.0))).clicked() {
+                                    mc.pair_device(d.id.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.set_max_width(ui.available_width());
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.mobile_manual_addr)
+                            .hint_text("Manual phone IP:port (e.g. 192.168.43.1:47231)")
+                            .desired_width(ui.available_width() - 92.0),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.button(egui::RichText::new("Connect").font(theme::bold(12.5))).clicked() || enter)
+                        && !self.mobile_manual_addr.trim().is_empty()
+                    {
+                        let addr = self.mobile_manual_addr.trim().to_owned();
+                        mc.pair_manual(addr);
+                    }
                 });
-                ui.add_space(14.0);
             }
 
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Address:").font(theme::bold(13.0)).color(theme::text()));
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(&url).font(theme::bold(13.0)).color(accent));
-                ui.add_space(8.0);
-                if ui.button(egui::RichText::new("Copy").font(theme::regular(12.0))).clicked() {
-                    ui.ctx().copy_text(url.clone());
-                    self.toast("Copied URL to clipboard");
-                }
-            });
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Browser Remote (Cross Control)").font(theme::bold(15.0)).color(theme::text()));
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Pairing PIN:").font(theme::bold(13.0)).color(theme::text()));
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(&pin).font(theme::bold(15.0)).color(accent));
-            });
-            ui.add_space(8.0);
-
-            let status_text = if clients > 0 {
-                format!("Connected: {clients} device(s)")
-            } else {
-                "Waiting for devices to connect...".to_owned()
-            };
-            ui.label(egui::RichText::new(status_text).font(theme::regular(12.5)).color(if clients > 0 { accent } else { theme::text_faint() }));
-        } else {
             ui.label(
-                egui::RichText::new("Cross Control server is currently disabled.")
-                    .font(theme::regular(14.0))
+                egui::RichText::new("Scan the QR code with your phone camera or visit the link on your local Wi-Fi network to control BitChord.")
+                    .font(theme::regular(13.0))
                     .color(theme::text_dim()),
             );
             ui.add_space(12.0);
-            if ui.button(egui::RichText::new("Start Cross Control").font(theme::bold(13.0))).clicked() {
-                self.connect_enabled = true;
-                self.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
-                self.toast("Cross Control started");
+
+            if let Some(srv) = &self.connect {
+                let url = srv.url().to_owned();
+                let pin = srv.pin().to_owned();
+                let clients = srv.client_count();
+
+                if let Some(qr_img) = srv.qr_image() {
+                    let tex = ui.ctx().load_texture("connect-qr-code", qr_img, egui::TextureOptions::NEAREST);
+                    ui.vertical_centered(|ui| {
+                        let size = egui::vec2(160.0, 160.0);
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        ui.painter().rect_filled(rect.expand(6.0), 8.0, Color32::WHITE);
+                        ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    });
+                    ui.add_space(12.0);
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Address:").font(theme::bold(13.0)).color(theme::text()));
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(&url).font(theme::bold(13.0)).color(accent));
+                    ui.add_space(8.0);
+                    if ui.button(egui::RichText::new("Copy").font(theme::regular(12.0))).clicked() {
+                        ui.ctx().copy_text(url.clone());
+                        self.toast("Copied URL to clipboard");
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Pairing PIN:").font(theme::bold(13.0)).color(theme::text()));
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(&pin).font(theme::bold(15.0)).color(accent));
+                });
+                ui.add_space(8.0);
+
+                let status_text = if clients > 0 {
+                    format!("Connected: {clients} device(s)")
+                } else {
+                    "Waiting for devices to connect...".to_owned()
+                };
+                ui.label(egui::RichText::new(status_text).font(theme::regular(12.5)).color(if clients > 0 { accent } else { theme::text_faint() }));
+            } else {
+                ui.label(
+                    egui::RichText::new("Cross Control server is currently disabled.")
+                        .font(theme::regular(13.5))
+                        .color(theme::text_dim()),
+                );
+                ui.add_space(10.0);
+                if ui.button(egui::RichText::new("Start Cross Control").font(theme::bold(13.0))).clicked() {
+                    self.connect_enabled = true;
+                    self.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
+                    self.toast("Cross Control started");
+                }
             }
-        }
+        });
 
         ui.add_space(18.0);
         let (ok, cancel) = dialog_buttons(ui, "Close", true, accent);

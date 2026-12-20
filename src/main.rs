@@ -37,6 +37,7 @@ mod login;
 mod lyrics;
 mod m3u;
 mod media;
+pub mod mobile_connect;
 mod model;
 mod motion;
 mod node;

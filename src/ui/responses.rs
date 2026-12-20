@@ -175,6 +175,7 @@ impl App {
                 self.connect_last_push = now;
             }
         }
+        self.pump_mobile_connect(now);
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
                 AudioEvent::Finished { generation } if generation == self.generation => {
@@ -345,6 +346,198 @@ impl App {
             shuffle,
             repeat,
             queue,
+        }
+    }
+
+    pub(super) fn mobile_repeat(&self) -> crate::mobile_connect::RepeatMode {
+        match self.queue.repeat {
+            super::Repeat::Off => crate::mobile_connect::RepeatMode::Off,
+            super::Repeat::All => crate::mobile_connect::RepeatMode::All,
+            super::Repeat::One => crate::mobile_connect::RepeatMode::One,
+        }
+    }
+
+    pub(super) fn track_to_connect(t: &Track) -> crate::mobile_connect::ConnectTrack {
+        crate::mobile_connect::ConnectTrack {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            artist: if t.artists.is_empty() { None } else { Some(t.artist_line()) },
+            artist_id: t.artists.first().and_then(|a| a.id.clone()),
+            album: t.album.as_ref().map(|a| a.name.clone()),
+            album_id: t.album.as_ref().and_then(|a| a.id.clone()),
+            duration_ms: t.duration.map(|d| u64::from(d) * 1000),
+            thumbnail: t.thumbs.last().map(|th| th.url.clone()),
+            explicit: if t.explicit { Some(true) } else { None },
+            video: if t.video { Some(true) } else { None },
+        }
+    }
+
+    fn connect_to_track(t: &crate::mobile_connect::ConnectTrack) -> Track {
+        let artists = match &t.artist {
+            Some(name) if !name.is_empty() => vec![crate::model::Link { name: name.clone(), id: t.artist_id.clone() }],
+            _ => Vec::new(),
+        };
+        let album = t.album.as_ref().map(|name| crate::model::Link { name: name.clone(), id: t.album_id.clone() });
+        let thumbs = t.thumbnail.as_ref().map(|url| vec![crate::model::Thumb { url: url.clone(), width: 544, height: 544 }]).unwrap_or_default();
+        Track {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            artists,
+            album,
+            duration: t.duration_ms.map(|ms| (ms / 1000) as u32),
+            thumbs,
+            explicit: t.explicit.unwrap_or(false),
+            video: t.video.unwrap_or(false),
+            ..Default::default()
+        }
+    }
+
+    fn pump_mobile_connect(&mut self, now: f64) {
+        let Some(mc) = self.mobile_connect.clone() else { return };
+        while let Some(ev) = mc.poll_event() {
+            match ev {
+                crate::mobile_connect::MobileEvent::Load(load) => {
+                    let tracks: Vec<Track> = load.tracks.iter().map(Self::connect_to_track).collect();
+                    if !tracks.is_empty() {
+                        if let Some(r) = load.repeat {
+                            self.queue.repeat = match r {
+                                crate::mobile_connect::RepeatMode::Off => super::Repeat::Off,
+                                crate::mobile_connect::RepeatMode::All => super::Repeat::All,
+                                crate::mobile_connect::RepeatMode::One => super::Repeat::One,
+                            };
+                        }
+                        let idx = load.index.min(tracks.len().saturating_sub(1));
+                        self.play_list(tracks, idx);
+                        if load.position_ms > 0 {
+                            self.apply(Action::Seek(load.position_ms as f32 / 1000.0));
+                        }
+                        if !load.playing && self.playing() {
+                            self.toggle();
+                        }
+                        self.toast("Playing from BitChord Mobile");
+                    }
+                }
+                crate::mobile_connect::MobileEvent::Control(ctrl) => match ctrl.action.as_str() {
+                    "play" => {
+                        if !self.playing() {
+                            self.toggle();
+                        }
+                    }
+                    "pause" => {
+                        if self.playing() {
+                            self.toggle();
+                        }
+                    }
+                    "toggle" => self.toggle(),
+                    "next" => self.next(),
+                    "prev" | "previous" => self.prev(),
+                    "seek" => {
+                        if let Some(ms) = ctrl.position_ms {
+                            self.apply(Action::Seek(ms as f32 / 1000.0));
+                        }
+                    }
+                    "volume" => {
+                        if let Some(v) = ctrl.volume {
+                            self.audio.set_volume(v.clamp(0.0, 1.0));
+                        }
+                    }
+                    "jump" => {
+                        if let Some(i) = ctrl.index && i < self.queue.tracks.len() {
+                            self.apply(Action::QueueJump(i));
+                        }
+                    }
+                    "repeat" => {
+                        self.queue.repeat = match ctrl.repeat {
+                            Some(crate::mobile_connect::RepeatMode::Off) => super::Repeat::Off,
+                            Some(crate::mobile_connect::RepeatMode::All) => super::Repeat::All,
+                            Some(crate::mobile_connect::RepeatMode::One) => super::Repeat::One,
+                            None => match self.queue.repeat {
+                                super::Repeat::Off => super::Repeat::All,
+                                super::Repeat::All => super::Repeat::One,
+                                super::Repeat::One => super::Repeat::Off,
+                            },
+                        };
+                    }
+                    "shuffle" => self.shuffle_toggle(),
+                    "autoplay" => {
+                        if let Some(a) = ctrl.autoplay {
+                            self.autoplay = a;
+                        }
+                    }
+                    "favorite" | "like" => {
+                        if let Some(t) = self.current() {
+                            let like = !self.liked.contains(&t.id);
+                            self.apply(Action::Like(t.clone(), like));
+                        }
+                    }
+                    _ => {}
+                },
+                crate::mobile_connect::MobileEvent::Release { stop } => {
+                    if stop && self.playing() {
+                        self.toggle();
+                    }
+                }
+                crate::mobile_connect::MobileEvent::Favorite { id, liked } => {
+                    if let Some(t) = self.queue.tracks.iter().find(|t| t.id == id).cloned().or_else(|| self.current().filter(|t| t.id == id).cloned()) {
+                        self.apply(Action::Like(t, liked));
+                    }
+                }
+                crate::mobile_connect::MobileEvent::Toast(msg) => self.toast(msg),
+            }
+        }
+
+        let snap = mc.snapshot();
+        if snap.active_id.is_some() && snap.remote_id.is_none() {
+            let cur = self.current().cloned();
+            let playing = self.playing();
+            let pos_ms = self.audio.status.position().as_millis() as u64;
+            let dur_ms = self.audio.status.duration().map_or_else(
+                || cur.as_ref().and_then(|t| t.duration).map_or(0, |d| u64::from(d) * 1000),
+                |d| d.as_millis() as u64,
+            );
+            let vol = self.audio.volume();
+            let shuffle = self.queue.shuffled();
+            let repeat_code = match self.queue.repeat {
+                super::Repeat::Off => 0u8,
+                super::Repeat::All => 1,
+                super::Repeat::One => 2,
+            };
+            let state_key = (
+                playing,
+                cur.as_ref().map(|t| t.id.clone()),
+                pos_ms / 1000,
+                shuffle,
+                repeat_code,
+                (vol * 100.0).round() / 100.0,
+            );
+            if self.mobile_last_state.as_ref() != Some(&state_key) || (now - self.mobile_last_push).abs() >= 1.5 {
+                mc.publish_state(crate::mobile_connect::PhoneState {
+                    active: cur.is_some(),
+                    playing,
+                    buffering: Some(self.buffering),
+                    ended: None,
+                    track: cur.as_ref().map(Self::track_to_connect),
+                    position_ms: pos_ms,
+                    duration_ms: dur_ms,
+                    volume: vol,
+                    repeat: self.mobile_repeat(),
+                    shuffle,
+                    rate: Some(self.speed),
+                });
+                self.mobile_last_state = Some(state_key);
+                self.mobile_last_push = now;
+            }
+            let q_key = (
+                self.queue.tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+                self.queue.index,
+            );
+            if self.mobile_last_queue.as_ref() != Some(&q_key) {
+                mc.publish_queue(crate::mobile_connect::PhoneQueue {
+                    tracks: self.queue.tracks.iter().map(Self::track_to_connect).collect(),
+                    index: self.queue.index.unwrap_or(0),
+                });
+                self.mobile_last_queue = Some(q_key);
+            }
         }
     }
 

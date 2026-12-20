@@ -895,6 +895,11 @@ pub struct App {
     connect_last_state: Option<crate::connect::ConnectPlayerState>,
     connect_last_push: f64,
     connect_unmuted_volume: f32,
+    pub mobile_connect: Option<std::sync::Arc<crate::mobile_connect::MobileConnect>>,
+    pub mobile_manual_addr: String,
+    mobile_last_state: Option<(bool, Option<String>, u64, bool, u8, f32)>,
+    mobile_last_push: f64,
+    mobile_last_queue: Option<(Vec<String>, Option<usize>)>,
     queue_open: bool,
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
@@ -1218,6 +1223,10 @@ impl App {
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
         };
         let data_dir = backend.data_dir().to_owned();
+        let mobile_connect = Some(std::sync::Arc::new(crate::mobile_connect::MobileConnect::start(data_dir.clone(), {
+            let b = backend.clone();
+            move || b.wake()
+        })));
         let mut app = Self {
             backend,
             audio,
@@ -1536,6 +1545,11 @@ impl App {
             connect_last_state: None,
             connect_last_push: 0.0,
             connect_unmuted_volume: 0.6,
+            mobile_connect,
+            mobile_manual_addr: String::new(),
+            mobile_last_state: None,
+            mobile_last_push: 0.0,
+            mobile_last_queue: None,
             queue_open: false,
             fullscreen: false,
             video_full: false,
