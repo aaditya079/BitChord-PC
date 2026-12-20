@@ -2579,8 +2579,17 @@ impl Backend {
             Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
             None => None,
         };
+        let vid = t.id.clone();
         let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
         let path = tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)).await??;
+        if let Some(set) = self.lyrics.cached_for(&vid)
+            && let Some(lrc) = set.to_lrc()
+        {
+            let lrc_path = path.with_extension("lrc");
+            if !lrc_path.exists() {
+                let _ = std::fs::write(&lrc_path, lrc);
+            }
+        }
         Ok((path, true))
     }
 

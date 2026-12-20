@@ -11,6 +11,7 @@ pub enum Action {
     TogglePlay,
     Next,
     CycleRepeat,
+    PowerResume,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,7 +56,7 @@ mod imp {
         THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, HICON, ICONINFO, RegisterWindowMessageW, WM_COMMAND,
+        CreateIconIndirect, DestroyIcon, HICON, ICONINFO, RegisterWindowMessageW, WM_COMMAND, WM_POWERBROADCAST,
     };
     use windows::core::w;
 
@@ -126,6 +127,9 @@ mod imp {
             ADDED.store(false, Ordering::Relaxed);
             let st = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default();
             apply(st);
+        } else if msg == WM_POWERBROADCAST && matches!(wparam.0 as u32, 0x0007 | 0x0012) {
+            // PBT_APMRESUMESUSPEND (0x0007) / PBT_APMRESUMEAUTOMATIC (0x0012)
+            push_action(Action::PowerResume);
         } else if msg == WM_COMMAND && ((wparam.0 >> 16) as u32) == THBN_CLICKED {
             match (wparam.0 & 0xFFFF) as u32 {
                 ID_SHUFFLE => push_action(Action::ToggleShuffle),

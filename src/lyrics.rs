@@ -241,6 +241,28 @@ impl LyricsSet {
     pub fn get(&self, p: Provider) -> Option<&Lyrics> {
         self.sources.iter().find(|l| l.provider == p)
     }
+
+    /// Formats the best available lyrics source as standard `.lrc` for sidecar export.
+    pub fn to_lrc(&self) -> Option<String> {
+        let best = self.sources.iter().find(|l| l.sync != Sync::None).or_else(|| self.sources.first())?;
+        let mut out = String::new();
+        for line in &best.lines {
+            let text = line.text.trim();
+            if text.is_empty() && !line.instrumental {
+                continue;
+            }
+            if best.sync != Sync::None {
+                let ms = line.start.max(0) as u32;
+                let mins = ms / 60_000;
+                let secs = (ms % 60_000) / 1000;
+                let cs = (ms % 1000) / 10;
+                out.push_str(&format!("[{mins:02}:{secs:02}.{cs:02}]"));
+            }
+            out.push_str(if text.is_empty() { "♪" } else { text });
+            out.push('\n');
+        }
+        (!out.is_empty()).then_some(out)
+    }
 }
 
 // ------------------------------------------------------------------- API client

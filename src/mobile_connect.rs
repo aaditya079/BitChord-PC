@@ -485,6 +485,7 @@ enum Cmd {
     SendControl(ControlPayload),
     PublishState(PhoneState),
     PublishQueue(PhoneQueue),
+    Rescan,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -585,6 +586,10 @@ impl MobileConnect {
 
     pub fn publish_queue(&self, queue: PhoneQueue) {
         let _ = self.cmd_tx.send(Cmd::PublishQueue(queue));
+    }
+
+    pub fn rescan(&self) {
+        let _ = self.cmd_tx.send(Cmd::Rescan);
     }
 }
 
@@ -848,6 +853,10 @@ async fn run_manager(
 
                 while let Ok(cmd) = cmd_rx.try_recv() {
                     match cmd {
+                        Cmd::Rescan => {
+                            last_gw_probe = Instant::now() - Duration::from_secs(60);
+                            last_auto_dial.clear();
+                        }
                         Cmd::PairDevice(id) => {
                             if let Some(d) = devices.get(&id).cloned() {
                                 pairing = Some(PairingView { device_name: d.name.clone(), status: PairingStatus::Connecting });

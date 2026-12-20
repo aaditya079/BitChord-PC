@@ -188,6 +188,11 @@ impl App {
                         super::Repeat::One => super::Repeat::Off,
                     };
                 }
+                crate::thumbar::Action::PowerResume => {
+                    if let Some(mc) = &self.mobile_connect {
+                        mc.rescan();
+                    }
+                }
             }
         }
         self.pump_mobile_connect(now);
