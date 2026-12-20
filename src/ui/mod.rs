@@ -456,6 +456,17 @@ impl Drop for MotionView {
     }
 }
 
+#[derive(PartialEq)]
+struct MobileStateKey {
+    playing: bool,
+    buffering: bool,
+    track_id: Option<String>,
+    pos_sec: u64,
+    shuffle: bool,
+    repeat_code: u8,
+    volume: f32,
+}
+
 pub struct App {
     backend: Backend,
     audio: AudioHandle,
@@ -897,7 +908,7 @@ pub struct App {
     connect_unmuted_volume: f32,
     pub mobile_connect: Option<std::sync::Arc<crate::mobile_connect::MobileConnect>>,
     pub mobile_manual_addr: String,
-    mobile_last_state: Option<(bool, Option<String>, u64, bool, u8, f32)>,
+    mobile_last_state: Option<MobileStateKey>,
     mobile_last_push: f64,
     mobile_last_queue: Option<(Vec<String>, Option<usize>)>,
     pub tray_popup_open: bool,

@@ -513,7 +513,7 @@ impl App {
         let snap = mc.snapshot();
         if snap.active_id.is_some() && snap.remote_id.is_none() {
             let cur = self.current().cloned();
-            let playing = self.playing();
+            let playing = self.playing() || (cur.is_some() && self.buffering);
             let pos_ms = self.audio.status.position().as_millis() as u64;
             let dur_ms = self.audio.status.duration().map_or_else(
                 || cur.as_ref().and_then(|t| t.duration).map_or(0, |d| u64::from(d) * 1000),
@@ -526,20 +526,21 @@ impl App {
                 super::Repeat::All => 1,
                 super::Repeat::One => 2,
             };
-            let state_key = (
+            let state_key = super::MobileStateKey {
                 playing,
-                cur.as_ref().map(|t| t.id.clone()),
-                pos_ms / 1000,
+                buffering: self.buffering,
+                track_id: cur.as_ref().map(|t| t.id.clone()),
+                pos_sec: pos_ms / 1000,
                 shuffle,
                 repeat_code,
-                (vol * 100.0).round() / 100.0,
-            );
+                volume: (vol * 100.0).round() / 100.0,
+            };
             if self.mobile_last_state.as_ref() != Some(&state_key) || (now - self.mobile_last_push).abs() >= 1.5 {
                 mc.publish_state(crate::mobile_connect::PhoneState {
                     active: cur.is_some(),
                     playing,
                     buffering: Some(self.buffering),
-                    ended: None,
+                    ended: Some(false),
                     track: cur.as_ref().map(Self::track_to_connect),
                     position_ms: pos_ms,
                     duration_ms: dur_ms,
@@ -551,14 +552,19 @@ impl App {
                 self.mobile_last_state = Some(state_key);
                 self.mobile_last_push = now;
             }
+            let q_idx = self.queue.index.unwrap_or(0);
+            let q_start = q_idx.saturating_sub(crate::mobile_connect::QUEUE_BEHIND);
+            let q_end = q_idx.saturating_add(crate::mobile_connect::QUEUE_AHEAD + 1).min(self.queue.tracks.len());
+            let q_slice = if q_start <= q_end { &self.queue.tracks[q_start..q_end] } else { &[] };
+            let q_window_idx = q_idx.saturating_sub(q_start);
             let q_key = (
-                self.queue.tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
-                self.queue.index,
+                q_slice.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+                Some(q_window_idx),
             );
             if self.mobile_last_queue.as_ref() != Some(&q_key) {
                 mc.publish_queue(crate::mobile_connect::PhoneQueue {
-                    tracks: self.queue.tracks.iter().map(Self::track_to_connect).collect(),
-                    index: self.queue.index.unwrap_or(0),
+                    tracks: q_slice.iter().map(Self::track_to_connect).collect(),
+                    index: q_window_idx,
                 });
                 self.mobile_last_queue = Some(q_key);
             }

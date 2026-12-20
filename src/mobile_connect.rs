@@ -22,6 +22,8 @@ pub const CONNECT_VERSION: u32 = 1;
 pub const CONNECT_SERVICE: &str = "_bitchord._tcp.local.";
 pub const CONNECT_DEFAULT_PORT: u16 = 47231;
 pub const CONNECT_PATH: &str = "/connect";
+pub const QUEUE_BEHIND: usize = 20;
+pub const QUEUE_AHEAD: usize = 150;
 
 // ---------------------------------------------------------------------------
 // Wire Protocol (matches TeamBitChord/BitChord-PC/shared/src/connect/protocol.ts)
@@ -812,7 +814,6 @@ async fn run_manager(
     let mut active: Option<ActiveLink> = None;
     let mut pairing: Option<PairingView> = None;
     let mut remote_id: Option<String> = None;
-    let mut pc_playing = false;
     let mut last_auto_dial: HashMap<String, Instant> = HashMap::new();
     let mut last_gw_probe = Instant::now() - Duration::from_secs(60);
 
@@ -939,7 +940,6 @@ async fn run_manager(
                                     shuffle: load.shuffle,
                                 });
                                 remote_id = Some(device_id);
-                                pc_playing = false;
                                 push_snap(&devices, &active, &pairing, &remote_id);
                             }
                         }
@@ -965,9 +965,6 @@ async fn run_manager(
                             }
                         }
                         Cmd::PublishState(st) => {
-                            if remote_id.is_none() {
-                                pc_playing = st.playing;
-                            }
                             if let Some(act) = &active && remote_id.is_none() {
                                 let _ = act.out_tx.send(SessionMsg::State {
                                     active: st.active,
@@ -1034,9 +1031,11 @@ async fn run_manager(
                                 if let Some(d) = devices.get_mut(&id) {
                                     d.state = Some(PhoneState { active: a, playing, buffering, ended, track, position_ms, duration_ms, volume, repeat, shuffle, rate });
                                 }
-                                if a && playing && remote_id.is_none() && !pc_playing {
-                                    remote_id = Some(id.clone());
-                                } else if !a && remote_id.as_deref() == Some(id.as_str()) {
+                                // Do not auto-latch remote_id when the phone merely happens to be playing
+                                // on connect — otherwise PC silently drops every PublishState/PublishQueue
+                                // frame and Mobile never recognizes PC playback. Only explicit
+                                // TransferToPhone (Cmd::TransferToPhone) puts PC into remote mode.
+                                if !a && remote_id.as_deref() == Some(id.as_str()) {
                                     remote_id = None;
                                 }
                                 push_snap(&devices, &active, &pairing, &remote_id);
@@ -1251,6 +1250,15 @@ async fn run_manager(
                         if let Some(plain) = channel.open(&bin)
                             && let Ok(msg) = serde_json::from_slice::<SessionMsg>(&plain)
                         {
+                            if let SessionMsg::Ping { at } = msg {
+                                if let Ok(json) = serde_json::to_vec(&SessionMsg::Pong { at })
+                                    && let Some(frame) = channel.seal(&json)
+                                    && ws.send(Message::Binary(frame.into())).await.is_err()
+                                {
+                                    break "pong send error".to_owned();
+                                }
+                                continue;
+                            }
                             let _ = tx.send(LinkEvt::Msg { id: peer_id.clone(), msg });
                         }
                     }
@@ -1491,5 +1499,49 @@ mod tests {
         let mut phone = Channel::new(&s2c, &c2s);
         assert_eq!(phone.open(&frame).unwrap(), br#"{"t":"ready"}"#);
         assert!(phone.open(&frame).is_none(), "replay frame must be rejected");
+    }
+
+    #[test]
+    fn session_messages_match_official_wire_format() {
+        let state = super::SessionMsg::State {
+            active: true,
+            playing: true,
+            buffering: Some(false),
+            ended: Some(false),
+            track: Some(super::ConnectTrack {
+                id: "dQw4w9WgXcQ".into(),
+                title: "Never Gonna Give You Up".into(),
+                artist: Some("Rick Astley".into()),
+                artist_id: None,
+                album: None,
+                album_id: None,
+                duration_ms: Some(213_000),
+                thumbnail: Some("https://example.com/art.jpg".into()),
+                explicit: None,
+                video: None,
+            }),
+            position_ms: 12_345,
+            duration_ms: 213_000,
+            volume: 0.8,
+            repeat: super::RepeatMode::Off,
+            shuffle: false,
+            rate: Some(1.0),
+        };
+        let v: serde_json::Value = serde_json::to_value(&state).unwrap();
+        assert_eq!(v["t"], "state");
+        assert_eq!(v["active"], true);
+        assert_eq!(v["playing"], true);
+        assert_eq!(v["buffering"], false);
+        assert_eq!(v["ended"], false);
+        assert_eq!(v["positionMs"], 12_345);
+        assert_eq!(v["durationMs"], 213_000);
+        assert_eq!(v["repeat"], "off");
+        assert_eq!(v["shuffle"], false);
+        assert_eq!(v["track"]["id"], "dQw4w9WgXcQ");
+        assert_eq!(v["track"]["durationMs"], 213_000);
+
+        let pong: serde_json::Value = serde_json::to_value(super::SessionMsg::Pong { at: 42 }).unwrap();
+        assert_eq!(pong["t"], "pong");
+        assert_eq!(pong["at"], 42);
     }
 }
