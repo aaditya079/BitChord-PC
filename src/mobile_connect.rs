@@ -647,13 +647,22 @@ fn default_gateways() -> Vec<String> {
             .output()
             && let Ok(text) = String::from_utf8(res.stdout)
         {
+            let mut in_gw = false;
             for line in text.lines() {
-                if let Some(rest) = line.split("Default Gateway").nth(1)
-                    && let Some((_, val)) = rest.split_once(':')
-                {
-                    let ip = val.trim();
-                    if ip.parse::<Ipv4Addr>().is_ok() && !ip.starts_with("0.") && !out.contains(&ip.to_owned()) {
-                        out.push(ip.to_owned());
+                if let Some(rest) = line.split("Default Gateway").nth(1) {
+                    in_gw = true;
+                    if let Some((_, val)) = rest.split_once(':') {
+                        let ip = val.trim();
+                        if ip.parse::<Ipv4Addr>().is_ok() && !ip.starts_with("0.") && !out.contains(&ip.to_owned()) {
+                            out.push(ip.to_owned());
+                        }
+                    }
+                } else if in_gw {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || trimmed.contains(':') && !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '%') {
+                        in_gw = false;
+                    } else if trimmed.parse::<Ipv4Addr>().is_ok() && !trimmed.starts_with("0.") && !out.contains(&trimmed.to_owned()) {
+                        out.push(trimmed.to_owned());
                     }
                 }
             }

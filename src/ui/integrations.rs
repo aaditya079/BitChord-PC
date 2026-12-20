@@ -796,6 +796,7 @@ impl App {
         let accent = self.accent;
 
         ctx.show_viewport_immediate(id, builder, |vctx, _| {
+            crate::thumbar::detach_owner_window("BitChord Mini");
             if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 close_now = true;
             }

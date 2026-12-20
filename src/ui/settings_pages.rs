@@ -549,19 +549,17 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
-        if app.connect_enabled {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if let Some(srv) = &app.connect {
-                    let count = srv.client_count();
-                    let status = if count > 0 { format!("{count} device(s) connected") } else { "Running".to_owned() };
-                    ui.label(egui::RichText::new(format!("{} • {}", srv.url(), status)).font(theme::regular(12.5)).color(theme::text_dim()));
-                }
-                if ui.button(egui::RichText::new("Pair Phone (QR Code)").font(theme::semibold(12.0))).clicked() {
-                    app.dialog = Some(super::Dialog::Connect);
-                }
-            });
-        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if app.connect_enabled && let Some(srv) = &app.connect {
+                let count = srv.client_count();
+                let status = if count > 0 { format!("{count} device(s) connected") } else { "Running".to_owned() };
+                ui.label(egui::RichText::new(format!("{} • {}", srv.url(), status)).font(theme::regular(12.5)).color(theme::text_dim()));
+            }
+            if ui.button(egui::RichText::new("Devices & Mobile Connect").font(theme::semibold(12.0))).clicked() {
+                app.dialog = Some(super::Dialog::Connect);
+            }
+        });
     });
     settings_equalizer(app, ui);
     settings_tempo(app, ui);

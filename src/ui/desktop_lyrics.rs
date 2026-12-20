@@ -27,14 +27,17 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
         .with_transparent(true)
         .with_always_on_top()
         .with_taskbar(false)
-        .with_inner_size([620.0, 92.0])
-        .with_resizable(false)
+        .with_inner_size([640.0, 96.0])
+        .with_min_inner_size([320.0, 64.0])
+        .with_max_inner_size([1400.0, 320.0])
+        .with_resizable(true)
         .with_mouse_passthrough(locked);
 
     let mut close_req = false;
     let mut toggle_lock = false;
 
     ctx.show_viewport_immediate(id, builder, |vctx, _| {
+        crate::thumbar::detach_owner_window("BitChord Lyrics");
         if vctx.input(|i| i.viewport().close_requested()) {
             close_req = true;
             return;
@@ -43,18 +46,30 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
             .frame(egui::Frame::NONE)
             .show(vctx, |ui| {
                 let r = ui.max_rect().shrink(4.0);
-                let bg = if disable_blur {
-                    Color32::from_rgba_unmultiplied(16, 16, 20, 238)
-                } else {
-                    Color32::from_rgba_unmultiplied(16, 16, 20, 196)
-                };
-                ui.painter().rect_filled(r, CornerRadius::same(16), bg);
-                ui.painter().rect_stroke(
-                    r,
-                    CornerRadius::same(16),
-                    egui::Stroke::new(1.0, theme::with_alpha(accent, 0.35)),
-                    egui::StrokeKind::Inside,
-                );
+                let hovered = !locked && ui.rect_contains_pointer(r);
+                let hover_t = theme::anim_bool(ui.ctx(), ui.scope_id().with("desk-lyrics-hover"), hovered, 0.16);
+
+                // Transparent by default; subtle frosted glass & accent border fade in on hover when unlocked.
+                if hover_t > 0.01 {
+                    let bg_alpha = if disable_blur { (190.0 * hover_t) as u8 } else { (118.0 * hover_t) as u8 };
+                    ui.painter().rect_filled(r, CornerRadius::same(16), Color32::from_rgba_unmultiplied(14, 14, 18, bg_alpha));
+                    ui.painter().rect_stroke(
+                        r,
+                        CornerRadius::same(16),
+                        egui::Stroke::new(1.0, theme::with_alpha(accent, 0.42 * hover_t)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                // Bottom-right resize grip when hovered & unlocked (frameless window resize).
+                let grip_r = egui::Rect::from_min_max(pos2(r.right() - 18.0, r.bottom() - 18.0), r.max);
+                if !locked {
+                    let grip_resp = ui.interact(grip_r, ui.scope_id().with("desk-lyrics-resize"), Sense::drag())
+                        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                    if grip_resp.drag_started() {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
+                    }
+                }
 
                 // Drag whole surface when unlocked.
                 let drag_resp = ui.interact(r, ui.scope_id().with("desk-lyrics-drag"), Sense::click_and_drag());
@@ -75,33 +90,44 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                         }
                     });
 
-                let max_w = r.width() - 72.0;
-                let primary_galley = widgets::galley(ui, &main_text, FontId::proportional(19.0), Color32::WHITE, max_w);
+                // Smooth fade/lift transition whenever the active lyric line changes.
+                let line_hash = ui.scope_id().with(&main_text);
+                let prev_id = ui.data(|d| d.get_temp::<egui::Id>(ui.scope_id().with("desk-lyrics-line")));
+                if prev_id != Some(line_hash) {
+                    ui.data_mut(|d| d.insert_temp(ui.scope_id().with("desk-lyrics-line"), line_hash));
+                    ui.ctx().clear_animations();
+                }
+                let fade = ui.ctx().animate_value_with_time(line_hash, 1.0, 0.22);
+                let lift = (1.0 - fade) * 6.0;
+
+                let primary_px = (r.height() * 0.25).clamp(15.0, 44.0);
+                let sub_px = (r.height() * 0.16).clamp(11.0, 26.0);
+                let max_w = (r.width() - 64.0).max(120.0);
+
                 let has_next = next_line.as_deref().is_some_and(|s| !s.is_empty());
-                let primary_y = if has_next { r.center().y - 11.0 } else { r.center().y };
-                ui.painter().galley(
-                    pos2(r.center().x - primary_galley.size().x / 2.0, primary_y - primary_galley.size().y / 2.0),
-                    primary_galley,
-                    Color32::WHITE,
-                );
+                let primary_y = if has_next { r.center().y - sub_px * 0.72 } else { r.center().y } + lift;
+
+                // Soft ambient accent aura + drop shadow behind the active lyric so it pops on transparent backgrounds.
+                let primary_galley = widgets::galley(ui, &main_text, FontId::proportional(primary_px), Color32::WHITE, max_w);
+                let p_pos = pos2(r.center().x - primary_galley.size().x / 2.0, primary_y - primary_galley.size().y / 2.0);
+                let glow_galley = widgets::galley(ui, &main_text, FontId::proportional(primary_px), theme::with_alpha(accent, 0.38 * fade), max_w);
+                let shadow_galley = widgets::galley(ui, &main_text, FontId::proportional(primary_px), Color32::from_rgba_unmultiplied(0, 0, 0, (190.0 * fade) as u8), max_w);
+                ui.painter().galley(p_pos + Vec2::new(0.0, 2.0), shadow_galley, Color32::TRANSPARENT);
+                ui.painter().galley(p_pos + Vec2::new(0.0, 0.0), glow_galley, Color32::TRANSPARENT);
+                ui.painter().galley(p_pos, primary_galley, Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * fade) as u8));
 
                 if let Some(next) = next_line.as_deref().filter(|s| !s.is_empty()) {
-                    let sub_galley = widgets::galley(
-                        ui,
-                        next,
-                        FontId::proportional(13.0),
-                        Color32::from_rgba_unmultiplied(210, 214, 224, 170),
-                        max_w,
-                    );
-                    ui.painter().galley(
-                        pos2(r.center().x - sub_galley.size().x / 2.0, r.center().y + 15.0 - sub_galley.size().y / 2.0),
-                        sub_galley,
-                        Color32::from_rgba_unmultiplied(210, 214, 224, 170),
-                    );
+                    let sub_col = Color32::from_rgba_unmultiplied(225, 230, 240, (175.0 * fade) as u8);
+                    let sub_shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (150.0 * fade) as u8);
+                    let sub_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_col, max_w);
+                    let sub_sh_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_shadow, max_w);
+                    let s_pos = pos2(r.center().x - sub_galley.size().x / 2.0, r.center().y + primary_px * 0.72 + lift * 0.5 - sub_galley.size().y / 2.0);
+                    ui.painter().galley(s_pos + Vec2::new(0.0, 1.5), sub_sh_galley, Color32::TRANSPARENT);
+                    ui.painter().galley(s_pos, sub_galley, sub_col);
                 }
 
-                // Controls on hover when unlocked.
-                if !locked && ui.rect_contains_pointer(r) {
+                // Controls & resize indicator on hover when unlocked.
+                if hover_t > 0.05 {
                     let close_r = egui::Rect::from_center_size(pos2(r.right() - 18.0, r.top() + 18.0), Vec2::splat(22.0));
                     let lock_r = egui::Rect::from_center_size(pos2(r.right() - 44.0, r.top() + 18.0), Vec2::splat(22.0));
                     if ui
@@ -120,20 +146,14 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                     {
                         toggle_lock = true;
                     }
-                    ui.painter().text(
-                        lock_r.center(),
-                        Align2::CENTER_CENTER,
-                        icon::PIN.to_string(),
-                        FontId::proportional(12.0),
-                        Color32::from_rgba_unmultiplied(230, 230, 235, 200),
-                    );
-                    ui.painter().text(
-                        close_r.center(),
-                        Align2::CENTER_CENTER,
-                        icon::X.to_string(),
-                        FontId::proportional(12.0),
-                        Color32::from_rgba_unmultiplied(230, 230, 235, 200),
-                    );
+                    let icon_col = Color32::from_rgba_unmultiplied(235, 235, 240, (220.0 * hover_t) as u8);
+                    ui.painter().text(lock_r.center(), Align2::CENTER_CENTER, icon::PIN.to_string(), FontId::proportional(12.0), icon_col);
+                    ui.painter().text(close_r.center(), Align2::CENTER_CENTER, icon::X.to_string(), FontId::proportional(12.0), icon_col);
+                    // Subtle resize corner ticks
+                    let c = grip_r.max - Vec2::splat(5.0);
+                    let stroke = egui::Stroke::new(1.5, theme::with_alpha(accent, 0.7 * hover_t));
+                    ui.painter().line_segment([c - Vec2::new(7.0, 0.0), c - Vec2::new(0.0, 7.0)], stroke);
+                    ui.painter().line_segment([c - Vec2::new(3.5, 0.0), c - Vec2::new(0.0, 3.5)], stroke);
                 }
             });
         if playing && let Some(ms) = wait_ms {

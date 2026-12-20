@@ -35,8 +35,11 @@ pub fn poll() -> Option<Action> {
     None
 }
 
+#[cfg(not(windows))]
+pub fn detach_owner_window(_title: &str) {}
+
 #[cfg(windows)]
-pub use imp::{poll, set_hwnd, update};
+pub use imp::{detach_owner_window, poll, set_hwnd, update};
 
 #[cfg(windows)]
 mod imp {
@@ -56,7 +59,9 @@ mod imp {
         THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, HICON, ICONINFO, RegisterWindowMessageW, WM_COMMAND, WM_POWERBROADCAST,
+        CreateIconIndirect, DestroyIcon, FindWindowW, GWLP_HWNDPARENT, GetWindowLongPtrW, HICON, HWND_TOPMOST,
+        ICONINFO, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SetWindowLongPtrW, SetWindowPos, WM_COMMAND, WM_POWERBROADCAST,
     };
     use windows::core::w;
 
@@ -105,6 +110,29 @@ mod imp {
 
     pub fn poll() -> Option<Action> {
         QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+    }
+
+    /// Detaches an `eframe` secondary viewport from the main window (`GWLP_HWNDPARENT = 0`)
+    /// so Windows does not hide floating lyrics or tray popups when the main window minimizes.
+    pub fn detach_owner_window(title: &str) {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let Ok(hwnd) = FindWindowW(None, windows::core::PCWSTR(wide.as_ptr())) else {
+                return;
+            };
+            if !hwnd.0.is_null() && GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0 {
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
     }
 
     fn push_action(a: Action) {
