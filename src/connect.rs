@@ -456,9 +456,13 @@ fn ws_origin_allowed(head: &str) -> bool {
         let Some(oh) = u.host_str() else { return false };
         let origin_host_port = match u.port() {
             Some(p) => format!("{oh}:{p}"),
-            None => oh.to_owned(),
+            None => match u.scheme() {
+                "https" => format!("{oh}:443"),
+                "http" => format!("{oh}:80"),
+                _ => oh.to_owned(),
+            },
         };
-        origin_host_port.eq_ignore_ascii_case(host) || oh.eq_ignore_ascii_case(host)
+        origin_host_port.eq_ignore_ascii_case(host)
     })
 }
 

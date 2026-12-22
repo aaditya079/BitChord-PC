@@ -221,14 +221,14 @@ fn apply_with(b: reqwest::ClientBuilder, s: &Setting) -> reqwest::ClientBuilder 
 pub fn pass_to(cmd: &mut std::process::Command) {
     let v = match (active(), RELAY.get()) {
         (Setting::Off, _) => "off".to_owned(),
-        (_, Some((port, token))) if needs_relay() => format!("http://relay:{token}@127.0.0.1:{port}"),
+        (_, Some(port)) if needs_relay() => format!("http://127.0.0.1:{port}"),
         (Setting::Custom(u), _) => u.clone(),
         (Setting::System, _) => "system".to_owned(),
     };
     cmd.env(CHILD_ENV, v);
 }
 
-static RELAY: OnceLock<(u16, String)> = OnceLock::new();
+static RELAY: OnceLock<u16> = OnceLock::new();
 
 /// Whether the sign-in windows need the relay: Chromium can't sign in to a SOCKS
 /// proxy at all, and for an HTTP one it would ask in a box of its own; WebKitGTK is
@@ -309,16 +309,8 @@ async fn read_http_head(stream: &mut TcpStream, limit: usize) -> anyhow::Result<
 }
 
 pub async fn start_relay() -> anyhow::Result<u16> {
-    let mut raw = [0u8; 16];
-    crate::connect::csprng_bytes(&mut raw);
-    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    let expected_basic = {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(format!("relay:{token}"))
-    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let auth = expected_basic.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut client, peer)) = listener.accept().await else { continue };
@@ -328,32 +320,20 @@ pub async fn start_relay() -> anyhow::Result<u16> {
             let Ok(permit) = std::sync::Arc::clone(&RELAY_SEM).try_acquire_owned() else {
                 continue;
             };
-            let auth = auth.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                if let Err(e) = relay_one(&mut client, &auth).await {
+                if let Err(e) = relay_one(&mut client).await {
                     log::debug!("proxy relay: {e:#}");
                 }
             });
         }
     });
-    let _ = RELAY.set((port, token));
-    log::info!("proxy: sign-in windows go through an authenticated local relay on port {port}");
+    let _ = RELAY.set(port);
+    log::info!("proxy: sign-in windows go through a loopback-only local relay on port {port}");
     Ok(port)
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-async fn relay_one(client: &mut TcpStream, expected_basic: &str) -> anyhow::Result<()> {
+async fn relay_one(client: &mut TcpStream) -> anyhow::Result<()> {
     let (head, leftover) = read_http_head(client, 8192).await?;
     let text = String::from_utf8_lossy(&head);
     let mut first = text.lines().next().unwrap_or_default().split_whitespace();
@@ -362,17 +342,10 @@ async fn relay_one(client: &mut TcpStream, expected_basic: &str) -> anyhow::Resu
         client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n").await?;
         anyhow::bail!("{method} isn't CONNECT");
     }
-    let supplied = text.lines().skip(1).find_map(|line| {
-        let (k, v) = line.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("proxy-authorization").then(|| v.trim())
-    });
-    let supplied_b64 = supplied.and_then(|v| v.strip_prefix("Basic ").or_else(|| v.strip_prefix("basic "))).map(str::trim);
-    if !supplied_b64.is_some_and(|s| constant_time_eq(s.as_bytes(), expected_basic.as_bytes())) {
-        client
-            .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"BitChord Relay\"\r\nContent-Length: 0\r\n\r\n")
-            .await?;
-        anyhow::bail!("unauthorized local relay request");
-    }
+    // Note: Chromium/WebView2 strips credentials from `--proxy-server` and wry 0.57
+    // does not expose `BasicAuthenticationRequested`, so enforcing Proxy-Authorization
+    // here breaks sign-in windows behind SOCKS5/authenticated HTTP proxies.
+    // The relay is instead locked to loopback + CONNECT + port 443 + allowed_relay_host().
     let (host, port_str) = target.rsplit_once(':').ok_or_else(|| anyhow::anyhow!("bad target {target}"))?;
     let port: u16 = port_str.parse()?;
     if port != 443 || !allowed_relay_host(host) {
