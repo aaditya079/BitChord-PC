@@ -20,7 +20,6 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
     let accent = app.accent_color();
     let locked = app.desktop_lyrics_locked;
     let playing = app.playing();
-    let disable_blur = app.disable_blur;
 
     let id = ViewportId::from_hash_of("bitchord-desktop-lyrics");
     let builder = ViewportBuilder::default()
@@ -54,10 +53,10 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 let hovered = !locked && ui.rect_contains_pointer(r);
                 let hover_t = theme::anim_bool(ui.ctx(), ui.scope_id().with("desk-lyrics-hover"), hovered, 0.16);
 
-                // Transparent by default (zero background rect when not hovered);
-                // subtle frosted-glass pill & accent border fade in smoothly on hover when unlocked.
+                // 100% transparent by default (no background rect when not hovered);
+                // whisper-light outline & tint fade in on hover only when unlocked so dragging/resizing is discoverable.
                 if hover_t > 0.01 {
-                    let bg_alpha = if disable_blur { (190.0 * hover_t) as u8 } else { (118.0 * hover_t) as u8 };
+                    let bg_alpha = (38.0 * hover_t) as u8;
                     ui.painter().rect_filled(r, CornerRadius::same(16), Color32::from_rgba_unmultiplied(14, 14, 18, bg_alpha));
                     ui.painter().rect_stroke(
                         r,
@@ -67,10 +66,13 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                     );
                 }
 
-                // Controls & resize grip are registered BEFORE drag_resp so they always win pointer events.
-                let close_r = Rect::from_center_size(pos2(r.right() - 20.0, r.top() + 20.0), Vec2::splat(22.0));
-                let lock_r = Rect::from_center_size(pos2(r.right() - 46.0, r.top() + 20.0), Vec2::splat(22.0));
-                let grip_r = Rect::from_min_max(pos2(r.right() - 20.0, r.bottom() - 20.0), r.max);
+                // Register background drag surface FIRST so buttons and resize grip registered AFTER
+                // always win egui's topmost hit-test order when clicked or dragged.
+                let close_r = Rect::from_center_size(pos2(r.right() - 24.0, r.top() + 24.0), Vec2::splat(24.0));
+                let lock_r = Rect::from_center_size(pos2(r.right() - 52.0, r.top() + 24.0), Vec2::splat(24.0));
+                let grip_r = Rect::from_min_max(pos2(r.right() - 22.0, r.bottom() - 22.0), r.max);
+
+                let drag_resp = ui.interact(r, ui.scope_id().with("desk-lyrics-drag"), Sense::drag());
 
                 let (close_hovered, lock_hovered, grip_busy) = if !locked {
                     let close_resp = ui
@@ -79,6 +81,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if close_resp.clicked() {
                         close_req = true;
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                     }
                     let lock_resp = ui
                         .interact(lock_r, ui.scope_id().with("desk-lyrics-lock"), Sense::click())
@@ -112,8 +115,6 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                     (false, false, false)
                 };
 
-                // Drag whole surface when unlocked, excluding buttons and resize grip.
-                let drag_resp = ui.interact(r, ui.scope_id().with("desk-lyrics-drag"), Sense::click_and_drag());
                 if !locked && !close_hovered && !lock_hovered && !grip_busy && drag_resp.drag_started() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }

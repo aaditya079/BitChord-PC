@@ -52,12 +52,13 @@ mod imp {
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMSBT_NONE, DWMWCP_DONOTROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMWCP_DONOTROUND,
+        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
-        ReleaseDC,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, CreateRectRgn, DIB_RGB_COLORS,
+        DeleteObject, GetDC, ReleaseDC,
     };
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -167,6 +168,7 @@ mod imp {
 
     unsafe fn apply_transparent_dwm(hwnd: HWND) {
         unsafe {
+            // Explicitly disable any Windows 11 Mica/Acrylic system backdrop.
             let backdrop = DWMSBT_NONE.0;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -174,13 +176,28 @@ mod imp {
                 (&raw const backdrop).cast(),
                 size_of::<i32>() as u32,
             );
+            // Reset frame margins to 0: extending glass to (-1,-1,-1,-1) on Windows 11
+            // turns the whole transparent viewport into a dark frosted glass sheet.
             let margins = MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 0,
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            // Enable per-pixel alpha compositing with an empty (-1,-1) blur region so
+            // alpha==0 pixels are 100% invisible with zero DWM blur or dark tint.
+            let region = CreateRectRgn(0, 0, -1, -1);
+            let bb = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                fEnable: true.into(),
+                hRgnBlur: region,
+                fTransitionOnMaximized: false.into(),
+            };
+            let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+            if !region.is_invalid() {
+                let _ = DeleteObject(region.into());
+            }
         }
     }
 
