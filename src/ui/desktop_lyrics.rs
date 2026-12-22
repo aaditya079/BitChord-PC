@@ -55,16 +55,25 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 vis.window_fill = Color32::TRANSPARENT;
                 vis.panel_fill = Color32::TRANSPARENT;
                 let r = ui.max_rect().shrink(4.0);
-                let hovered = !locked && ui.rect_contains_pointer(r);
-                let hover_t = theme::anim_bool(ui.ctx(), ui.scope_id().with("desk-lyrics-hover"), hovered, 0.16);
+                let hovered = !locked
+                    && (ui.rect_contains_pointer(r) || crate::thumbar::is_cursor_inside_window("BitChord Lyrics"));
+                let hover_t = theme::anim_bool(ui.ctx(), ui.scope_id().with("desk-lyrics-hover"), hovered, 0.14);
 
-                // 100% transparent by default (colorkey bg = invisible on Windows, zero fill).
-                // On hover while unlocked, show only a clean rounded accent outline so it stays transparent.
+                // 100% invisible when not hovered (pure-black colorkey on Windows).
+                // On hover (detected via OS cursor rect so transparent pixels still trigger it),
+                // fade in a non-colorkey rounded pill so dragging, resizing, Lock, and Close
+                // reliably capture clicks instead of passing through to the desktop.
                 if hover_t > 0.01 {
+                    let bg_alpha = (135.0 * hover_t) as u8;
+                    ui.painter().rect_filled(
+                        ui.max_rect(),
+                        CornerRadius::same(16),
+                        Color32::from_rgba_unmultiplied(16, 16, 22, bg_alpha),
+                    );
                     ui.painter().rect_stroke(
                         r,
                         CornerRadius::same(16),
-                        Stroke::new(1.2, theme::with_alpha(accent, 0.55 * hover_t)),
+                        Stroke::new(1.5, theme::with_alpha(accent, 0.65 * hover_t)),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -225,6 +234,10 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
         if playing {
             let step = wait_ms.map_or(16, |ms| ms.min(16));
             let dur = std::time::Duration::from_millis(step);
+            vctx.request_repaint_after(dur);
+            ctx.request_repaint_after(dur);
+        } else if !locked {
+            let dur = std::time::Duration::from_millis(60);
             vctx.request_repaint_after(dur);
             ctx.request_repaint_after(dur);
         }

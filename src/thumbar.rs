@@ -41,8 +41,13 @@ pub fn detach_owner_window(_title: &str) {}
 #[cfg(not(windows))]
 pub fn configure_overlay_window(_title: &str) {}
 
+#[cfg(not(windows))]
+pub fn is_cursor_inside_window(_title: &str) -> bool {
+    false
+}
+
 #[cfg(windows)]
-pub use imp::{configure_overlay_window, detach_owner_window, poll, set_hwnd, update};
+pub use imp::{configure_overlay_window, detach_owner_window, is_cursor_inside_window, poll, set_hwnd, update};
 
 #[cfg(windows)]
 mod imp {
@@ -50,7 +55,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMWCP_DONOTROUND,
@@ -70,13 +75,14 @@ mod imp {
         THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetWindowLongPtrW,
-        GetWindowRect, GetWindowThreadProcessId, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IsWindow, IsWindowVisible, LWA_COLORKEY,
-        RegisterWindowMessageW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        WM_COMMAND, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WS_CAPTION, WS_EX_LAYERED,
-        WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        CreateIconIndirect, DestroyIcon, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetCursorPos,
+        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IsWindow,
+        IsWindowVisible, LWA_COLORKEY, RegisterWindowMessageW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WM_COMMAND, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST,
+        WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME,
     };
     use windows::core::w;
 
@@ -249,6 +255,23 @@ mod imp {
                 }
             }
             ensure_detached_topmost(hwnd);
+        }
+    }
+
+    /// Returns true if the OS mouse cursor is currently inside our overlay window's
+    /// bounding rect (even over `LWA_COLORKEY` transparent pixels).
+    pub fn is_cursor_inside_window(title: &str) -> bool {
+        unsafe {
+            let Some(hwnd) = find_own_window(title) else {
+                return false;
+            };
+            let mut pt = POINT::default();
+            let mut rect = RECT::default();
+            if GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
+                pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+            } else {
+                false
+            }
         }
     }
 
