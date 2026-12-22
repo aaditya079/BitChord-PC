@@ -1571,14 +1571,28 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         let names = app.lyric_prefs.order.iter().map(|(p, _)| p.name()).collect::<Vec<_>>().join(" ");
         if filter_show(ui, &format!("Lyrics sources {desc} {names} order arrows")) {
             let open_id = egui::Id::unique("lyrics_sources_open");
-            let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+            let query_id = egui::Id::unique("lyrics_sources_last_query");
             let query = app.settings_search.trim().to_lowercase();
-            let search_matches_source = !query.is_empty()
-                && app.lyric_prefs.order.iter().any(|(p, _)| {
-                    let name = p.name().to_lowercase();
-                    query.split_whitespace().any(|w| name.contains(w))
+            let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+            let last_query = ui.data_mut(|d| d.get_temp::<String>(query_id).unwrap_or_default());
+            if query != last_query {
+                let matches_specific_source = !query.is_empty()
+                    && app.lyric_prefs.order.iter().any(|(p, _)| {
+                        let name = p.name().to_lowercase();
+                        query
+                            .split_whitespace()
+                            .filter(|w| !matches!(*w, "lyric" | "lyrics" | "source" | "sources"))
+                            .any(|w| name.contains(w))
+                    });
+                if matches_specific_source {
+                    open = true;
+                }
+                ui.data_mut(|d| {
+                    d.insert_temp(query_id, query.clone());
+                    d.insert_temp(open_id, open);
                 });
-            let show_list = open || search_matches_source;
+            }
+            let show_list = open;
             let total = app.lyric_prefs.order.len();
             let enabled_count = app.lyric_prefs.order.iter().filter(|(_, on)| *on).count();
             let summary = format!("{enabled_count} / {total} enabled");
