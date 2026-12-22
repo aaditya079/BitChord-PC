@@ -165,33 +165,23 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 let has_next = next_line.as_deref().is_some_and(|s| !s.is_empty());
                 let primary_y = if has_next { r.center().y - sub_px * 0.72 } else { r.center().y } + lift;
 
-                // Bold karaoke typography with word-by-word / syllable sweep and soft white bloom glow,
-                // matching the main player's lyric sweep effect (no underline bar).
+                // Clean floating karaoke typography with crisp left-to-right word/syllable sweep.
+                // Avoid offset duplicate galleys (which cause double-letter ghosting) and dark
+                // drop shadows (which turn into opaque outlines under Win32 LWA_COLORKEY).
                 let font = FontId::proportional(primary_px);
-                let unsung_col = Color32::from_rgba_unmultiplied(220, 224, 232, (132.0 * fade) as u8);
+                let unsung_col = Color32::from_rgba_unmultiplied(218, 222, 232, (165.0 * fade) as u8);
                 let sung_col = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * fade) as u8);
-                let glow_col = Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * fade) as u8);
-                let shadow_deep = Color32::from_rgba_unmultiplied(10, 10, 14, (220.0 * fade) as u8);
-                let shadow_soft = Color32::from_rgba_unmultiplied(12, 12, 16, (160.0 * fade) as u8);
 
                 let base_galley = widgets::galley(ui, &main_text, font.clone(), unsung_col, max_w);
                 let p_pos = pos2(
                     r.center().x - base_galley.size().x / 2.0,
                     primary_y - base_galley.size().y / 2.0,
                 );
-                let deep_sh = widgets::galley(ui, &main_text, font.clone(), shadow_deep, max_w);
-                let soft_sh = widgets::galley(ui, &main_text, font.clone(), shadow_soft, max_w);
-                ui.painter().galley(p_pos + vec2(0.0, 2.5), deep_sh, Color32::TRANSPARENT);
-                ui.painter().galley(p_pos + vec2(0.0, 1.0), soft_sh, Color32::TRANSPARENT);
 
                 let progress = current_line
                     .as_ref()
                     .map_or(1.0, |l| karaoke_progress(l, pos_ms));
                 if progress >= 0.999 {
-                    let glow_g = widgets::galley(ui, &main_text, font.clone(), glow_col, max_w);
-                    for off in [vec2(-1.2, 0.0), vec2(1.2, 0.0), vec2(0.0, -1.2), vec2(0.0, 1.2)] {
-                        ui.painter().galley(p_pos + off, glow_g.clone(), Color32::TRANSPARENT);
-                    }
                     let full_g = widgets::galley(ui, &main_text, font.clone(), sung_col, max_w);
                     ui.painter().galley(p_pos, full_g, Color32::TRANSPARENT);
                 } else {
@@ -201,44 +191,24 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                     let line_h = base_galley.size().y;
                     let sweep_x = p_pos.x + (line_w * progress.clamp(0.0, 1.0));
                     if sweep_x > p_pos.x + 0.5 {
-                        // Clip sung white text + soft glow strictly to the progress swept so far.
+                        // Clip bright-white sung text cleanly to the progress swept so far.
                         let clip = Rect::from_min_max(
-                            pos2(p_pos.x - 4.0, p_pos.y - 4.0),
-                            pos2(sweep_x, p_pos.y + line_h + 4.0),
+                            pos2(p_pos.x - 2.0, p_pos.y - 2.0),
+                            pos2(sweep_x, p_pos.y + line_h + 2.0),
                         );
                         let p = ui.painter().with_clip_rect(clip);
-                        let glow_g = widgets::galley(ui, &main_text, font.clone(), glow_col, max_w);
-                        for off in [vec2(-1.4, 0.0), vec2(1.4, 0.0), vec2(0.0, -1.4), vec2(0.0, 1.4)] {
-                            p.galley(p_pos + off, glow_g.clone(), Color32::TRANSPARENT);
-                        }
                         let sung_g = widgets::galley(ui, &main_text, font.clone(), sung_col, max_w);
                         p.galley(p_pos, sung_g, Color32::TRANSPARENT);
-                    }
-                    // Extra soft leading-edge white bloom on the currently sung letters.
-                    let edge_col = Color32::from_rgba_unmultiplied(255, 255, 255, (115.0 * fade) as u8);
-                    let edge_clip = Rect::from_min_max(
-                        pos2((sweep_x - 22.0).max(p_pos.x - 4.0), p_pos.y - 4.0),
-                        pos2((sweep_x + 4.0).min(p_pos.x + line_w + 4.0), p_pos.y + line_h + 4.0),
-                    );
-                    if edge_clip.width() > 1.0 {
-                        let ep = ui.painter().with_clip_rect(edge_clip);
-                        let edge_g = widgets::galley(ui, &main_text, font.clone(), edge_col, max_w);
-                        for off in [vec2(-1.8, 0.0), vec2(1.8, 0.0), vec2(0.0, -1.8), vec2(0.0, 1.8)] {
-                            ep.galley(p_pos + off, edge_g.clone(), Color32::TRANSPARENT);
-                        }
                     }
                 }
 
                 if let Some(next) = next_line.as_deref().filter(|s| !s.is_empty()) {
-                    let sub_col = Color32::from_rgba_unmultiplied(220, 224, 232, (118.0 * fade) as u8);
-                    let sub_shadow = Color32::from_rgba_unmultiplied(10, 10, 14, (190.0 * fade) as u8);
+                    let sub_col = Color32::from_rgba_unmultiplied(212, 218, 228, (145.0 * fade) as u8);
                     let sub_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_col, max_w);
-                    let sub_sh_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_shadow, max_w);
                     let s_pos = pos2(
                         r.center().x - sub_galley.size().x / 2.0,
                         r.center().y + primary_px * 0.72 + lift * 0.5 - sub_galley.size().y / 2.0,
                     );
-                    ui.painter().galley(s_pos + vec2(0.0, 1.5), sub_sh_galley, Color32::TRANSPARENT);
                     ui.painter().galley(s_pos, sub_galley, Color32::TRANSPARENT);
                 }
 
