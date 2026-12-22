@@ -188,7 +188,7 @@ impl AppInterface {
 
 impl AppInterface {
     fn send_event(&self, event: MediaControlEvent) {
-        (self.event_handler.lock().unwrap())(event);
+        (self.event_handler.lock().unwrap_or_else(|e| e.into_inner()))(event);
     }
 }
 
@@ -199,7 +199,7 @@ struct PlayerInterface {
 
 impl PlayerInterface {
     fn send_event(&self, event: MediaControlEvent) {
-        (self.event_handler.lock().unwrap())(event);
+        (self.event_handler.lock().unwrap_or_else(|e| e.into_inner()))(event);
     }
 }
 

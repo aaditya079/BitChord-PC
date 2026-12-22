@@ -62,7 +62,7 @@ pub fn init(data_dir: &Path, folder: &str) {
     let file = data_dir.join("downloads.json");
     let covers = data_dir.join("local-covers");
     let index = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let mut st = STATE.write().unwrap();
+    let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
     st.index = index;
     st.file = file;
     st.covers = covers;
@@ -71,7 +71,7 @@ pub fn init(data_dir: &Path, folder: &str) {
     // Scan external files, remove gone files, and extract missing covers off the UI thread.
     let dir = data_dir.to_owned();
     std::thread::spawn(move || {
-        let entries: Vec<(String, PathBuf)> = STATE.read().unwrap().index.iter().map(|(id, e)| (id.clone(), e.path.clone())).collect();
+        let entries: Vec<(String, PathBuf)> = STATE.read().unwrap_or_else(|e| e.into_inner()).index.iter().map(|(id, e)| (id.clone(), e.path.clone())).collect();
         set_gone(entries.into_iter().filter(|(_, p)| !p.is_file()).collect());
         sync_external_files(&dir);
     });
@@ -128,7 +128,7 @@ pub fn sync_external_files(data_dir: &Path) {
     };
     let covers = data_dir.join("local-covers");
     let mut updated = false;
-    let mut st = STATE.write().unwrap();
+    let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -229,7 +229,7 @@ pub fn sync_external_files(data_dir: &Path) {
 
 /// Remember these songs' files as gone (unless one's been saved again meanwhile).
 fn set_gone(missing: Vec<(String, PathBuf)>) {
-    let mut st = STATE.write().unwrap();
+    let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
     let gone = missing.into_iter().filter(|(id, p)| st.index.get(id).is_some_and(|e| &e.path == p && !p.is_file())).map(|(id, _)| id).collect();
     st.gone = gone;
     LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -250,7 +250,7 @@ fn write_index() {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (json, file) = {
-        let st = STATE.read().unwrap();
+        let st = STATE.read().unwrap_or_else(|e| e.into_inner());
         (serde_json::to_vec(&st.index), st.file.clone())
     };
     let Ok(json) = json else { return };
@@ -261,11 +261,11 @@ fn write_index() {
 }
 
 pub fn folder() -> PathBuf {
-    STATE.read().unwrap().folder.clone()
+    STATE.read().unwrap_or_else(|e| e.into_inner()).folder.clone()
 }
 
 pub fn set_folder(folder: PathBuf) {
-    STATE.write().unwrap().folder = folder;
+    STATE.write().unwrap_or_else(|e| e.into_inner()).folder = folder;
 }
 
 /// Ask for a new folder (the system picker, on its own thread).
@@ -319,7 +319,7 @@ pub fn show_file(path: &Path) {
 
 /// The song's file, if it's downloaded and still there.
 pub fn path(video_id: &str) -> Option<PathBuf> {
-    STATE.read().unwrap().index.get(video_id).map(|e| e.path.clone()).filter(|p| p.is_file())
+    STATE.read().unwrap_or_else(|e| e.into_inner()).index.get(video_id).map(|e| e.path.clone()).filter(|p| p.is_file())
 }
 
 fn norm_match_text(s: &str) -> String {
@@ -373,7 +373,7 @@ pub fn matching_path(track: &Track) -> Option<PathBuf> {
         return Some(p);
     }
     let candidate = {
-        let st = STATE.read().unwrap();
+        let st = STATE.read().unwrap_or_else(|e| e.into_inner());
         matching_entry_in(&st, track).map(|(_, e)| e.path.clone())
     }?;
     candidate.is_file().then_some(candidate)
@@ -383,7 +383,7 @@ pub fn matching_path(track: &Track) -> Option<PathBuf> {
 /// itself isn't in the downloads index.
 pub fn open_matching(track: &Track) -> Option<Arc<Shared>> {
     let id = {
-        let st = STATE.read().unwrap();
+        let st = STATE.read().unwrap_or_else(|e| e.into_inner());
         matching_entry_in(&st, track).map(|(id, _)| id.clone())
     }?;
     open(&id)
@@ -393,7 +393,7 @@ pub fn open_matching(track: &Track) -> Option<Arc<Shared>> {
 /// it's quick enough for the UI thread; startup and the Downloads page look).
 /// A music video counts when its song version is.
 pub fn all_listed(tracks: &[Track]) -> bool {
-    let st = STATE.read().unwrap();
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
     let videos: HashSet<&str> = match tracks.iter().any(|t| t.music_video) {
         true => st.index.iter().filter(|(id, _)| !st.gone.contains(*id)).flat_map(|(_, e)| e.stands_for.iter().chain(&e.videos)).map(String::as_str).collect(),
         false => Default::default(),
@@ -408,7 +408,7 @@ pub fn all_listed(tracks: &[Track]) -> bool {
 /// The downloaded songs still on disk, newest first: the Downloads page. A song
 /// version is listed as the song (its file plays for the music video too).
 pub fn list() -> Vec<Track> {
-    let entries: Vec<(String, Entry)> = STATE.read().unwrap().index.iter().map(|(id, e)| (id.clone(), e.clone())).collect();
+    let entries: Vec<(String, Entry)> = STATE.read().unwrap_or_else(|e| e.into_inner()).index.iter().map(|(id, e)| (id.clone(), e.clone())).collect();
     let mut missing = Vec::new();
     let mut found: Vec<(std::time::SystemTime, Track)> = entries
         .into_iter()
@@ -429,7 +429,7 @@ pub fn list() -> Vec<Track> {
 /// How many songs are downloaded, as last looked: no look at the files now, so it's
 /// quick enough for Settings › Storage. `list` looks, and corrects this.
 pub fn count() -> usize {
-    let st = STATE.read().unwrap();
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
     st.index.len() - st.gone.len()
 }
 
@@ -438,7 +438,7 @@ pub fn count() -> usize {
 /// deleted — the song playing, on Windows — keeps its place until it can. Returns how
 /// many went and the bytes they took.
 pub fn remove_all_files() -> (usize, u64) {
-    let mut st = STATE.write().unwrap();
+    let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
     let mut keep = HashMap::new();
     let (mut songs, mut bytes) = (0, 0);
     for (id, e) in st.index.drain() {
@@ -470,14 +470,14 @@ pub fn remove_all_files() -> (usize, u64) {
 /// How many songs have been saved this session. Read before `list`: `saved_since` from
 /// it gives the ones saved after.
 pub fn saves() -> usize {
-    STATE.read().unwrap().saved.len()
+    STATE.read().unwrap_or_else(|e| e.into_inner()).saved.len()
 }
 
 /// The songs saved this session after the first `from`, newest first (each once), and
 /// where to ask from next time. From the index alone, no look at the disk: quick enough
 /// for the UI thread as each song of a run lands.
 pub fn saved_since(from: usize) -> (usize, Vec<Track>) {
-    let st = STATE.read().unwrap();
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
     let mut seen = HashSet::new();
     let tracks = st
         .saved
@@ -505,7 +505,7 @@ fn listed(id: String, e: Entry) -> Track {
 
 /// The downloaded song version of the music video `video_id`, if its file is still there.
 pub fn song_for(video_id: &str) -> Option<Track> {
-    let st = STATE.read().unwrap();
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
     st.index
         .values()
         .find(|e| (e.stands_for.as_deref() == Some(video_id) || e.videos.iter().any(|v| v == video_id)) && e.path.is_file())
@@ -516,7 +516,7 @@ pub fn song_for(video_id: &str) -> Option<Track> {
 /// Writes the index: disk work.
 pub fn link_video(song_id: &str, video_id: &str) {
     {
-        let mut st = STATE.write().unwrap();
+        let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
         let Some(e) = st.index.get_mut(song_id) else { return };
         if !add_video(&mut e.stands_for, &mut e.videos, video_id) {
             return;
@@ -550,7 +550,7 @@ fn add_video(first: &mut Option<String>, videos: &mut Vec<String>, video_id: &st
 
 /// A downloaded song's audio, as a complete stream buffer for playback.
 pub fn open(video_id: &str) -> Option<Arc<Shared>> {
-    let entry = STATE.read().unwrap().index.get(video_id).cloned()?;
+    let entry = STATE.read().unwrap_or_else(|e| e.into_inner()).index.get(video_id).cloned()?;
     let data = std::fs::read(&entry.path).ok()?;
     log::info!("{video_id}: playing the downloaded file ({})", entry.path.display());
     let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -570,7 +570,7 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     std::fs::create_dir_all(&folder)?;
     let ext = if audio.get(4..8) == Some(b"ftyp") { "m4a" } else { "webm" };
     // A file already there for this song is replaced; another song's isn't.
-    let mine = STATE.read().unwrap().index.get(&t.id).map(|e| e.path.clone());
+    let mine = STATE.read().unwrap_or_else(|e| e.into_inner()).index.get(&t.id).map(|e| e.path.clone());
     let stem = file_stem(t);
     let mut path = folder.join(format!("{stem}.{ext}"));
     let mut n = 2;
@@ -595,7 +595,7 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     }
     std::fs::rename(&part, &path)?;
     {
-        let mut st = STATE.write().unwrap();
+        let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = &cover {
             saved_cover_name = crate::local::save_cover(&st.covers, c);
         }
@@ -784,7 +784,7 @@ mod tests {
         assert_eq!(reuse("a", Some("vd")), Some(a.clone()));
         assert_eq!(reuse("missing", Some("ve")), None);
         {
-            let st = STATE.read().unwrap();
+            let st = STATE.read().unwrap_or_else(|e| e.into_inner());
             let e = &st.index["a"];
             assert_eq!(e.stands_for.as_deref(), Some("va"));
             assert_eq!(e.videos, ["vb", "vc", "vd"]);

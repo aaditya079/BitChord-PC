@@ -276,7 +276,7 @@ impl Updater {
         if self.nightly.swap(nightly, std::sync::atomic::Ordering::Relaxed) == nightly {
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !matches!(*state, State::Checking | State::Downloading { .. }) {
             *state = State::Idle;
         }
@@ -285,11 +285,11 @@ impl Updater {
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn set(&self, s: State) {
-        *self.state.lock().unwrap() = s;
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
         (self.wake)();
     }
 
@@ -298,7 +298,7 @@ impl Updater {
     pub fn notes(&self, version: &str) -> Option<String> {
         let version = version.trim_start_matches('v').to_owned();
         {
-            let mut notes = self.notes.lock().unwrap();
+            let mut notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(n) = notes.get(&version) {
                 return n.clone();
             }
@@ -319,7 +319,7 @@ impl Updater {
                 Err(_) => None,
             };
             if body.is_some() {
-                this.notes.lock().unwrap().insert(version.clone(), body);
+                this.notes.lock().unwrap_or_else(|e| e.into_inner()).insert(version.clone(), body);
                 (this.wake)();
             }
         });
@@ -471,7 +471,7 @@ impl Updater {
         let release = Self::pick_release(feed, nightly).ok_or_else(|| anyhow::anyhow!("no releases found"))?;
         let tag = release["tag_name"].as_str().unwrap_or_default();
         if let Some(body) = release["body"].as_str() {
-            self.notes.lock().unwrap().insert(tag.trim_start_matches('v').to_owned(), Some(body.to_owned()));
+            self.notes.lock().unwrap_or_else(|e| e.into_inner()).insert(tag.trim_start_matches('v').to_owned(), Some(body.to_owned()));
         }
         let current = current_version();
         if !Self::wanted(tag, &current, nightly) {

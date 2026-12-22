@@ -71,33 +71,33 @@ pub fn init(data_dir: &Path) {
         (!api_key.is_empty() && !secret.is_empty()).then(|| (api_key.to_owned(), secret.to_owned()))
     });
     let queue = std::fs::read(data_dir.join("lastfm_queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    *STATE.lock().unwrap() = State { session, credentials, data_dir: data_dir.to_owned(), queue };
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { session, credentials, data_dir: data_dir.to_owned(), queue };
 }
 
 /// Custom `(api_key, secret)` configured by the user, if any.
 pub fn custom_credentials() -> Option<(String, String)> {
-    STATE.lock().unwrap().credentials.clone()
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).credentials.clone()
 }
 
 /// Save a custom Last.fm API key and shared secret in the vault.
 pub fn set_custom_credentials(api_key: &str, secret: &str) -> anyhow::Result<()> {
     let (api_key, secret) = (api_key.trim(), secret.trim());
     anyhow::ensure!(!api_key.is_empty() && !secret.is_empty(), "Both API key and shared secret are required");
-    let data_dir = STATE.lock().unwrap().data_dir.clone();
+    let data_dir = STATE.lock().unwrap_or_else(|e| e.into_inner()).data_dir.clone();
     crate::vault::set(VAULT_APP, &data_dir, format!("{api_key}\n{secret}").as_bytes())?;
-    STATE.lock().unwrap().credentials = Some((api_key.to_owned(), secret.to_owned()));
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).credentials = Some((api_key.to_owned(), secret.to_owned()));
     Ok(())
 }
 
 /// Remove custom Last.fm API credentials and revert to the built-in key.
 pub fn clear_custom_credentials() {
-    let mut st = STATE.lock().unwrap();
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     st.credentials = None;
     crate::vault::delete(VAULT_APP, &st.data_dir);
 }
 
 fn active_credentials() -> (String, String, bool) {
-    if let Some((k, s)) = STATE.lock().unwrap().credentials.clone() {
+    if let Some((k, s)) = STATE.lock().unwrap_or_else(|e| e.into_inner()).credentials.clone() {
         return (k, s, true);
     }
     (DEFAULT_API_KEY.to_owned(), DEFAULT_SECRET.to_owned(), false)
@@ -105,11 +105,11 @@ fn active_credentials() -> (String, String, bool) {
 
 /// The signed-in Last.fm user.
 pub fn user() -> Option<String> {
-    STATE.lock().unwrap().session.as_ref().map(|s| s.name.clone())
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).session.as_ref().map(|s| s.name.clone())
 }
 
 pub fn sign_out() {
-    let mut st = STATE.lock().unwrap();
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     st.session = None;
     st.queue.clear();
     save_queue(&st);
@@ -140,9 +140,9 @@ pub async fn sign_in(http: &reqwest::Client) -> anyhow::Result<String> {
             Ok(v) => {
                 let name = v["session"]["name"].as_str().unwrap_or_default().to_owned();
                 let key = v["session"]["key"].as_str().ok_or_else(|| anyhow::anyhow!("no session key from Last.fm"))?.to_owned();
-                let data_dir = STATE.lock().unwrap().data_dir.clone();
+                let data_dir = STATE.lock().unwrap_or_else(|e| e.into_inner()).data_dir.clone();
                 crate::vault::set(VAULT, &data_dir, format!("{name}\n{key}").as_bytes())?;
-                STATE.lock().unwrap().session = Some(Session { name: name.clone(), key });
+                STATE.lock().unwrap_or_else(|e| e.into_inner()).session = Some(Session { name: name.clone(), key });
                 log::info!("last.fm: signed in as {name}");
                 return Ok(name);
             }
@@ -174,9 +174,9 @@ pub async fn now_playing(http: &reqwest::Client, s: &Scrobble) {
 pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
     let _sending = SENDING.lock().await;
     let Some(sk) = session_key() else { return };
-    STATE.lock().unwrap().queue.push(s);
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).queue.push(s);
     loop {
-        let batch: Vec<Scrobble> = STATE.lock().unwrap().queue.iter().take(BATCH).cloned().collect();
+        let batch: Vec<Scrobble> = STATE.lock().unwrap_or_else(|e| e.into_inner()).queue.iter().take(BATCH).cloned().collect();
         if batch.is_empty() {
             break;
         }
@@ -199,7 +199,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             Ok(v) => {
                 let accepted = v["scrobbles"]["@attr"]["accepted"].as_u64().unwrap_or(0);
                 log::info!("last.fm: scrobbled {accepted} of {}", batch.len());
-                let mut st = STATE.lock().unwrap();
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 st.queue.drain(..batch.len());
                 save_queue(&st);
             }
@@ -212,7 +212,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             // Offline or Last.fm trouble (11, 16, 29): keep them for next time.
             Err(e) => {
                 log::warn!("last.fm: scrobble failed, keeping {} for later: {e:#}", batch.len());
-                save_queue(&STATE.lock().unwrap());
+                save_queue(&STATE.lock().unwrap_or_else(|e| e.into_inner()));
                 break;
             }
         }
@@ -220,7 +220,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
 }
 
 fn session_key() -> Option<String> {
-    STATE.lock().unwrap().session.as_ref().map(|s| s.key.clone())
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).session.as_ref().map(|s| s.key.clone())
 }
 
 fn save_queue(st: &State) {

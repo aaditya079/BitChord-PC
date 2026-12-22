@@ -530,7 +530,7 @@ impl Player {
     /// The frame to show now, if a newer one than the last is due.
     pub fn take_due(&self) -> Option<Frame> {
         let now = self.status.position_smooth().as_secs_f64();
-        let mut frames = self.shared.frames.lock().unwrap();
+        let mut frames = self.shared.frames.lock().unwrap_or_else(|e| e.into_inner());
         let mut due = None;
         while frames.front().is_some_and(|f| f.pts <= now) {
             due = frames.pop_front();
@@ -615,7 +615,7 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
     // Since starting or starting over, until there's a picture: for the log.
     let mut waiting_since = Some((std::time::Instant::now(), fragments[next].start));
     // The earliest frame still to show.
-    let showing_from = |last_out: f64| shared.frames.lock().unwrap().front().map_or(last_out, |f| f.pts);
+    let showing_from = |last_out: f64| shared.frames.lock().unwrap_or_else(|e| e.into_inner()).front().map_or(last_out, |f| f.pts);
     'play: while !shared.stop.load(Ordering::Relaxed) {
         let clock = status.position_smooth().as_secs_f64();
         if let Some(at) = restart.take().or_else(|| seek_target(&fragments, next, clock, showing_from(last_out))) {
@@ -624,7 +624,7 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
             waiting_since = Some((std::time::Instant::now(), clock));
             decoder = new_decoder(&track)?;
             pending.clear();
-            shared.frames.lock().unwrap().clear();
+            shared.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
             continue;
         }
         let f = fragments[next];
@@ -670,12 +670,12 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
                         restart = Some(at);
                         continue 'play;
                     }
-                    if shared.frames.lock().unwrap().len() < ready {
+                    if shared.frames.lock().unwrap_or_else(|e| e.into_inner()).len() < ready {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                shared.frames.lock().unwrap().push_back(frame);
+                shared.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(frame);
                 if let Some((since, from)) = waiting_since.take() {
                     log::info!("video: picture {:.0} ms after starting at {from:.1} s", since.elapsed().as_secs_f64() * 1000.0);
                 }

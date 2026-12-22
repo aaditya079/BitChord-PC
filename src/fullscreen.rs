@@ -149,7 +149,7 @@ mod imp {
         }
         let (w, ht) = (rc.right - rc.left, rc.bottom - rc.top);
         let r = radius.map_or(0, |r| r.round().max(0.0) as i32);
-        let mut last = ROUNDED.lock().unwrap();
+        let mut last = ROUNDED.lock().unwrap_or_else(|e| e.into_inner());
         if *last == Some((w, ht, r)) {
             return;
         }
@@ -170,7 +170,7 @@ mod imp {
     pub fn set(on: bool) -> bool {
         let Some(&h) = WINDOW.get() else { return false };
         let hwnd = HWND(h as *mut _);
-        let mut saved = SAVED.lock().unwrap();
+        let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
         if on == saved.is_some() {
             return true;
         }

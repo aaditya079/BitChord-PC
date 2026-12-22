@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Join the jam · bitchord</title>
 <meta name="description" content="You've been invited to listen together in bitchord.">
@@ -81,30 +82,6 @@
   </div>
 </main>
 
-<script>
-(function () {
-  var ALPHABET = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
-  var code = (new URLSearchParams(location.search).get('c') || '').trim().toUpperCase();
-  if (!ALPHABET.test(code)) {
-    document.getElementById('bad').hidden = false;
-    return;
-  }
-  document.getElementById('ok').hidden = false;
-  document.title = 'Join jam ' + code + ' · bitchord';
-  var list = document.getElementById('code');
-  list.setAttribute('aria-label', 'Room code ' + code.split('').join(' '));
-  code.split('').forEach(function (ch) {
-    var li = document.createElement('li');
-    li.textContent = ch;
-    list.appendChild(li);
-  });
-  var app = 'bitchord://jam/' + code;
-  var open = document.getElementById('open');
-  open.href = app;
-  open.addEventListener('click', function (e) { e.preventDefault(); location.href = app; });
-  // bitchord is a Windows app; elsewhere an unknown scheme only shows an error.
-  if (/Windows/i.test(navigator.userAgent)) location.href = app;
-})();
-</script>
+<script src="jam.js"></script>
 </body>
 </html>

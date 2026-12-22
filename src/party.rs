@@ -749,20 +749,20 @@ impl Party {
         self.inner.backend.spawn(async move {
             inner.release_slot().await;
         });
-        if let Some(handle) = self.handle.lock().unwrap().take() {
+        if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
             handle.abort();
         }
         self.inner.clear_out();
         self.inner.clock.reset();
         {
-            let mut state = self.inner.state.lock().unwrap();
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             *state = State::idle(std::mem::take(&mut state.activity));
         }
         self.inner.emit(Event::Ended(String::new()));
     }
 
     pub fn code(&self) -> String {
-        self.inner.code.lock().unwrap().clone()
+        self.inner.code.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn server(&self) -> String {
@@ -771,7 +771,7 @@ impl Party {
 
     /// The newest truth the server has stated.
     pub fn state(&self) -> State {
-        self.inner.state.lock().unwrap().clone()
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The clock's offset (server minus here, ms) and round trip, once measured.
@@ -781,7 +781,7 @@ impl Party {
 
     /// Where the party's playhead is right now (`None` without a track).
     pub fn position_now(&self) -> Option<i64> {
-        let state = self.inner.state.lock().unwrap().clone();
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         position_now(&state, self.inner.clock.offset.load(Ordering::Relaxed))
     }
 
@@ -806,7 +806,7 @@ impl Party {
     // ---- Controls (any member, unless the host has taken control) ------------------
 
     fn send(&self, frame: Value) {
-        let out = self.inner.out.lock().unwrap().clone();
+        let out = self.inner.out.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(out) = out {
             let _ = out.send(frame.to_string());
         }
@@ -870,20 +870,20 @@ impl Inner {
     }
 
     fn clear_out(&self) {
-        *self.out.lock().unwrap() = None;
+        *self.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// The membership's slot, released (a leave that never reached the server is
     /// cleaned up by its sweep anyway).
     async fn release_slot(&self) {
-        let token = self.token.lock().unwrap().clone();
+        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(token) = token else { return };
         let _ = self
             .http
             .post(format!(
                 "{}/api/parties/{}/leave",
                 self.base,
-                self.code.lock().unwrap().clone()
+                self.code.lock().unwrap_or_else(|e| e.into_inner()).clone()
             ))
             .header("Authorization", format!("Bearer {token}"))
             .timeout(Duration::from_secs(5))
@@ -894,19 +894,19 @@ impl Inner {
     async fn run(self: Arc<Self>, create: bool) {
         // The membership comes first: a create (or join) that fails ends the party
         // before it began. The identity is spent here; a reconnect doesn't ask again.
-        let identity = self.identity.lock().unwrap().take();
+        let identity = self.identity.lock().unwrap_or_else(|e| e.into_inner()).take();
         let path = if create {
             "/api/parties".to_owned()
         } else {
-            format!("/api/parties/{}/join", self.code.lock().unwrap().clone())
+            format!("/api/parties/{}/join", self.code.lock().unwrap_or_else(|e| e.into_inner()).clone())
         };
         match self.ask("POST", &path, identity).await {
             Ok(membership) => {
-                *self.token.lock().unwrap() = Some(membership.token.clone());
+                *self.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(membership.token.clone());
                 self.adopt(&membership);
             }
             Err(e) => {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.error = Some(e.message.clone());
                 drop(state);
                 self.emit(Event::Ended(e.message));
@@ -918,14 +918,14 @@ impl Inner {
         loop {
             let end = self.session().await;
             {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.connection = Connection::Connecting;
                 state.clock_synced = false;
             }
             self.clock.reset();
             self.clear_out();
             if self.over.load(Ordering::Relaxed) {
-                let reason = self.state.lock().unwrap().error.clone().unwrap_or_default();
+                let reason = self.state.lock().unwrap_or_else(|e| e.into_inner()).error.clone().unwrap_or_default();
                 self.emit(Event::Ended(reason));
                 return;
             }
@@ -961,7 +961,7 @@ impl Inner {
     /// One socket, from dial to drop: handshake, the ping burst and the report
     /// trickle, and every frame the server states.
     async fn session(self: &Arc<Self>) -> SessionEnd {
-        let Some(token) = self.token.lock().unwrap().clone() else {
+        let Some(token) = self.token.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return SessionEnd::Left;
         };
         let ws_url = match self.base.as_str() {
@@ -969,7 +969,7 @@ impl Inner {
             b if b.to_ascii_lowercase().starts_with("http://") => format!("ws://{}", &b[7..]),
             b => b.to_owned(),
         };
-        let url = format!("{ws_url}/ws/parties/{}", self.code.lock().unwrap().clone());
+        let url = format!("{ws_url}/ws/parties/{}", self.code.lock().unwrap_or_else(|e| e.into_inner()).clone());
         // The server reads the token from the socket's subprotocols, as the browser
         // client offers it.
         let request =
@@ -998,9 +998,9 @@ impl Inner {
         };
         let (mut write, mut read) = ws.split();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-        *self.out.lock().unwrap() = Some(out_tx.clone());
+        *self.out.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_tx.clone());
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.connection = Connection::Live;
             state.error = None;
         }
@@ -1033,7 +1033,7 @@ impl Inner {
                 }
                 _ = tokio::time::sleep_until(next_report) => {
                     // Where this device is, reported so drift (and presence) stay honest.
-                    let (state, offset) = (self.state.lock().unwrap().clone(), self.clock.offset.load(Ordering::Relaxed));
+                    let (state, offset) = (self.state.lock().unwrap_or_else(|e| e.into_inner()).clone(), self.clock.offset.load(Ordering::Relaxed));
                     if let Some(position) = position_now(&state, offset) {
                         self.send_frame(json!({ "type": "report", "positionMs": position, "isPlaying": state.playback.is_playing }));
                     }
@@ -1054,7 +1054,7 @@ impl Inner {
     }
 
     fn send_frame(&self, frame: Value) {
-        let out = self.out.lock().unwrap().clone();
+        let out = self.out.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(out) = out {
             let _ = out.send(frame.to_string());
         }
@@ -1069,7 +1069,7 @@ impl Inner {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match kind.as_str() {
             "welcome" => {
                 if let Some(party) = frame.get("party") {
@@ -1211,10 +1211,10 @@ impl Inner {
                     let code = state
                         .code
                         .clone()
-                        .unwrap_or_else(|| self.code.lock().unwrap().clone());
+                        .unwrap_or_else(|| self.code.lock().unwrap_or_else(|e| e.into_inner()).clone());
                     drop(state);
                     record_kick(self.backend.data_dir(), &code);
-                    state = self.state.lock().unwrap();
+                    state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 if kicked {
                     state.error = Some("The host removed you from the party.".to_owned());
@@ -1231,8 +1231,8 @@ impl Inner {
 
     /// A membership answered: the party as it stands, as this device's starting truth.
     fn adopt(&self, membership: &PartyMembership) {
-        *self.code.lock().unwrap() = membership.code.clone();
-        let mut state = self.state.lock().unwrap();
+        *self.code.lock().unwrap_or_else(|e| e.into_inner()) = membership.code.clone();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let activity = std::mem::take(&mut state.activity);
         *state = State {
             code: Some(membership.code.clone()),
@@ -1265,7 +1265,7 @@ impl Inner {
             ("POST", None) => self.http.post(format!("{}{path}", self.base)),
             _ => self.http.get(format!("{}{path}", self.base)),
         };
-        if let Some(token) = self.token.lock().unwrap().clone() {
+        if let Some(token) = self.token.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
         let response = req
@@ -1311,14 +1311,14 @@ impl Inner {
 
     /// A few failed opens in a row: is this membership still there?
     async fn check_membership(&self) -> bool {
-        let token = self.token.lock().unwrap().clone();
+        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(token) = token else { return false };
         let answer = self
             .http
             .get(format!(
                 "{}/api/parties/{}",
                 self.base,
-                self.code.lock().unwrap().clone()
+                self.code.lock().unwrap_or_else(|e| e.into_inner()).clone()
             ))
             .header("Authorization", format!("Bearer {token}"))
             .timeout(Duration::from_secs(10))
@@ -1332,7 +1332,7 @@ impl Inner {
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.error = Some(if status == 404 {
                     "That party has ended.".to_owned()
                 } else {

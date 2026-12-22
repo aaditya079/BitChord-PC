@@ -9,7 +9,7 @@ license=('GPL-3.0-only')
 depends=('alsa-lib' 'gtk3' 'webkit2gtk-4.1' 'dbus' 'openssl')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('7eb26680f5f53557077e6a96ac1eaf1060afc4dde86f21581e7595b026a3d2c0')
 
 build() {
   cd "BitChord-PC-$pkgver"

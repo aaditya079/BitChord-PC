@@ -330,16 +330,16 @@ impl Jam {
 
     /// The room as we last heard of it.
     pub fn party(&self) -> Party {
-        self.party.lock().unwrap().clone()
+        self.party.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn code(&self) -> String {
-        self.party.lock().unwrap().code.clone()
+        self.party.lock().unwrap_or_else(|e| e.into_inner()).code.clone()
     }
 
     /// Where the room is, or None until the relay has named a song.
     pub fn position(&self) -> Option<Playhead> {
-        let p = self.party.lock().unwrap();
+        let p = self.party.lock().unwrap_or_else(|e| e.into_inner());
         if p.vid.is_empty() {
             return None;
         }
@@ -738,7 +738,7 @@ impl Conn {
         let playback = party.get("playback").cloned().unwrap_or(Value::Null);
         let queue = party.get("queue").cloned().unwrap_or(Value::Null);
         {
-            let mut p = self.party.lock().unwrap();
+            let mut p = self.party.lock().unwrap_or_else(|e| e.into_inner());
             if !code.is_empty() {
                 p.code = code;
             }
@@ -860,7 +860,7 @@ impl Conn {
             }
             "state" => {
                 let pb = v.get("playback").cloned().unwrap_or(Value::Null);
-                let mut p = self.party.lock().unwrap();
+                let mut p = self.party.lock().unwrap_or_else(|e| e.into_inner());
                 let stale = pb.is_object() && num(&pb, "queueSeq") != p.queue_seq;
                 let applied = apply_playback(&mut p, &pb);
                 drop(p);
@@ -873,7 +873,7 @@ impl Conn {
             }
             "queue" => {
                 let q = v.get("queue").cloned().unwrap_or(Value::Null);
-                let mut p = self.party.lock().unwrap();
+                let mut p = self.party.lock().unwrap_or_else(|e| e.into_inner());
                 let ok = apply_queue(&mut p, &q);
                 drop(p);
                 if ok {
@@ -882,7 +882,7 @@ impl Conn {
             }
             "members" => {
                 {
-                    let mut p = self.party.lock().unwrap();
+                    let mut p = self.party.lock().unwrap_or_else(|e| e.into_inner());
                     p.max_members = num(&v, "maxMembers").max(MIN_MEMBERS as i64) as usize;
                     p.host_only = flag(&v, "hostOnlyControl");
                     p.members = members_of(&v);
@@ -913,7 +913,7 @@ impl Conn {
                 let by = text(&v, "by");
                 let detail = text(&v, "detail");
                 let mine = {
-                    let p = self.party.lock().unwrap();
+                    let p = self.party.lock().unwrap_or_else(|e| e.into_inner());
                     !by.is_empty() && by == p.my_name
                 };
                 if !mine && !detail.is_empty() {

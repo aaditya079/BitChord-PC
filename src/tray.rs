@@ -425,13 +425,13 @@ mod gtk_thread {
 }
 
 fn push(cmd: Cmd, wake: &impl Fn()) {
-    PENDING.lock().unwrap().push(cmd);
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(cmd);
     wake();
 }
 
 /// Clicks since the last call.
 pub fn take() -> Vec<Cmd> {
-    std::mem::take(&mut *PENDING.lock().unwrap())
+    std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 #[cfg(test)]

@@ -206,7 +206,11 @@ impl Plan {
             while let Some(start) = s.find("$Number") {
                 let end = s[start + 1..].find('$').map(|i| start + i + 2).ok_or_else(|| anyhow::anyhow!("unclosed $Number$"))?;
                 let token = &s[start + 1..end - 1];
-                let width = token.split('%').nth(1).and_then(|w| w.trim_start_matches('0').trim_end_matches('d').parse::<usize>().ok());
+                let width = token
+                    .split('%')
+                    .nth(1)
+                    .and_then(|w| w.trim_start_matches('0').trim_end_matches('d').parse::<usize>().ok())
+                    .map(|w| w.min(32));
                 let text = match width {
                     Some(w) => format!("{number:0w$}"),
                     None => number.to_string(),
@@ -227,25 +231,32 @@ impl Plan {
                     time = t;
                 }
                 let d: u64 = s.attribute("d").and_then(|v| v.parse().ok()).ok_or_else(|| anyhow::anyhow!("a segment has no duration"))?;
+                anyhow::ensure!(d > 0, "a segment has zero duration");
                 let r: i64 = s.attribute("r").and_then(|v| v.parse().ok()).unwrap_or(0);
                 let count = if r < 0 {
                     // Repeats until the period ends.
-                    ((period_ms as u128 * timescale as u128 / 1000).saturating_sub(time as u128) / d as u128) as u64
+                    let remaining = (period_ms as u128 * timescale as u128 / 1000).saturating_sub(time as u128);
+                    (remaining / d as u128) as u64
                 } else {
-                    r as u64 + 1
+                    (r as u64).saturating_add(1)
                 };
+                anyhow::ensure!(
+                    segments.len().saturating_add(count as usize) <= 100_000 && count <= 100_000,
+                    "the rendition lists too many segments"
+                );
                 for _ in 0..count {
                     segments.push(address(media, number, time)?);
-                    time += d;
-                    number += 1;
+                    time = time.saturating_add(d);
+                    number = number.saturating_add(1);
                 }
             }
         } else if let Some(d) = template.attribute("duration").and_then(|v| v.parse::<u64>().ok()) {
+            anyhow::ensure!(d > 0, "the rendition has zero segment duration");
             let total = period_ms as u128 * timescale as u128 / 1000;
             let count = total.div_ceil(d as u128) as u64;
             anyhow::ensure!(count > 0 && count < 100_000, "the rendition's length is unknown");
             for i in 0..count {
-                segments.push(address(media, start + i, i * d)?);
+                segments.push(address(media, start.saturating_add(i), i.saturating_mul(d))?);
             }
         }
         anyhow::ensure!(!segments.is_empty(), "the rendition lists no segments");

@@ -278,9 +278,13 @@ fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path,
     }
     let _guard = Remove(&jar);
     let mut txt = String::from("# Netscape HTTP Cookie File\n");
+    let clean = |s: &str| s.chars().filter(|c| !matches!(c, '\r' | '\n' | '\t' | '\0')).collect::<String>();
     for kv in cookie.split(';') {
         if let Some((k, v)) = kv.trim().split_once('=') {
-            txt.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}\n"));
+            let (k, v) = (clean(k.trim()), clean(v.trim()));
+            if !k.is_empty() {
+                txt.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}\n"));
+            }
         }
     }
     #[cfg(unix)]

@@ -239,7 +239,7 @@ impl Artwork {
     }
 
     pub fn status(&self) -> ArtworkStatus {
-        self.state.lock().unwrap().status.clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).status.clone()
     }
 
     /// Generate previews locally. Only the playback path can send bytes to a file host.
@@ -341,7 +341,7 @@ impl Artwork {
     fn get(&self, backend: &Backend, job: Job, host: bool, preview: bool, track: Option<&Track>) -> Option<ResultImage> {
         let key = (job, host);
         let now = Instant::now();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let existing = state.entries.get_mut(&key).filter(|e| now < e.until).map(|e| {
             e.used = now;
             e.result.clone()
@@ -385,7 +385,7 @@ impl Artwork {
                 }
             };
             let now = Instant::now();
-            let mut state = this.state.lock().unwrap();
+            let mut state = this.state.lock().unwrap_or_else(|e| e.into_inner());
             state.busy = false;
             state.status = final_status;
             state.store(key, result, now, ttl);
@@ -396,11 +396,11 @@ impl Artwork {
     }
 
     pub fn importing(&self) -> bool {
-        self.state.lock().unwrap().importing
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).importing
     }
 
     pub fn import(&self, backend: &Backend, slot: usize) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.importing {
             return;
         }
@@ -418,7 +418,7 @@ impl Artwork {
             } else {
                 None
             };
-            let mut state = this.state.lock().unwrap();
+            let mut state = this.state.lock().unwrap_or_else(|e| e.into_inner());
             state.import = result.map(|result| {
                 (
                     slot,
@@ -436,7 +436,7 @@ impl Artwork {
     }
 
     pub fn take_import(&self) -> Option<(usize, anyhow::Result<String>)> {
-        self.state.lock().unwrap().import.take()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).import.take()
     }
 }
 
@@ -835,7 +835,7 @@ async fn run(
         Some(value) => Some(value),
         None if host && publish.load(Ordering::Acquire) => {
             {
-                let mut st = state_lock.lock().unwrap();
+                let mut st = state_lock.lock().unwrap_or_else(|e| e.into_inner());
                 st.status = ArtworkStatus { phase: RenderPhase::Uploading, label: "Uploading Discord artwork…".into() };
             }
             backend.wake();

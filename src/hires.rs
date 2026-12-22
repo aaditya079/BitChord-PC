@@ -1198,14 +1198,14 @@ static HOST_STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (bool, 
 
 fn record_host_status(host: &str, ok: bool, label: String) {
     if !host.is_empty() {
-        HOST_STATUS.lock().unwrap().insert(host.to_ascii_lowercase(), (ok, label));
+        HOST_STATUS.lock().unwrap_or_else(|e| e.into_inner()).insert(host.to_ascii_lowercase(), (ok, label));
     }
 }
 
 /// Latest live status badge `(ok, label)` for an addon URL, if any request has run.
 pub fn host_status(link: &str) -> Option<(bool, String)> {
     let host = url::Url::parse(link.trim()).ok()?.host_str()?.to_ascii_lowercase();
-    HOST_STATUS.lock().unwrap().get(&host).cloned()
+    HOST_STATUS.lock().unwrap_or_else(|e| e.into_inner()).get(&host).cloned()
 }
 
 pub(crate) fn retry_after_delay(headers: &reqwest::header::HeaderMap, status: reqwest::StatusCode) -> Option<Duration> {
@@ -1250,7 +1250,7 @@ pub(crate) fn sign_addon_proof(_token: &str, key: &[u8], method: &str, raw_url: 
 async fn get_json(http: &reqwest::Client, url: &str, timeout: Duration) -> anyhow::Result<Value> {
     let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
     if !host.is_empty()
-        && let Some(until) = HOST_BACKOFF.lock().unwrap().get(&host).copied()
+        && let Some(until) = HOST_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).get(&host).copied()
     {
         let now = std::time::Instant::now();
         if now < until {
@@ -1278,7 +1278,7 @@ async fn get_json(http: &reqwest::Client, url: &str, timeout: Duration) -> anyho
         if let Some(delay) = retry_after_delay(response.headers(), status) {
             record_host_status(&host, false, format!("{} rate-limited", status.as_u16()));
             if !host.is_empty() {
-                HOST_BACKOFF.lock().unwrap().insert(host.clone(), std::time::Instant::now() + delay);
+                HOST_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).insert(host.clone(), std::time::Instant::now() + delay);
             }
             anyhow::bail!("HTTP {} (rate-limited for {}s)", status.as_u16(), delay.as_secs());
         }

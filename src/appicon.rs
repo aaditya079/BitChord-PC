@@ -136,7 +136,7 @@ mod window {
                     Err(e) => log::warn!("app icon {}: {e}", v.id),
                 }
             }
-            for old in std::mem::replace(&mut *OURS.lock().unwrap(), made) {
+            for old in std::mem::replace(&mut *OURS.lock().unwrap_or_else(|e| e.into_inner()), made) {
                 let _ = DestroyIcon(HICON(old as *mut _));
             }
         }

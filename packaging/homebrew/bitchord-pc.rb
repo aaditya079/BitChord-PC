@@ -1,9 +1,9 @@
 cask "bitchord-pc" do
   arch arm: "aarch64", intel: "x86_64"
 
-  version "2.3.1"
-  sha256 arm:   "1ceab45e424e00c5b928b5ff7dd3c00e117f4f3cb148e8565c7213dc98db30c0",
-         intel: "b472671a5c4eef6cd46cedfc79ad9abfa5975f0b409b9972e246cb7c29722c33"
+  version "2.7.4"
+  sha256 arm:   "9cc8e1208047f0d28ad47f8aa857380b4c233a60e00f4e51da058139418ce299",
+         intel: "ee7b2a0a38b54a8dd1795aab2d86183c767cc167f435d3dd93742224e73a2bdf"
 
   url "https://github.com/aaditya079/BitChord-PC/releases/download/v#{version}/bitchord-setup-#{version}-macos-#{arch}.dmg",
       verified: "github.com/aaditya079/BitChord-PC/"
@@ -16,7 +16,7 @@ cask "bitchord-pc" do
     strategy :github_latest
   end
 
-  app "BitChord.app"
+  app "bitchord.app"
 
   zap trash: [
     "~/Library/Application Support/ytm-rs",

@@ -99,7 +99,7 @@ fn jwt_expiry(jwt: &str) -> Option<u64> {
 async fn apple_token(http: &reqwest::Client) -> Option<String> {
     let now = now_secs();
     {
-        let t = TOKEN.lock().unwrap();
+        let t = TOKEN.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(j) = t.jwt.as_ref().filter(|_| now + 60 < t.expires) {
             return Some(j.clone());
         }
@@ -135,7 +135,7 @@ async fn apple_token(http: &reqwest::Client) -> Option<String> {
         None
     }
     .await;
-    let mut t = TOKEN.lock().unwrap();
+    let mut t = TOKEN.lock().unwrap_or_else(|e| e.into_inner());
     match found {
         Some((jwt, expires)) => {
             *t = Token { jwt: Some(jwt.clone()), expires, retry_after: 0 };
@@ -222,7 +222,7 @@ struct Index {
 static INDEX: Mutex<Option<Index>> = Mutex::new(None);
 
 fn with_index<R>(data_dir: &Path, f: impl FnOnce(&mut Index) -> R) -> R {
-    let mut g = INDEX.lock().unwrap();
+    let mut g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let index = g.get_or_insert_with(|| {
         let path = data_dir.join("animated_covers.json");
         let songs = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -359,7 +359,7 @@ pub async fn load(http: &reqwest::Client, url: &str, side: u32) -> anyhow::Resul
 }
 
 pub(crate) async fn load_bounded(http: &reqwest::Client, url: &str, side: u32, limit: usize) -> anyhow::Result<Arc<Clip>> {
-    if let Some((_, _, clip)) = LAST.lock().unwrap().as_ref().filter(|(u, s, _)| u == url && *s == side) {
+    if let Some((_, _, clip)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(u, s, _)| u == url && *s == side) {
         anyhow::ensure!(clip.init.len() + clip.segments.iter().map(Vec::len).sum::<usize>() <= limit, "animated cover clip is too large");
         return Ok(clip.clone());
     }
@@ -402,7 +402,7 @@ pub(crate) async fn load_bounded(http: &reqwest::Client, url: &str, side: u32, l
     };
     log::info!("animated cover: {} file(s), {} KB", files.len(), out.iter().map(Vec::len).sum::<usize>() / 1024);
     let clip = Arc::new(Clip { init, segments: out });
-    *LAST.lock().unwrap() = Some((url.to_owned(), side, clip.clone()));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((url.to_owned(), side, clip.clone()));
     Ok(clip)
 }
 

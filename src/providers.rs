@@ -409,12 +409,12 @@ static IDENTIFIED: LazyLock<Mutex<HashMap<String, Kind>>> = LazyLock::new(|| Mut
 /// The kind `base` answers as, remembered after the first ask; `fallback` while it
 /// hasn't answered as anything.
 async fn identified_kind(http: &reqwest::Client, base: &str, fallback: Kind) -> Kind {
-    if let Some(kind) = IDENTIFIED.lock().unwrap().get(base) {
+    if let Some(kind) = IDENTIFIED.lock().unwrap_or_else(|e| e.into_inner()).get(base) {
         return *kind;
     }
     match identify(http, base).await {
         Some(kind) => {
-            IDENTIFIED.lock().unwrap().insert(base.to_owned(), kind);
+            IDENTIFIED.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_owned(), kind);
             kind
         }
         None => fallback,
@@ -548,24 +548,24 @@ impl JioSaavn {
     }
 
     pub fn set_quality(&self, quality: SaavnQuality) {
-        *self.quality.lock().unwrap() = quality;
+        *self.quality.lock().unwrap_or_else(|e| e.into_inner()) = quality;
     }
 
     pub fn quality(&self) -> SaavnQuality {
-        *self.quality.lock().unwrap()
+        *self.quality.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// JioSaavn's copy of the song, `None` when it has none (a miss, not a fault).
     pub async fn find(&self, http: &reqwest::Client, query: &Query<'_>) -> anyhow::Result<Option<Found>> {
-        if let Some(reason) = self.inner.lock().unwrap().outage.reason("jiosaavn") {
+        if let Some(reason) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.reason("jiosaavn") {
             return Err(anyhow::anyhow!("{reason}"));
         }
         let key = query.cache_key();
-        if self.inner.lock().unwrap().missed(&key) {
+        if self.inner.lock().unwrap_or_else(|e| e.into_inner()).missed(&key) {
             return Ok(None);
         }
         // The cache is read and written between the asks (its lock mustn't cross one).
-        let cached = self.inner.lock().unwrap().matches.get(&key).cloned();
+        let cached = self.inner.lock().unwrap_or_else(|e| e.into_inner()).matches.get(&key).cloned();
         let song = match cached {
             Some(song) => song,
             None => {
@@ -576,26 +576,26 @@ impl JioSaavn {
                 );
                 let text = match get_text(http, &url, &JIOSAAVN_HEADERS).await {
                     Ok(text) => {
-                        self.inner.lock().unwrap().outage.clear("jiosaavn");
+                        self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.clear("jiosaavn");
                         text
                     }
                     Err(e) => {
                         let reason = format!("JioSaavn didn't answer ({e:#})");
-                        self.inner.lock().unwrap().outage.mark("jiosaavn", reason.clone());
+                        self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.mark("jiosaavn", reason.clone());
                         return Err(anyhow::anyhow!(reason));
                     }
                 };
                 let songs = songs_in(&text);
                 let Some(best) = ranked(query, songs.iter().map(|s| s.catalog.clone()).collect()).into_iter().next() else {
-                    self.inner.lock().unwrap().mark_miss(&key);
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).mark_miss(&key);
                     log::info!("jiosaavn: no matching recording of \u{201c}{}\u{201d}", query.title);
                     return Ok(None);
                 };
                 let Some(best) = songs.into_iter().find(|s| s.catalog.id == best.id) else {
-                    self.inner.lock().unwrap().mark_miss(&key);
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).mark_miss(&key);
                     return Ok(None);
                 };
-                self.inner.lock().unwrap().matches.insert(key, best.clone());
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).matches.insert(key, best.clone());
                 best
             }
         };
@@ -811,13 +811,13 @@ impl Monochrome {
             }
             added.push(Server { url, kind, name });
         }
-        self.inner.lock().unwrap().added = added;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).added = added;
     }
 
     /// The servers `which` names. The added ones run as their known kind, and as a relay
     /// too when it isn't sure yet, since a pasted link may be either.
     fn servers_for(&self, which: Which) -> Vec<Server> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match which {
             Which::Added => inner
                 .added
@@ -885,7 +885,7 @@ impl Monochrome {
         let key = format!("{}|{}", server.url, query.cache_key());
         // The shared memory: a hit here skips the search, the same as the instance path.
         let cached = {
-            let memory = MEMORY.lock().unwrap();
+            let memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
             (memory.missed(&key), memory.hit(&key))
         };
         let catalog = match cached.1 {
@@ -900,7 +900,7 @@ impl Monochrome {
                 let tracks = tracks_in(server.kind, &text);
                 let best = ranked(query, tracks).into_iter().next()?;
                 drop(text);
-                MEMORY.lock().unwrap().remember(&key, best.clone());
+                MEMORY.lock().unwrap_or_else(|e| e.into_inner()).remember(&key, best.clone());
                 best
             }
         };
@@ -956,13 +956,13 @@ impl Monochrome {
     }
 
     async fn resolve_on(&self, http: &reqwest::Client, server: &Server, query: &Query<'_>) -> Option<Found> {
-        if self.inner.lock().unwrap().outage.reason(&server.url).is_some() {
+        if self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.reason(&server.url).is_some() {
             return None;
         }
         let key = format!("{}|{}", server.url, query.cache_key());
         // The lookup memory is process-wide (see `MEMORY`); its lock mustn't cross an ask.
         let cached = {
-            let memory = MEMORY.lock().unwrap();
+            let memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
             (memory.missed(&key), memory.hit(&key))
         };
         if cached.0 {
@@ -975,23 +975,23 @@ impl Monochrome {
                 let url = search_url(server, &search);
                 let text = match get_text(http, &url, &search_headers(server.kind)).await {
                     Ok(text) => {
-                        self.inner.lock().unwrap().outage.clear(&server.url);
+                        self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.clear(&server.url);
                         text
                     }
                     Err(e) => {
                         let reason = format!("{} didn't answer ({e:#})", server.name);
-                        self.inner.lock().unwrap().outage.mark(&server.url, reason.clone());
+                        self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.mark(&server.url, reason.clone());
                         log::info!("monochrome {}: {reason}", server.url);
                         return None;
                     }
                 };
                 let tracks = tracks_in(server.kind, &text);
                 let Some(best) = ranked(query, tracks).into_iter().next() else {
-                    MEMORY.lock().unwrap().mark_miss(&key);
+                    MEMORY.lock().unwrap_or_else(|e| e.into_inner()).mark_miss(&key);
                     log::info!("monochrome {}: no matching recording of \u{201c}{}\u{201d}", server.name, query.title);
                     return None;
                 };
-                MEMORY.lock().unwrap().remember(&key, best.clone());
+                MEMORY.lock().unwrap_or_else(|e| e.into_inner()).remember(&key, best.clone());
                 best
             }
         };
@@ -1008,7 +1008,7 @@ impl Monochrome {
         let (total, head, response_headers) = match head_bytes(http, &ask, &head_headers).await {
             Ok(answer) => answer,
             Err(e) => {
-                self.inner.lock().unwrap().outage.mark(&server.url, format!("{} gave no stream", server.name));
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outage.mark(&server.url, format!("{} gave no stream", server.name));
                 log::info!("monochrome {}: {e:#}", server.url);
                 return None;
             }

@@ -201,32 +201,32 @@ impl Storage {
     /// The page's numbers, `None` until they're measured.
     pub fn usage(&mut self, ctx: &egui::Context, data_dir: &Path, downloads: &Path, now: f64) -> Option<Usage> {
         // A folder picked since the last measure is measured at once.
-        let folder_moved = self.inner.lock().unwrap().usage.as_ref().is_some_and(|u| u.folder != downloads);
+        let folder_moved = self.inner.lock().unwrap_or_else(|e| e.into_inner()).usage.as_ref().is_some_and(|u| u.folder != downloads);
         if (self.measured.is_none_or(|at| now - at > REMEASURE) || folder_moved) && !self.busy() {
             self.measured = Some(now);
             let (inner, dir, folder, ctx) = (self.inner.clone(), data_dir.to_owned(), downloads.to_owned(), ctx.clone());
             std::thread::spawn(move || {
                 let usage = read_usage(&dir, &folder);
-                inner.lock().unwrap().usage = Some(usage);
+                inner.lock().unwrap_or_else(|e| e.into_inner()).usage = Some(usage);
                 ctx.request_repaint();
             });
         }
-        self.inner.lock().unwrap().usage.clone()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).usage.clone()
     }
 
     /// The numbers last measured, without measuring again.
     pub fn known(&self) -> Option<Usage> {
-        self.inner.lock().unwrap().usage.clone()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).usage.clone()
     }
 
     pub fn busy(&self) -> bool {
-        self.inner.lock().unwrap().busy
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).busy
     }
 
     /// Delete the cache, then measure again. An update that's downloading or waiting
     /// to install keeps its files.
     pub fn clear(&mut self, ctx: &egui::Context, data_dir: &Path, downloads: &Path, keep_updates: bool) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.busy {
             return;
         }
@@ -237,7 +237,7 @@ impl Storage {
             let freed = clear(&dir, keep_updates);
             let left = size(&dir);
             log::info!("storage: cleared the cache, {} freed, {} left", format_size(freed), format_size(left));
-            let mut g = inner.lock().unwrap();
+            let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.usage, g.freed, g.busy) = (Some(read_usage(&dir, &folder)), Some(freed), false);
             drop(g);
             ctx.request_repaint();
@@ -246,7 +246,7 @@ impl Storage {
 
     /// Remove every downloaded song, then measure again.
     pub fn remove_downloads(&mut self, ctx: &egui::Context, data_dir: &Path, downloads: &Path) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.busy {
             return;
         }
@@ -256,7 +256,7 @@ impl Storage {
         std::thread::spawn(move || {
             let (songs, bytes) = crate::downloads::remove_all_files();
             log::info!("storage: removed {songs} downloads, {} freed", format_size(bytes));
-            let mut g = inner.lock().unwrap();
+            let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.usage, g.removed, g.busy) = (Some(read_usage(&dir, &folder)), Some((songs, bytes)), false);
             drop(g);
             ctx.request_repaint();
@@ -265,12 +265,12 @@ impl Storage {
 
     /// What the last cache clear freed, once.
     pub fn take_freed(&self) -> Option<u64> {
-        self.inner.lock().unwrap().freed.take()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).freed.take()
     }
 
     /// The last download removal's songs and bytes, once.
     pub fn take_removed(&self) -> Option<(usize, u64)> {
-        self.inner.lock().unwrap().removed.take()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).removed.take()
     }
 }
 

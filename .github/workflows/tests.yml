@@ -64,5 +64,10 @@ jobs:
           echo "Cargo.toml version: $ver"
           grep -Fq "#define AppVersion \"$ver\"" installer/bitchord.iss
           grep -Fq "pkgver=$ver" packaging/PKGBUILD
+          ! grep -Fq "sha256sums=('SKIP')" packaging/PKGBUILD
+          grep -Fq "version \"$ver\"" packaging/homebrew/bitchord-pc.rb
+          grep -Fq "app \"bitchord.app\"" packaging/homebrew/bitchord-pc.rb
+          grep -Fq "\"version\": \"$ver\"" packaging/scoop/bitchord-pc.json
+          grep -Fq "PackageVersion: $ver" packaging/winget/BitChord.BitChordPC.yaml
           grep -Fq "v$ver" site/index.html
           grep -Fq "$ver" site/main.js

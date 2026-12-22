@@ -436,12 +436,34 @@ fn store_token(tokens: &std::sync::RwLock<std::collections::HashMap<String, std:
     map.insert(tok, std::time::Instant::now());
 }
 
-fn has_ws_upgrade_header(head: &str) -> bool {
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     let header_block = head.split("\r\n\r\n").next().or_else(|| head.split("\n\n").next()).unwrap_or(head);
-    header_block.lines().skip(1).any(|line| {
-        line.split_once(':')
-            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("upgrade") && v.trim().eq_ignore_ascii_case("websocket"))
+    header_block.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
     })
+}
+
+fn ws_origin_allowed(head: &str) -> bool {
+    let Some(origin) = header_value(head, "origin") else {
+        // Non-browser clients (e.g. native mobile) omit Origin.
+        return true;
+    };
+    let Some(host) = header_value(head, "host") else {
+        return false;
+    };
+    url::Url::parse(origin).ok().is_some_and(|u| {
+        let Some(oh) = u.host_str() else { return false };
+        let origin_host_port = match u.port() {
+            Some(p) => format!("{oh}:{p}"),
+            None => oh.to_owned(),
+        };
+        origin_host_port.eq_ignore_ascii_case(host) || oh.eq_ignore_ascii_case(host)
+    })
+}
+
+fn has_ws_upgrade_header(head: &str) -> bool {
+    header_value(head, "upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -494,6 +516,15 @@ async fn handle_connection(
     let is_ws = has_ws_upgrade_header(&peek_str);
 
     if is_ws {
+        if !ws_origin_allowed(&peek_str) {
+            let mut drain = [0u8; 4096];
+            while stream.try_read(&mut drain).unwrap_or(0) > 0 {}
+            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
+            return;
+        }
         let req_path = peek_str
             .lines()
             .next()
@@ -508,7 +539,11 @@ async fn handle_connection(
             let _ = stream.shutdown().await;
             return;
         }
-        let token_ok = query_param(req_path, "token").is_some_and(|t| token_valid(&tokens, t));
+        let bearer = header_value(&peek_str, "authorization")
+            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+            .map(str::trim);
+        let token_ok = bearer.is_some_and(|t| token_valid(&tokens, t))
+            || query_param(req_path, "token").is_some_and(|t| token_valid(&tokens, t));
         let pin_ok = query_param(req_path, "pin") == Some(pin.as_str());
         if !token_ok && !pin_ok {
             rate_limiter.record_failure(peer.ip());
@@ -671,19 +706,38 @@ async fn handle_http_client(
                 manifest
             )
         }
-        ("POST", "/connect/pair") | ("GET", "/api/auth") => match check_pin(path) {
-            Ok(()) => {
-                let tok = generate_bearer_token();
-                store_token(tokens, tok.clone());
-                let resp = format!("{{\"ok\":true,\"token\":\"{tok}\"}}");
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp.len(),
-                    resp
-                )
+        ("POST", "/connect/pair") | ("GET", "/api/auth") => {
+            let body = peek_str.split_once("\r\n\r\n").or_else(|| peek_str.split_once("\n\n")).map(|(_, b)| b).unwrap_or("");
+            let body_pin = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("pin").and_then(|p| p.as_str()).map(str::to_owned));
+            let pin_result = if let Some(bp) = body_pin {
+                if rate_limiter.is_blocked(peer_ip) {
+                    Err("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned())
+                } else if bp == *pin {
+                    rate_limiter.clear(peer_ip);
+                    Ok(())
+                } else {
+                    rate_limiter.record_failure(peer_ip);
+                    Err("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned())
+                }
+            } else {
+                check_pin(path)
+            };
+            match pin_result {
+                Ok(()) => {
+                    let tok = generate_bearer_token();
+                    store_token(tokens, tok.clone());
+                    let resp = format!("{{\"ok\":true,\"token\":\"{tok}\"}}");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp.len(),
+                        resp
+                    )
+                }
+                Err(err_resp) => err_resp,
             }
-            Err(err_resp) => err_resp,
-        },
+        }
         ("GET", "/api/state") => match check_auth(path) {
             Err(err_resp) => err_resp,
             Ok(()) => {
@@ -1533,7 +1587,11 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       if (bearerToken) return true;
       if (!pairingPin) return false;
       try {
-        const res = await fetch(`/connect/pair?pin=${encodeURIComponent(pairingPin)}`, { method: 'POST' });
+        const res = await fetch('/connect/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: pairingPin }),
+        });
         if (!res.ok) return false;
         const data = await res.json();
         if (data && data.token) {
@@ -1653,7 +1711,11 @@ const INDEX_HTML: &str = r###"<!DOCTYPE html>
       const err = document.getElementById('pin-err');
       err.textContent = '';
       try {
-        const res = await fetch(`/connect/pair?pin=${encodeURIComponent(val)}`, { method: 'POST' });
+        const res = await fetch('/connect/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: val }),
+        });
         if (res.status === 429) {
           err.textContent = 'Too many attempts — wait 60s';
           return;
