@@ -3028,7 +3028,31 @@ impl Backend {
         }
         let kinds: Vec<MusicSource> = candidates.iter().map(|(k, _)| *k).collect();
         let futs: Vec<_> = candidates.into_iter().map(|(_, f)| f).collect();
-        first_by_priority(futs).await.map(|(idx, (source, stream))| (kinds[idx], source, stream))
+        let expected_secs = track.duration;
+        let (idx, (source, stream)) = first_by_priority(futs).await?;
+        let candidate = crate::smart_router::SourceCandidate {
+            kind: match source {
+                Source::HiRes | Source::Provider => crate::smart_router::SourceKind::HiRes,
+                _ => crate::smart_router::SourceKind::YouTube,
+            },
+            id: track.id.clone(),
+            lossless: stream.info.as_ref().is_some_and(|i| i.badge().contains("Lossless") || i.badge().contains("Hi-Res") || i.badge().contains("FLAC")),
+            bitrate_kbps: stream.info.as_ref().and_then(|i| i.bitrate_kbps),
+            sample_rate_hz: stream.info.as_ref().and_then(|i| i.sample_rate),
+            bit_depth: stream.info.as_ref().and_then(|i| i.bit_depth.map(|b| b as u8)),
+            duration_secs: (stream.duration_ms > 0).then_some((stream.duration_ms / 1000) as u32),
+        };
+        if !candidate.matches_duration(expected_secs, crate::smart_router::DEFAULT_MAX_DURATION_DELTA_SECS) {
+            log::warn!(
+                "{}: smart_router rejected {} ({:?}s vs expected {:?}s)",
+                track.id,
+                kinds[idx].label(),
+                candidate.duration_secs,
+                expected_secs
+            );
+            return None;
+        }
+        Some((kinds[idx], source, stream))
     }
 
     #[allow(clippy::wrong_self_convention)]
