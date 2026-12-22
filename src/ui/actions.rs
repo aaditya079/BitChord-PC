@@ -347,6 +347,9 @@ impl App {
                     self.dialog = Some(Dialog::ConfirmDelete { id: c.id.clone(), title: c.title.clone() });
                 }
             }
+            Action::DeletePlaylistById(id, title) => {
+                self.dialog = Some(Dialog::ConfirmDelete { id, title });
+            }
             Action::SaveCollection(id, save) => {
                 if self.logged_in { self.backend.request(Req::SaveCollection { id, save }); }
                 else { self.toast("Sign in to save to library"); }

@@ -196,6 +196,7 @@ pub enum Action {
     /// The open playlist's collaboration settings.
     Collaborate,
     DeletePlaylist,
+    DeletePlaylistById(String, String),
     SaveCollection(String, bool),
     /// Subscribe to the open artist (true), or unsubscribe.
     Subscribe(bool),

@@ -829,6 +829,11 @@ pub(crate) fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option
             if menu_action(ui, None, "Copy link") {
                 acts.push(Action::Share(t.clone()));
             }
+            if let (Some(_), Target::Playlist(id)) = (pin, t)
+                && menu_action(ui, Some(icon::TRASH_2), "Delete playlist")
+            {
+                acts.push(Action::DeletePlaylistById(id.clone(), c.title.clone()));
+            }
             ui.add_space(3.0);
         }
     }
