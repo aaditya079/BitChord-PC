@@ -1325,8 +1325,26 @@ async fn run_manager(
             out_tx,
         });
 
+        let now_ms = || -> u64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64)
+        };
+        let mut clock_sync = ClockSync::new();
+        let mut ping_tick = tokio::time::interval(Duration::from_secs(10));
+        ping_tick.tick().await; // skip immediate first tick
+
         let reason = loop {
             tokio::select! {
+                _ = ping_tick.tick() => {
+                    let at = now_ms();
+                    if let Ok(json) = serde_json::to_vec(&SessionMsg::Ping { at })
+                        && let Some(frame) = channel.seal(&json)
+                        && ws.send(Message::Binary(frame.into())).await.is_err()
+                    {
+                        break "ping send error".to_owned();
+                    }
+                }
                 Some(msg) = out_rx.recv() => {
                     if let Ok(json) = serde_json::to_vec(&msg)
                         && let Some(frame) = channel.seal(&json)
@@ -1347,6 +1365,16 @@ async fn run_manager(
                                 {
                                     break "pong send error".to_owned();
                                 }
+                                continue;
+                            }
+                            if let SessionMsg::Pong { at } = msg {
+                                let t2 = now_ms();
+                                clock_sync.record(at, (at + t2) / 2, t2);
+                                log::debug!(
+                                    "mobile connect clock sync: offset={:?}ms min_rtt={:?}ms",
+                                    clock_sync.offset_ms(),
+                                    clock_sync.min_rtt_ms()
+                                );
                                 continue;
                             }
                             let _ = tx.send(LinkEvt::Msg { id: peer_id.clone(), msg });

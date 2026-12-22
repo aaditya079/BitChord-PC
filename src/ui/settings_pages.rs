@@ -1788,13 +1788,12 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                     crate::lighting::set_beat_reactive(beat_rgb);
                 }
             });
-            let wled_id = egui::Id::unique("wled_target_addr");
-            let mut wled_addr = ui.data_mut(|d| d.get_temp::<String>(wled_id).unwrap_or_default());
             setting_row(ui, "WLED room sync (UDP DRGB)", Some("Stream album-art colors to a WLED controller on your LAN (e.g. 192.168.1.50:21324)."), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut wled_addr).desired_width(170.0).hint_text("192.168.1.50:21324"));
-                ui.data_mut(|d| d.insert_temp(wled_id, wled_addr.clone()));
+                if ui.add(egui::TextEdit::singleline(&mut app.wled_addr).desired_width(170.0).hint_text("192.168.1.50:21324")).changed() {
+                    crate::lighting::set_wled_addr(&app.wled_addr);
+                }
                 if pill(ui, "Send Color", None, false).clicked() {
-                    let target = wled_addr.trim();
+                    let target = app.wled_addr.trim();
                     if !target.is_empty() {
                         let c = app.accent_color();
                         let rgb = crate::lighting::boost_color(c);

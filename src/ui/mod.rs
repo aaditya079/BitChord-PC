@@ -936,6 +936,8 @@ pub struct App {
     desktop_lyrics: bool,
     /// Lock the desktop lyrics window for mouse click-through.
     desktop_lyrics_locked: bool,
+    /// Optional WLED UDP target (`host:port`) for live DRGB room sync.
+    wled_addr: String,
     lyric_prefs: lyric_prefs::Prefs,
     lyric_view: karaoke::View,
     lyric_clock: lyric_prefs::Clock,
@@ -1584,6 +1586,11 @@ impl App {
             dock_lyrics_pill: get("dock_lyrics_pill").is_none_or(|v| v == "1"),
             desktop_lyrics: get("desktop_lyrics").is_some_and(|v| v == "1"),
             desktop_lyrics_locked: get("desktop_lyrics_locked").is_some_and(|v| v == "1"),
+            wled_addr: {
+                let addr = get("wled_addr").unwrap_or_default();
+                crate::lighting::set_wled_addr(&addr);
+                addr
+            },
             lyric_prefs: lyric_prefs::Prefs::load(&get),
             lyric_view: Default::default(),
             lyric_clock: Default::default(),
@@ -2859,6 +2866,7 @@ impl eframe::App for App {
         storage.set_string("dock_lyrics_pill", b(self.dock_lyrics_pill));
         storage.set_string("desktop_lyrics", b(self.desktop_lyrics));
         storage.set_string("desktop_lyrics_locked", b(self.desktop_lyrics_locked));
+        storage.set_string("wled_addr", self.wled_addr.clone());
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);

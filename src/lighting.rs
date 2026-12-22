@@ -71,6 +71,19 @@ impl Default for LightingDiagnostics {
 }
 
 static DIAGNOSTICS: OnceLock<Mutex<LightingDiagnostics>> = OnceLock::new();
+static WLED_ADDR: OnceLock<Mutex<String>> = OnceLock::new();
+
+/// Sets the persisted WLED UDP target (`host:port`) used by the live RGB worker.
+pub fn set_wled_addr(addr: &str) {
+    let lock = WLED_ADDR.get_or_init(|| Mutex::new(String::new()));
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = addr.trim().to_owned();
+}
+
+/// Returns the currently configured WLED UDP target (`host:port`), if any.
+pub fn wled_addr() -> String {
+    let lock = WLED_ADDR.get_or_init(|| Mutex::new(String::new()));
+    lock.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 fn diagnostics() -> &'static Mutex<LightingDiagnostics> {
     DIAGNOSTICS.get_or_init(|| Mutex::new(LightingDiagnostics::default()))
@@ -223,6 +236,12 @@ fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
                     let (r, g, b) = color;
                     if let Ok(mut diag) = diagnostics().lock() {
                         diag.last_rgb = Some((r, g, b));
+                    }
+                    let target = wled_addr();
+                    if !target.is_empty()
+                        && let Err(e) = send_wled_rgb(&target, (r, g, b), 60)
+                    {
+                        log::debug!("wled send to {target} failed: {e}");
                     }
                     #[cfg(windows)]
                     asus_tuf::set_rgb(r, g, b);
