@@ -43,8 +43,13 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
             close_req = true;
             return;
         }
+        let key_bg = if cfg!(target_os = "windows") {
+            Color32::from_rgb(1, 0, 2)
+        } else {
+            Color32::TRANSPARENT
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
+            .frame(egui::Frame::NONE.fill(key_bg))
             .show(vctx, |ui| {
                 let vis = &mut ui.style_mut().visuals;
                 vis.window_fill = Color32::TRANSPARENT;
@@ -53,15 +58,13 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 let hovered = !locked && ui.rect_contains_pointer(r);
                 let hover_t = theme::anim_bool(ui.ctx(), ui.scope_id().with("desk-lyrics-hover"), hovered, 0.16);
 
-                // 100% transparent by default (no background rect when not hovered);
-                // whisper-light outline & tint fade in on hover only when unlocked so dragging/resizing is discoverable.
+                // 100% transparent by default (colorkey bg = invisible on Windows, zero fill).
+                // On hover while unlocked, show only a clean rounded accent outline so it stays transparent.
                 if hover_t > 0.01 {
-                    let bg_alpha = (38.0 * hover_t) as u8;
-                    ui.painter().rect_filled(r, CornerRadius::same(16), Color32::from_rgba_unmultiplied(14, 14, 18, bg_alpha));
                     ui.painter().rect_stroke(
                         r,
                         CornerRadius::same(16),
-                        Stroke::new(1.0, theme::with_alpha(accent, 0.45 * hover_t)),
+                        Stroke::new(1.2, theme::with_alpha(accent, 0.55 * hover_t)),
                         egui::StrokeKind::Inside,
                     );
                 }

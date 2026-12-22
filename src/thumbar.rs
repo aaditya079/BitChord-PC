@@ -50,7 +50,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMWCP_DONOTROUND,
@@ -72,11 +72,11 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconIndirect, DestroyIcon, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetWindowLongPtrW,
         GetWindowRect, GetWindowThreadProcessId, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IsWindow, IsWindowVisible,
+        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO, IsWindow, IsWindowVisible, LWA_COLORKEY,
         RegisterWindowMessageW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND, WM_ERASEBKGND,
-        WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WS_CAPTION, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        WM_COMMAND, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WS_CAPTION, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows::core::w;
 
@@ -166,9 +166,14 @@ mod imp {
         }
     }
 
-    unsafe fn apply_transparent_dwm(hwnd: HWND) {
+    /// Color key matching `desktop_lyrics.rs`'s clear color (`rgb(1, 0, 2)`).
+    /// Win32 `COLORREF` is `0x00BBGGRR`.
+    const OVERLAY_COLORKEY: COLORREF = COLORREF(0x00_02_00_01);
+
+    unsafe fn apply_transparent_overlay(hwnd: HWND) {
         unsafe {
-            // Explicitly disable any Windows 11 Mica/Acrylic system backdrop.
+            // Turn OFF all DWM backdrops, glass margins, and blur-behind (on Windows 11,
+            // DwmEnableBlurBehindWindow with fEnable=TRUE blurs the entire WS_POPUP rect).
             let backdrop = DWMSBT_NONE.0;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -176,8 +181,6 @@ mod imp {
                 (&raw const backdrop).cast(),
                 size_of::<i32>() as u32,
             );
-            // Reset frame margins to 0: extending glass to (-1,-1,-1,-1) on Windows 11
-            // turns the whole transparent viewport into a dark frosted glass sheet.
             let margins = MARGINS {
                 cxLeftWidth: 0,
                 cxRightWidth: 0,
@@ -185,19 +188,20 @@ mod imp {
                 cyBottomHeight: 0,
             };
             let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-            // Enable per-pixel alpha compositing with an empty (-1,-1) blur region so
-            // alpha==0 pixels are 100% invisible with zero DWM blur or dark tint.
-            let region = CreateRectRgn(0, 0, -1, -1);
             let bb = DWM_BLURBEHIND {
-                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-                fEnable: true.into(),
-                hRgnBlur: region,
+                dwFlags: DWM_BB_ENABLE,
+                fEnable: false.into(),
+                hRgnBlur: Default::default(),
                 fTransitionOnMaximized: false.into(),
             };
             let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
-            if !region.is_invalid() {
-                let _ = DeleteObject(region.into());
+            // Guarantee 100% invisible background on every Windows 10/11 GPU driver via
+            // WS_EX_LAYERED + LWA_COLORKEY matching rgb(1, 0, 2).
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex & WS_EX_LAYERED.0) == 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as isize);
             }
+            let _ = SetLayeredWindowAttributes(hwnd, OVERLAY_COLORKEY, 255, LWA_COLORKEY);
         }
     }
 
@@ -222,7 +226,26 @@ mod imp {
                 }
             };
             if first_time {
-                apply_transparent_dwm(hwnd);
+                let backdrop = DWMSBT_NONE.0;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw const backdrop).cast(),
+                    size_of::<i32>() as u32,
+                );
+                let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                let region = CreateRectRgn(0, 0, -1, -1);
+                let bb = DWM_BLURBEHIND {
+                    dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                    fEnable: true.into(),
+                    hRgnBlur: region,
+                    fTransitionOnMaximized: false.into(),
+                };
+                let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+                if !region.is_invalid() {
+                    let _ = DeleteObject(region.into());
+                }
             }
             ensure_detached_topmost(hwnd);
         }
@@ -260,7 +283,7 @@ mod imp {
             }
 
             if first_time {
-                apply_transparent_dwm(hwnd);
+                apply_transparent_overlay(hwnd);
                 let corner = DWMWCP_DONOTROUND.0;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -288,6 +311,7 @@ mod imp {
                     0,
                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                let _ = SetLayeredWindowAttributes(hwnd, OVERLAY_COLORKEY, 255, LWA_COLORKEY);
             }
 
             ensure_detached_topmost(hwnd);
