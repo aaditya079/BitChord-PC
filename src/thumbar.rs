@@ -166,9 +166,10 @@ mod imp {
         }
     }
 
-    /// Color key matching `desktop_lyrics.rs`'s clear color (`rgb(1, 0, 2)`).
-    /// Win32 `COLORREF` is `0x00BBGGRR`.
-    const OVERLAY_COLORKEY: COLORREF = COLORREF(0x00_02_00_01);
+    /// Color key matching `desktop_lyrics.rs`'s clear color (`rgb(0, 0, 0)`).
+    /// Using pure black avoids GPU dithering/sRGB rounding speckles and matches
+    /// the OpenGL clear color `(0.0, 0.0, 0.0, 0.0)` with zero color fringing.
+    const OVERLAY_COLORKEY: COLORREF = COLORREF(0x00_00_00_00);
 
     unsafe fn apply_transparent_overlay(hwnd: HWND) {
         unsafe {

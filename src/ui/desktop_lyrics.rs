@@ -44,7 +44,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
             return;
         }
         let key_bg = if cfg!(target_os = "windows") {
-            Color32::from_rgb(1, 0, 2)
+            Color32::BLACK
         } else {
             Color32::TRANSPARENT
         };
@@ -171,8 +171,8 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 let unsung_col = Color32::from_rgba_unmultiplied(220, 224, 232, (132.0 * fade) as u8);
                 let sung_col = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * fade) as u8);
                 let glow_col = Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * fade) as u8);
-                let shadow_deep = Color32::from_rgba_unmultiplied(0, 0, 0, (210.0 * fade) as u8);
-                let shadow_soft = Color32::from_rgba_unmultiplied(0, 0, 0, (145.0 * fade) as u8);
+                let shadow_deep = Color32::from_rgba_unmultiplied(10, 10, 14, (220.0 * fade) as u8);
+                let shadow_soft = Color32::from_rgba_unmultiplied(12, 12, 16, (160.0 * fade) as u8);
 
                 let base_galley = widgets::galley(ui, &main_text, font.clone(), unsung_col, max_w);
                 let p_pos = pos2(
@@ -231,7 +231,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
 
                 if let Some(next) = next_line.as_deref().filter(|s| !s.is_empty()) {
                     let sub_col = Color32::from_rgba_unmultiplied(220, 224, 232, (118.0 * fade) as u8);
-                    let sub_shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (175.0 * fade) as u8);
+                    let sub_shadow = Color32::from_rgba_unmultiplied(10, 10, 14, (190.0 * fade) as u8);
                     let sub_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_col, max_w);
                     let sub_sh_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_shadow, max_w);
                     let s_pos = pos2(
