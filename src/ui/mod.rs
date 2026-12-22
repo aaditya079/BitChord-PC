@@ -2520,6 +2520,12 @@ impl eframe::App for App {
         crate::images::sweep(&ctx);
         dev::dev_probe(&ctx);
         let layout = self.mini.layout(&ctx);
+        // Transient tiny rects during Windows minimize/restore animations would otherwise
+        // crush the titlebar, avatar, and player bar into an overlapping box.
+        if layout == mini::Layout::Full && (screen.width() < 360.0 || screen.height() < 200.0) {
+            desktop_lyrics::draw(self, &ctx);
+            return;
+        }
         // Mid-switch to or from the mini player, the frame stays as it is.
         titlebar::sync(&ctx, (layout != mini::Layout::Blank).then_some(layout == mini::Layout::Full));
         titlebar::set_glass_surface(self.win_glass_surface && !self.fullscreen && layout == mini::Layout::Full, light);
