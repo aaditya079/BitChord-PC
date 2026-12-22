@@ -625,6 +625,26 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
                     app.set_eq();
                     app.save_current_device_eq();
                 }
+                if pill(ui, "Import AutoEq", None, false).on_hover_text("Import an AutoEq Parametric EQ .txt profile").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_title("Import AutoEq Parametric EQ (.txt)")
+                        .add_filter("AutoEq profile", &["txt"])
+                        .pick_file()
+                {
+                    match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| eq::parse_autoeq_txt(&s)) {
+                        Ok(profile) => {
+                            app.eq_gains = profile.to_graphic_gains();
+                            app.eq_on = true;
+                            app.set_eq();
+                            app.save_current_device_eq();
+                            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("profile");
+                            app.toast(format!("Imported AutoEq profile: {name}"));
+                        }
+                        Err(e) => {
+                            app.toast(format!("AutoEq import failed: {e}"));
+                        }
+                    }
+                }
             });
             if filter_show(ui, "Equalizer bands bass mids treble frequency slider") {
                 divider(ui);
@@ -1766,6 +1786,23 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             setting_row(ui, "Beat-reactive lighting", Some("Pulse keyboard and peripheral brightness in sync with audio loudness (rate-limited for hardware safety)."), |ui| {
                 if toggle(ui, &mut beat_rgb, "Beat-reactive lighting").changed() {
                     crate::lighting::set_beat_reactive(beat_rgb);
+                }
+            });
+            let wled_id = egui::Id::unique("wled_target_addr");
+            let mut wled_addr = ui.data_mut(|d| d.get_temp::<String>(wled_id).unwrap_or_default());
+            setting_row(ui, "WLED room sync (UDP DRGB)", Some("Stream album-art colors to a WLED controller on your LAN (e.g. 192.168.1.50:21324)."), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut wled_addr).desired_width(170.0).hint_text("192.168.1.50:21324"));
+                ui.data_mut(|d| d.insert_temp(wled_id, wled_addr.clone()));
+                if pill(ui, "Send Color", None, false).clicked() {
+                    let target = wled_addr.trim();
+                    if !target.is_empty() {
+                        let c = app.accent_color();
+                        let rgb = crate::lighting::boost_color(c);
+                        match crate::lighting::send_wled_rgb(target, rgb, 60) {
+                            Ok(()) => app.toast(format!("Sent WLED frame to {target}")),
+                            Err(e) => app.toast(format!("WLED error: {e}")),
+                        }
+                    }
                 }
             });
         }

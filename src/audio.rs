@@ -1080,6 +1080,22 @@ impl LockFreeSink {
         Ok((Self { _stream: Some(stream), stop, feeder: Some(feeder), render: None }, dev_rate, buffer_ms as u32))
     }
 
+    /// Candidate DAC sample rates for WASAPI Exclusive negotiation, trying `preferred`
+    /// first so playback avoids resampling whenever the device supports the source rate.
+    #[cfg(any(target_os = "windows", test))]
+    fn exclusive_rate_candidates(preferred: u32) -> Vec<u32> {
+        let mut rates = Vec::with_capacity(7);
+        if preferred >= 8_000 {
+            rates.push(preferred);
+        }
+        for r in [48_000u32, 44_100, 96_000, 88_200, 192_000, 176_400] {
+            if !rates.contains(&r) {
+                rates.push(r);
+            }
+        }
+        rates
+    }
+
     #[cfg(target_os = "windows")]
     fn open_wasapi_exclusive(bridge: Bridge, status: Arc<AudioStatus>) -> Result<ExclusiveOpen, String> {
         use windows::Win32::Media::Audio::{
@@ -1128,29 +1144,39 @@ impl LockFreeSink {
                     let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|e| e.to_string())?;
                     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(|e| e.to_string())?;
 
-                    let make_fmt = |float: bool| -> WAVEFORMATEX {
+                    let make_fmt = |rate: u32, float: bool| -> WAVEFORMATEX {
                         let bits = if float { 32u16 } else { 16u16 };
                         let block_align = bridge_channels * (bits / 8);
                         WAVEFORMATEX {
                             wFormatTag: if float { WAVE_FORMAT_IEEE_FLOAT } else { WAVE_FORMAT_PCM },
                             nChannels: bridge_channels,
-                            nSamplesPerSec: bridge_rate,
-                            nAvgBytesPerSec: bridge_rate * block_align as u32,
+                            nSamplesPerSec: rate,
+                            nAvgBytesPerSec: rate * block_align as u32,
                             nBlockAlign: block_align,
                             wBitsPerSample: bits,
                             cbSize: 0,
                         }
                     };
 
-                    let fmt_f32 = make_fmt(true);
-                    let fmt_i16 = make_fmt(false);
-                    let (fmt, is_float) = if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt_f32, None) }.is_ok() {
-                        (fmt_f32, true)
-                    } else if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt_i16, None) }.is_ok() {
-                        (fmt_i16, false)
-                    } else {
+                    let mut negotiated = None;
+                    for rate in Self::exclusive_rate_candidates(bridge_rate) {
+                        let fmt_f32 = make_fmt(rate, true);
+                        let fmt_i16 = make_fmt(rate, false);
+                        if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt_f32, None) }.is_ok() {
+                            negotiated = Some((fmt_f32, true, rate));
+                            break;
+                        }
+                        if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt_i16, None) }.is_ok() {
+                            negotiated = Some((fmt_i16, false, rate));
+                            break;
+                        }
+                    }
+                    let Some((fmt, is_float, active_rate)) = negotiated else {
                         return Err(format!("device rejected exclusive {bridge_rate}Hz/{bridge_channels}ch"));
                     };
+                    if active_rate != bridge_rate {
+                        log::info!("wasapi exclusive: preferred {bridge_rate}Hz unsupported, using {active_rate}Hz");
+                    }
 
                     let mut default_period = 0i64;
                     let mut min_period = 0i64;
@@ -2530,5 +2556,16 @@ mod tests {
         assert!((audio.volume() - 0.5).abs() < 1e-6);
         audio.set_log_volume(false);
         assert!((audio.volume() - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn exclusive_sample_rate_prefers_source_and_dedups() {
+        let r96 = LockFreeSink::exclusive_rate_candidates(96_000);
+        assert_eq!(r96[0], 96_000);
+        assert_eq!(r96.iter().filter(|&&r| r == 96_000).count(), 1);
+        assert!(r96.contains(&48_000) && r96.contains(&44_100));
+
+        let r_low = LockFreeSink::exclusive_rate_candidates(0);
+        assert_eq!(r_low[0], 48_000);
     }
 }
