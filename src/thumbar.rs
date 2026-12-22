@@ -306,8 +306,12 @@ mod imp {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, new_style as isize);
             }
 
-            if first_time {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let layered_missing = (ex_style & WS_EX_LAYERED.0) == 0;
+            if first_time || layered_missing {
                 apply_transparent_overlay(hwnd);
+            }
+            if first_time {
                 let corner = DWMWCP_DONOTROUND.0;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
