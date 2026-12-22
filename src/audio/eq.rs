@@ -487,7 +487,7 @@ impl EqParams {
         self.on.store(on, Ordering::Relaxed);
         let mut sliders = *gains;
         for g in &mut sliders {
-            *g = g.clamp(-MAX_DB, MAX_DB);
+            *g = if g.is_finite() { g.clamp(-MAX_DB, MAX_DB) } else { 0.0 };
         }
         for (a, g) in self.gains.iter().zip(&sliders) {
             a.store(g.to_bits(), Ordering::Relaxed);

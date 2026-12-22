@@ -238,12 +238,39 @@ mod file {
         dir.join(format!("{safe}.secret"))
     }
 
+    #[cfg(target_os = "macos")]
+    fn macos_platform_uuid() -> Option<String> {
+        let out = std::process::Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines().find_map(|line| {
+            let (_, rest) = line.split_once("\"IOPlatformUUID\"")?;
+            let (_, val) = rest.split_once('=')?;
+            let uuid = val.trim().trim_matches('"').trim();
+            (!uuid.is_empty()).then(|| uuid.to_owned())
+        })
+    }
+
     fn machine_fallback_key() -> [u8; 32] {
-        let machine_id = std::fs::read_to_string("/etc/machine-id")
-            .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|_| {
+        #[cfg(target_os = "macos")]
+        let platform_id = macos_platform_uuid();
+        #[cfg(not(target_os = "macos"))]
+        let platform_id: Option<String> = None;
+
+        let machine_id = platform_id
+            .or_else(|| {
+                std::fs::read_to_string("/etc/machine-id")
+                    .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| {
                 std::env::var("HOSTNAME")
                     .or_else(|_| std::env::var("USER"))
                     .unwrap_or_default()

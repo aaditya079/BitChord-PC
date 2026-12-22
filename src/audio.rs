@@ -1138,7 +1138,16 @@ impl LockFreeSink {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
                 }
 
-                let init_client = || -> Result<(IAudioClient, IAudioRenderClient, windows::Win32::Foundation::HANDLE, u32, bool, u32), String> {
+                struct ExclusiveInit {
+                    client: IAudioClient,
+                    render_client: IAudioRenderClient,
+                    event: windows::Win32::Foundation::HANDLE,
+                    buf_frames: u32,
+                    is_float: bool,
+                    active_rate: u32,
+                    buf_ms: u32,
+                }
+                let init_client = || -> Result<ExclusiveInit, String> {
                     let enumerator: IMMDeviceEnumerator =
                         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(|e| e.to_string())?;
                     let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|e| e.to_string())?;
@@ -1196,7 +1205,7 @@ impl LockFreeSink {
                     let (client, buf_frames) = if let Err(e) = hr {
                         if e.code().0 == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
                             let aligned_frames = unsafe { client.GetBufferSize() }.map_err(|e| e.to_string())?;
-                            let aligned_period = ((aligned_frames as f64 * 10_000_000.0) / bridge_rate as f64).round() as i64;
+                            let aligned_period = ((aligned_frames as f64 * 10_000_000.0) / active_rate as f64).round() as i64;
                             let client2: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(|e| e.to_string())?;
                             unsafe {
                                 client2.Initialize(
@@ -1235,13 +1244,13 @@ impl LockFreeSink {
                         unsafe { let _ = windows::Win32::Foundation::CloseHandle(event); }
                         return Err(e.to_string());
                     }
-                    let buf_ms = (buf_frames as u64 * 1000 / bridge_rate.max(1) as u64) as u32;
-                    Ok((client, render_client, event, buf_frames, is_float, buf_ms))
+                    let buf_ms = (buf_frames as u64 * 1000 / active_rate.max(1) as u64) as u32;
+                    Ok(ExclusiveInit { client, render_client, event, buf_frames, is_float, active_rate, buf_ms })
                 };
 
-                let (client, render_client, event, buf_frames, is_float, _buf_ms) = match init_client() {
+                let ExclusiveInit { client, render_client, event, buf_frames, is_float, .. } = match init_client() {
                     Ok(v) => {
-                        let _ = ready_tx.send(Ok((bridge_rate, v.5)));
+                        let _ = ready_tx.send(Ok((v.active_rate, v.buf_ms)));
                         v
                     }
                     Err(e) => {
