@@ -16,7 +16,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
         return;
     };
 
-    let (current_line, next_line, wait_ms) = active_lines(app);
+    let (current_line, next_line, pos_ms, wait_ms) = active_lines(app);
     let accent = app.accent_color();
     let locked = app.desktop_lyrics_locked;
     let playing = app.playing();
@@ -123,7 +123,8 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 }
 
                 let main_text = current_line
-                    .as_deref()
+                    .as_ref()
+                    .map(|l| l.text.as_str())
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
@@ -149,7 +150,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                     ui.data_mut(|d| d.insert_temp(state_id, (prev_id, changed_at)));
                     changed_at
                 };
-                let raw_t = ((now - changed_at) as f32 / 0.26).clamp(0.0, 1.0);
+                let raw_t = ((now - changed_at) as f32 / 0.24).clamp(0.0, 1.0);
                 let fade = 1.0 - (1.0 - raw_t).powi(3);
                 if raw_t < 1.0 {
                     ui.ctx().request_repaint();
@@ -157,78 +158,88 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 }
                 let lift = (1.0 - fade) * 8.0;
 
-                let primary_px = (r.height() * 0.25).clamp(15.0, 44.0);
-                let sub_px = (r.height() * 0.16).clamp(11.0, 26.0);
+                let primary_px = (r.height() * 0.28).clamp(16.0, 48.0);
+                let sub_px = (r.height() * 0.17).clamp(11.0, 28.0);
                 let max_w = (r.width() - 64.0).max(120.0);
 
                 let has_next = next_line.as_deref().is_some_and(|s| !s.is_empty());
-                let primary_y = if has_next { r.center().y - sub_px * 0.78 } else { r.center().y - 3.0 } + lift;
+                let primary_y = if has_next { r.center().y - sub_px * 0.72 } else { r.center().y } + lift;
 
-                // Multi-layer soft text shadow + ambient accent glow behind the active lyric.
-                let primary_galley = widgets::galley(ui, &main_text, FontId::proportional(primary_px), Color32::WHITE, max_w);
-                let p_pos = pos2(r.center().x - primary_galley.size().x / 2.0, primary_y - primary_galley.size().y / 2.0);
-                let deep_shadow = widgets::galley(
-                    ui,
-                    &main_text,
-                    FontId::proportional(primary_px),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, (195.0 * fade) as u8),
-                    max_w,
-                );
-                let soft_shadow = widgets::galley(
-                    ui,
-                    &main_text,
-                    FontId::proportional(primary_px),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, (135.0 * fade) as u8),
-                    max_w,
-                );
-                let glow_galley = widgets::galley(
-                    ui,
-                    &main_text,
-                    FontId::proportional(primary_px),
-                    theme::with_alpha(accent, 0.42 * fade),
-                    max_w,
-                );
-                ui.painter().galley(p_pos + vec2(0.0, 2.5), deep_shadow, Color32::TRANSPARENT);
-                ui.painter().galley(p_pos + vec2(0.0, 1.0), soft_shadow, Color32::TRANSPARENT);
-                ui.painter().galley(p_pos, glow_galley, Color32::TRANSPARENT);
-                ui.painter().galley(p_pos, primary_galley.clone(), Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * fade) as u8));
+                // Bold karaoke typography with word-by-word / syllable sweep and soft white bloom glow,
+                // matching the main player's lyric sweep effect (no underline bar).
+                let font = FontId::proportional(primary_px);
+                let unsung_col = Color32::from_rgba_unmultiplied(220, 224, 232, (132.0 * fade) as u8);
+                let sung_col = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * fade) as u8);
+                let glow_col = Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * fade) as u8);
+                let shadow_deep = Color32::from_rgba_unmultiplied(0, 0, 0, (210.0 * fade) as u8);
+                let shadow_soft = Color32::from_rgba_unmultiplied(0, 0, 0, (145.0 * fade) as u8);
 
-                // Subtle animated accent underline / breathing aura + shimmer beneath the active line.
-                let pulse = if playing { 0.5 + 0.5 * (now * 2.4).sin() as f32 } else { 0.35 };
-                let bar_w = (primary_galley.size().x * 0.55).clamp(36.0, max_w * 0.7) * (0.5 + 0.5 * fade);
-                let bar_y = p_pos.y + primary_galley.size().y + 3.0;
-                let bar_l = pos2(r.center().x - bar_w * 0.5, bar_y);
-                let bar_r = pos2(r.center().x + bar_w * 0.5, bar_y);
-                ui.painter().line_segment(
-                    [bar_l, bar_r],
-                    Stroke::new(4.0, theme::with_alpha(accent, (0.16 + 0.14 * pulse) * fade)),
+                let base_galley = widgets::galley(ui, &main_text, font.clone(), unsung_col, max_w);
+                let p_pos = pos2(
+                    r.center().x - base_galley.size().x / 2.0,
+                    primary_y - base_galley.size().y / 2.0,
                 );
-                ui.painter().line_segment(
-                    [bar_l, bar_r],
-                    Stroke::new(1.5, theme::with_alpha(accent, (0.62 + 0.28 * pulse) * fade)),
-                );
-                if playing && bar_w > 24.0 {
-                    let phase = ((now * 0.55) % 1.0) as f32;
-                    let sx = bar_l.x + phase * bar_w;
-                    let seg = (bar_w * 0.18).min(24.0);
-                    let sl = pos2((sx - seg * 0.5).max(bar_l.x), bar_y);
-                    let sr = pos2((sx + seg * 0.5).min(bar_r.x), bar_y);
-                    if sr.x > sl.x {
-                        ui.painter().line_segment(
-                            [sl, sr],
-                            Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 255, 255, (190.0 * fade) as u8)),
+                let deep_sh = widgets::galley(ui, &main_text, font.clone(), shadow_deep, max_w);
+                let soft_sh = widgets::galley(ui, &main_text, font.clone(), shadow_soft, max_w);
+                ui.painter().galley(p_pos + vec2(0.0, 2.5), deep_sh, Color32::TRANSPARENT);
+                ui.painter().galley(p_pos + vec2(0.0, 1.0), soft_sh, Color32::TRANSPARENT);
+
+                let progress = current_line
+                    .as_ref()
+                    .map_or(1.0, |l| karaoke_progress(l, pos_ms));
+                if progress >= 0.999 {
+                    let glow_g = widgets::galley(ui, &main_text, font.clone(), glow_col, max_w);
+                    for off in [vec2(-1.2, 0.0), vec2(1.2, 0.0), vec2(0.0, -1.2), vec2(0.0, 1.2)] {
+                        ui.painter().galley(p_pos + off, glow_g.clone(), Color32::TRANSPARENT);
+                    }
+                    let full_g = widgets::galley(ui, &main_text, font.clone(), sung_col, max_w);
+                    ui.painter().galley(p_pos, full_g, Color32::TRANSPARENT);
+                } else {
+                    // Draw unsung dimmed base line first.
+                    ui.painter().galley(p_pos, base_galley.clone(), Color32::TRANSPARENT);
+                    let line_w = base_galley.size().x;
+                    let line_h = base_galley.size().y;
+                    let sweep_x = p_pos.x + (line_w * progress.clamp(0.0, 1.0));
+                    if sweep_x > p_pos.x + 0.5 {
+                        // Clip sung white text + soft glow strictly to the progress swept so far.
+                        let clip = Rect::from_min_max(
+                            pos2(p_pos.x - 4.0, p_pos.y - 4.0),
+                            pos2(sweep_x, p_pos.y + line_h + 4.0),
                         );
+                        let p = ui.painter().with_clip_rect(clip);
+                        let glow_g = widgets::galley(ui, &main_text, font.clone(), glow_col, max_w);
+                        for off in [vec2(-1.4, 0.0), vec2(1.4, 0.0), vec2(0.0, -1.4), vec2(0.0, 1.4)] {
+                            p.galley(p_pos + off, glow_g.clone(), Color32::TRANSPARENT);
+                        }
+                        let sung_g = widgets::galley(ui, &main_text, font.clone(), sung_col, max_w);
+                        p.galley(p_pos, sung_g, Color32::TRANSPARENT);
+                    }
+                    // Extra soft leading-edge white bloom on the currently sung letters.
+                    let edge_col = Color32::from_rgba_unmultiplied(255, 255, 255, (115.0 * fade) as u8);
+                    let edge_clip = Rect::from_min_max(
+                        pos2((sweep_x - 22.0).max(p_pos.x - 4.0), p_pos.y - 4.0),
+                        pos2((sweep_x + 4.0).min(p_pos.x + line_w + 4.0), p_pos.y + line_h + 4.0),
+                    );
+                    if edge_clip.width() > 1.0 {
+                        let ep = ui.painter().with_clip_rect(edge_clip);
+                        let edge_g = widgets::galley(ui, &main_text, font.clone(), edge_col, max_w);
+                        for off in [vec2(-1.8, 0.0), vec2(1.8, 0.0), vec2(0.0, -1.8), vec2(0.0, 1.8)] {
+                            ep.galley(p_pos + off, edge_g.clone(), Color32::TRANSPARENT);
+                        }
                     }
                 }
 
                 if let Some(next) = next_line.as_deref().filter(|s| !s.is_empty()) {
-                    let sub_col = Color32::from_rgba_unmultiplied(228, 232, 242, (180.0 * fade) as u8);
-                    let sub_shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (160.0 * fade) as u8);
+                    let sub_col = Color32::from_rgba_unmultiplied(220, 224, 232, (118.0 * fade) as u8);
+                    let sub_shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (175.0 * fade) as u8);
                     let sub_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_col, max_w);
                     let sub_sh_galley = widgets::galley(ui, next, FontId::proportional(sub_px), sub_shadow, max_w);
-                    let s_pos = pos2(r.center().x - sub_galley.size().x / 2.0, r.center().y + primary_px * 0.78 + lift * 0.5 - sub_galley.size().y / 2.0);
+                    let s_pos = pos2(
+                        r.center().x - sub_galley.size().x / 2.0,
+                        r.center().y + primary_px * 0.72 + lift * 0.5 - sub_galley.size().y / 2.0,
+                    );
                     ui.painter().galley(s_pos + vec2(0.0, 1.5), sub_sh_galley, Color32::TRANSPARENT);
-                    ui.painter().galley(s_pos, sub_galley, sub_col);
+                    ui.painter().galley(s_pos, sub_galley, Color32::TRANSPARENT);
                 }
 
                 // Custom vector Lock & Close pills + resize indicator on hover when unlocked.
@@ -242,7 +253,7 @@ pub(super) fn draw(app: &mut App, ctx: &egui::Context) {
                 }
             });
         if playing {
-            let step = wait_ms.map_or(33, |ms| ms.min(33));
+            let step = wait_ms.map_or(16, |ms| ms.min(16));
             let dur = std::time::Duration::from_millis(step);
             vctx.request_repaint_after(dur);
             ctx.request_repaint_after(dur);
@@ -295,15 +306,51 @@ fn draw_close_pill(painter: &egui::Painter, c: Pos2, hover_t: f32, active: bool)
     painter.line_segment([c + vec2(-3.8, 3.8), c + vec2(3.8, -3.8)], stroke);
 }
 
-fn active_lines(app: &App) -> (Option<String>, Option<String>, Option<u64>) {
+struct ActiveLine {
+    text: String,
+    start: i32,
+    dur: i32,
+    parts: Vec<crate::lyrics::Part>,
+}
+
+/// Computes normalized 0.0..=1.0 karaoke sweep progress across `line` at `pos_ms`.
+fn karaoke_progress(line: &ActiveLine, pos_ms: i32) -> f32 {
+    let main_parts: Vec<&crate::lyrics::Part> = line.parts.iter().filter(|p| !p.bg && !p.text.is_empty()).collect();
+    if !main_parts.is_empty() {
+        let total_chars: usize = main_parts.iter().map(|p| p.text.chars().count()).sum();
+        if total_chars > 0 {
+            let mut done = 0.0f32;
+            for p in main_parts {
+                let len = p.text.chars().count() as f32;
+                if pos_ms >= p.start + p.dur.max(1) {
+                    done += len;
+                } else if pos_ms > p.start {
+                    let t = (pos_ms - p.start) as f32 / p.dur.max(1) as f32;
+                    done += len * t.clamp(0.0, 1.0);
+                    break;
+                } else {
+                    break;
+                }
+            }
+            return (done / total_chars as f32).clamp(0.0, 1.0);
+        }
+    }
+    if line.dur > 0 {
+        ((pos_ms - line.start) as f32 / line.dur as f32).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+fn active_lines(app: &App) -> (Option<ActiveLine>, Option<String>, i32, Option<u64>) {
     let Some((id, set)) = &app.lyrics else {
-        return (None, None, None);
+        return (None, None, 0, None);
     };
     let Some(lyrics) = app.lyric_prefs.choose(id, set).and_then(|p| set.get(p)) else {
-        return (None, None, None);
+        return (None, None, 0, None);
     };
     if lyrics.sync == crate::lyrics::Sync::None {
-        return (None, None, None);
+        return (None, None, 0, None);
     }
     let offset = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     let pos_ms = ((app.audio.status.position().as_secs_f64() + offset) * 1000.0).round().max(0.0) as i32;
@@ -316,12 +363,18 @@ fn active_lines(app: &App) -> (Option<String>, Option<String>, Option<u64>) {
     let Some(i) = idx else {
         let first = lyrics.lines.iter().find(|l| !l.instrumental && !l.text.trim().is_empty());
         let wait = first.map(|l| (l.start - pos_ms).clamp(50, 2000) as u64);
-        return (None, first.map(|l| l.text.trim().to_owned()), wait);
+        return (None, first.map(|l| l.text.trim().to_owned()), pos_ms, wait);
     };
-    let cur = Some(lyrics.lines[i].text.trim().to_owned());
+    let line = &lyrics.lines[i];
+    let cur = Some(ActiveLine {
+        text: line.text.trim().to_owned(),
+        start: line.start,
+        dur: line.dur,
+        parts: line.parts.clone(),
+    });
     let next_row = lyrics.lines[(i + 1)..]
         .iter()
         .find(|l| !l.instrumental && !l.text.trim().is_empty());
     let wait = next_row.map(|l| (l.start - pos_ms).clamp(50, 2000) as u64);
-    (cur, next_row.map(|l| l.text.trim().to_owned()), wait)
+    (cur, next_row.map(|l| l.text.trim().to_owned()), pos_ms, wait)
 }
