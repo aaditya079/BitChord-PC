@@ -1,7 +1,7 @@
 cask "bitchord-pc" do
   arch arm: "aarch64", intel: "x86_64"
 
-  version "2.7.5"
+  version "2.7.6"
   sha256 arm:   "9cc8e1208047f0d28ad47f8aa857380b4c233a60e00f4e51da058139418ce299",
          intel: "ee7b2a0a38b54a8dd1795aab2d86183c767cc167f435d3dd93742224e73a2bdf"
 
