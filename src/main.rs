@@ -8,6 +8,7 @@ mod fullscreen;
 mod hls;
 mod proxy;
 mod renderer;
+mod smart_router;
 mod art;
 mod audio;
 mod backend;

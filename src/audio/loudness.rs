@@ -21,6 +21,34 @@ pub fn lufs_to_gain_db(measured_lufs: f32, target_lufs: f32) -> Option<f32> {
     Some((target_lufs - measured_lufs).clamp(-15.0, 12.0))
 }
 
+/// Computes the sample peak level in dBFS over finite values in `samples`.
+/// Returns `None` if `samples` is empty, all non-finite, or silent.
+pub fn true_peak_db(samples: &[f32]) -> Option<f32> {
+    let peak = samples
+        .iter()
+        .copied()
+        .filter(|s| s.is_finite())
+        .map(f32::abs)
+        .fold(0.0f32, f32::max);
+    (peak > 1e-12).then_some(20.0 * peak.log10())
+}
+
+/// Computes a loudness-normalization gain in dB that targets `target_lufs` without
+/// allowing `peak_db + gain` to exceed `ceiling_db` (e.g. `-1.0` dBTP).
+pub fn normalized_gain_db(
+    measured_lufs: f32,
+    target_lufs: f32,
+    peak_db: f32,
+    ceiling_db: f32,
+) -> Option<f32> {
+    if !target_lufs.is_finite() || !peak_db.is_finite() || !ceiling_db.is_finite() {
+        return None;
+    }
+    let target_gain = lufs_to_gain_db(measured_lufs, target_lufs)?;
+    let headroom = ceiling_db - peak_db;
+    Some(target_gain.min(headroom))
+}
+
 #[derive(Clone, Copy)]
 struct Biquad {
     b0: f64,
@@ -162,5 +190,27 @@ mod tests {
         let lufs = measure_lufs(&samples, sr as u32, 2).unwrap();
         // Stereo 1 kHz sine at 0.25 amp is ~ -12.0 dBFS + K-weight (~ +0.6 dB) -> ~ -11.5 LUFS
         assert!((-16.0..=-8.0).contains(&lufs), "unexpected LUFS: {lufs}");
+    }
+
+    #[test]
+    fn computes_true_peak_db_and_handles_edge_cases() {
+        assert_eq!(true_peak_db(&[]), None);
+        assert_eq!(true_peak_db(&[0.0, -0.0]), None);
+        assert_eq!(true_peak_db(&[f32::NAN, f32::INFINITY]), None);
+        assert!((true_peak_db(&[0.0, -1.0, 0.25]).unwrap() - 0.0).abs() < 1e-4);
+        assert!((true_peak_db(&[0.5, f32::NAN, -0.2]).unwrap() - (-6.0206)).abs() < 0.01);
+    }
+
+    #[test]
+    fn normalized_gain_respects_ceiling() {
+        // Plenty of headroom: uses target LUFS gain (+6 dB).
+        assert!((normalized_gain_db(-20.0, -14.0, -10.0, -1.0).unwrap() - 6.0).abs() < 1e-4);
+        // Tight headroom: capped at ceiling - peak = -1.0 - (-3.0) = +2.0 dB.
+        assert!((normalized_gain_db(-20.0, -14.0, -3.0, -1.0).unwrap() - 2.0).abs() < 1e-4);
+        // Peak already above ceiling: pulls gain down to prevent clipping.
+        assert!((normalized_gain_db(-14.0, -14.0, 0.5, -1.0).unwrap() - (-1.5)).abs() < 1e-4);
+        // Invalid inputs return None.
+        assert_eq!(normalized_gain_db(f32::NAN, -14.0, -3.0, -1.0), None);
+        assert_eq!(normalized_gain_db(-14.0, -14.0, f32::INFINITY, -1.0), None);
     }
 }

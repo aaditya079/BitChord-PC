@@ -9,7 +9,109 @@
 
 use std::path::Path;
 
+#[cfg(any(not(windows), test))]
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+#[cfg(any(not(windows), test))]
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+#[cfg(any(not(windows), test))]
+use hkdf::Hkdf;
+#[cfg(any(not(windows), test))]
+use sha2::{Digest, Sha256};
+
 const SERVICE: &str = "ytm-rs";
+
+#[cfg(any(not(windows), test))]
+const FALLBACK_MAGIC: &[u8; 4] = b"BCV1";
+#[cfg(any(not(windows), test))]
+const FALLBACK_NONCE_LEN: usize = 12;
+#[cfg(any(not(windows), test))]
+const FALLBACK_TAG_LEN: usize = 16;
+#[cfg(any(not(windows), test))]
+const FALLBACK_HEADER_LEN: usize = FALLBACK_MAGIC.len() + FALLBACK_NONCE_LEN;
+#[cfg(any(not(windows), test))]
+const FALLBACK_HKDF_SALT: &[u8] = b"bitchord-vault-fallback/v1/salt";
+#[cfg(any(not(windows), test))]
+const FALLBACK_HKDF_INFO: &[u8] = b"bitchord-vault-fallback/v1/key";
+
+/// Fill a 12-byte GCM nonce from the OS CSPRNG. Fails closed (`None`) if unavailable.
+#[cfg(any(not(windows), test))]
+fn fill_fallback_nonce() -> Option<[u8; FALLBACK_NONCE_LEN]> {
+    let mut nonce = [0u8; FALLBACK_NONCE_LEN];
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+        if unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok() {
+            return Some(nonce);
+        }
+        None
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut f = std::fs::File::open("/dev/urandom").ok()?;
+        f.read_exact(&mut nonce).ok()?;
+        Some(nonce)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = &mut nonce;
+        None
+    }
+}
+
+/// Derive a 256-bit at-rest fallback key from machine identity and user ID via SHA-256 + HKDF.
+#[cfg(any(not(windows), test))]
+pub fn derive_fallback_key(machine_id: &str, uid: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update((machine_id.len() as u64).to_be_bytes());
+    hasher.update(machine_id.as_bytes());
+    hasher.update((uid.len() as u64).to_be_bytes());
+    hasher.update(uid.as_bytes());
+    let ikm = hasher.finalize();
+
+    let hk = Hkdf::<Sha256>::new(Some(FALLBACK_HKDF_SALT), &ikm);
+    let mut out = [0u8; 32];
+    if hk.expand(FALLBACK_HKDF_INFO, &mut out).is_err() {
+        return [0u8; 32];
+    }
+    out
+}
+
+/// Encrypt a fallback secret with AES-256-GCM: `b"BCV1"` + 12-byte random nonce + ciphertext.
+#[cfg(any(not(windows), test))]
+pub fn seal_fallback(key: &[u8; 32], plaintext: &[u8]) -> Option<Vec<u8>> {
+    let nonce_bytes = fill_fallback_nonce()?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let payload = Payload {
+        msg: plaintext,
+        aad: FALLBACK_MAGIC,
+    };
+    let ciphertext = cipher.encrypt(Nonce::from_slice(&nonce_bytes), payload).ok()?;
+    let mut out = Vec::with_capacity(FALLBACK_HEADER_LEN + ciphertext.len());
+    out.extend_from_slice(FALLBACK_MAGIC);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Some(out)
+}
+
+/// Decrypt a `b"BCV1"`-framed AES-256-GCM fallback secret.
+#[cfg(any(not(windows), test))]
+pub fn open_fallback(key: &[u8; 32], data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < FALLBACK_HEADER_LEN + FALLBACK_TAG_LEN {
+        return None;
+    }
+    if !data.starts_with(FALLBACK_MAGIC) {
+        return None;
+    }
+    let nonce_bytes = &data[FALLBACK_MAGIC.len()..FALLBACK_HEADER_LEN];
+    let ciphertext = &data[FALLBACK_HEADER_LEN..];
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let payload = Payload {
+        msg: ciphertext,
+        aad: FALLBACK_MAGIC,
+    };
+    cipher.decrypt(Nonce::from_slice(nonce_bytes), payload).ok()
+}
 
 /// The credential names for `name`, scoped to the data folder when it isn't the
 /// default one (`YTM_DATA_DIR` dev profiles, tests), so those never share or touch
@@ -129,14 +231,39 @@ mod store {
 mod file {
     use std::path::{Path, PathBuf};
 
-    /// No store here: the secret is a file named after its key, in the data folder.
+    /// No store here: the secret is an AES-256-GCM encrypted file named after its key,
+    /// in the data folder. Legacy plaintext files are still read transparently.
     fn path(key: &str, dir: &Path) -> PathBuf {
         let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         dir.join(format!("{safe}.secret"))
     }
 
+    fn machine_fallback_key() -> [u8; 32] {
+        let machine_id = std::fs::read_to_string("/etc/machine-id")
+            .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|_| {
+                std::env::var("HOSTNAME")
+                    .or_else(|_| std::env::var("USER"))
+                    .unwrap_or_default()
+            });
+        #[cfg(unix)]
+        let uid = unsafe { libc::geteuid() }.to_string();
+        #[cfg(not(unix))]
+        let uid = String::new();
+        super::derive_fallback_key(&machine_id, &uid)
+    }
+
     pub fn get(key: &str, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
         match std::fs::read(path(key, dir)) {
+            Ok(b) if b.starts_with(super::FALLBACK_MAGIC) => {
+                let k = machine_fallback_key();
+                super::open_fallback(&k, &b)
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("failed to decrypt fallback secret"))
+            }
+            // Transparently read legacy plaintext files so existing sessions migrate on next write.
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -146,8 +273,11 @@ mod file {
     pub fn set(key: &str, dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
+        let k = machine_fallback_key();
+        let sealed = super::seal_fallback(&k, secret)
+            .ok_or_else(|| anyhow::anyhow!("failed to encrypt fallback secret"))?;
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path(key, dir))?;
-        Ok(f.write_all(secret)?)
+        Ok(f.write_all(&sealed)?)
     }
 
     pub fn delete(key: &str, dir: &Path) -> anyhow::Result<()> {
@@ -227,6 +357,63 @@ pub fn set(name: &str, data_dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
 pub fn delete(name: &str, data_dir: &Path) {
     if let Err(e) = backend::delete(&key(name, data_dir), data_dir) {
         log::warn!("couldn't delete {name} from the credential store: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn derive_key_is_deterministic_and_domain_separated() {
+        let k1 = derive_fallback_key("machine-a", "1000");
+        let k2 = derive_fallback_key("machine-a", "1000");
+        assert_eq!(k1, k2);
+        assert_ne!(k1, derive_fallback_key("machine-b", "1000"));
+        assert_ne!(k1, derive_fallback_key("machine-a", "1001"));
+        assert_ne!(derive_fallback_key("ab", "c"), derive_fallback_key("a", "bc"));
+    }
+
+    #[test]
+    fn seal_open_round_trip_and_unique_nonces() {
+        let key = derive_fallback_key("test-machine", "42");
+        for len in [0, 1, 16, 256, 4096] {
+            let plain: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let s1 = seal_fallback(&key, &plain).unwrap();
+            let s2 = seal_fallback(&key, &plain).unwrap();
+            assert!(s1.starts_with(b"BCV1"));
+            assert_ne!(s1, s2, "random nonces must produce distinct ciphertexts");
+            assert_eq!(open_fallback(&key, &s1).unwrap(), plain);
+            assert_eq!(open_fallback(&key, &s2).unwrap(), plain);
+        }
+    }
+
+    #[test]
+    fn open_rejects_tamper_wrong_key_and_truncation() {
+        let key = derive_fallback_key("test-machine", "42");
+        let wrong = derive_fallback_key("other-machine", "42");
+        let sealed = seal_fallback(&key, b"super-secret-cookie").unwrap();
+
+        assert!(open_fallback(&wrong, &sealed).is_none());
+        assert!(open_fallback(&key, &[]).is_none());
+        assert!(open_fallback(&key, b"BCV1").is_none());
+        assert!(open_fallback(&key, &sealed[..sealed.len() - 1]).is_none());
+
+        // Flip header byte.
+        let mut bad_hdr = sealed.clone();
+        bad_hdr[3] ^= 1;
+        assert!(open_fallback(&key, &bad_hdr).is_none());
+
+        // Flip nonce byte.
+        let mut bad_nonce = sealed.clone();
+        bad_nonce[6] ^= 0x80;
+        assert!(open_fallback(&key, &bad_nonce).is_none());
+
+        // Flip ciphertext/tag byte.
+        let mut bad_ct = sealed.clone();
+        let last = bad_ct.len() - 1;
+        bad_ct[last] ^= 0x01;
+        assert!(open_fallback(&key, &bad_ct).is_none());
     }
 }
 

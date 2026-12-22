@@ -34,6 +34,221 @@ pub fn preset_name(gains: &Gains) -> Option<&'static str> {
     PRESETS.iter().find(|(_, g)| g == gains).map(|(n, _)| *n)
 }
 
+/// Parametric filter kind supported by AutoEq `.txt` profiles.
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FilterKind {
+    Peaking,
+    LowShelf,
+    HighShelf,
+}
+
+/// A single enabled filter line from an AutoEq Parametric EQ profile.
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct AutoEqFilter {
+    pub kind: FilterKind,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+/// Parsed AutoEq Parametric EQ `.txt` profile.
+#[allow(dead_code)]
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct AutoEqProfile {
+    pub preamp_db: f32,
+    pub filters: Vec<AutoEqFilter>,
+}
+
+#[allow(dead_code)]
+impl AutoEqProfile {
+    /// Evaluates the cascaded filter stack at each of the 10 `BANDS` centres (at 48 kHz)
+    /// and returns graphic EQ gains clamped to `-MAX_DB..=MAX_DB`.
+    pub fn to_graphic_gains(&self) -> Gains {
+        const RATE: f64 = 48_000.0;
+        let coefs: Vec<Coefs> = self.filters.iter().map(|&f| param_coefs(f, RATE)).collect();
+        std::array::from_fn(|i| {
+            let p = phi(BANDS[i] as f64, RATE);
+            let power = coefs.iter().map(|c| c.power(p)).fold(1.0f64, |acc, v| {
+                if v.is_finite() && v > 0.0 { acc * v } else { acc }
+            });
+            let db = if power > 0.0 && power.is_finite() {
+                (10.0 * power.log10()) as f32
+            } else {
+                0.0
+            };
+            db.clamp(-MAX_DB, MAX_DB)
+        })
+    }
+}
+
+/// Parses an AutoEq Parametric EQ `.txt` profile supporting `Preamp: X dB` and
+/// `Filter N: ON|OFF PK|LSC|HSC Fc X Hz Gain X dB Q X` lines.
+#[allow(dead_code)]
+pub fn parse_autoeq_txt(input: &str) -> Result<AutoEqProfile, String> {
+    let mut preamp_db = 0.0f32;
+    let mut filters = Vec::new();
+    let mut saw_entry = false;
+
+    for (idx, raw) in input.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line_no = idx + 1;
+        let Some((head, body)) = line.split_once(':') else {
+            return Err(format!("line {line_no}: expected 'Key: Value'"));
+        };
+        let head = head.trim();
+        let body = body.trim();
+
+        if head.eq_ignore_ascii_case("Preamp") {
+            let num = body
+                .strip_suffix("dB")
+                .or_else(|| body.strip_suffix("db"))
+                .or_else(|| body.strip_suffix("DB"))
+                .unwrap_or(body)
+                .trim();
+            let val: f32 = num
+                .parse()
+                .map_err(|_| format!("line {line_no}: invalid preamp '{body}'"))?;
+            if !val.is_finite() {
+                return Err(format!("line {line_no}: non-finite preamp '{body}'"));
+            }
+            preamp_db = val;
+            saw_entry = true;
+            continue;
+        }
+
+        if head.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("Filter")) {
+            saw_entry = true;
+            let tokens: Vec<&str> = body.split_whitespace().collect();
+            let Some(&state) = tokens.first() else {
+                return Err(format!("line {line_no}: missing filter state"));
+            };
+            if state.eq_ignore_ascii_case("OFF") {
+                continue;
+            }
+            if !state.eq_ignore_ascii_case("ON") {
+                return Err(format!("line {line_no}: invalid filter state '{state}'"));
+            }
+            let Some(&kind_tok) = tokens.get(1) else {
+                return Err(format!("line {line_no}: missing filter type"));
+            };
+            let kind = match kind_tok.to_ascii_uppercase().as_str() {
+                "PK" => FilterKind::Peaking,
+                "LSC" => FilterKind::LowShelf,
+                "HSC" => FilterKind::HighShelf,
+                _ => return Err(format!("line {line_no}: unsupported filter type '{kind_tok}'")),
+            };
+
+            let mut freq_hz = None;
+            let mut gain_db = None;
+            let mut q = None;
+            let mut i = 2;
+            while i < tokens.len() {
+                let key = tokens[i];
+                if key.eq_ignore_ascii_case("Fc") {
+                    let v = tokens
+                        .get(i + 1)
+                        .ok_or_else(|| format!("line {line_no}: missing Fc value"))?
+                        .parse::<f32>()
+                        .map_err(|_| format!("line {line_no}: invalid Fc value"))?;
+                    if !v.is_finite() || v <= 0.0 {
+                        return Err(format!("line {line_no}: Fc must be finite and > 0"));
+                    }
+                    freq_hz = Some(v);
+                    i += if tokens.get(i + 2).is_some_and(|u| u.eq_ignore_ascii_case("Hz")) { 3 } else { 2 };
+                } else if key.eq_ignore_ascii_case("Gain") {
+                    let v = tokens
+                        .get(i + 1)
+                        .ok_or_else(|| format!("line {line_no}: missing Gain value"))?
+                        .parse::<f32>()
+                        .map_err(|_| format!("line {line_no}: invalid Gain value"))?;
+                    if !v.is_finite() {
+                        return Err(format!("line {line_no}: Gain must be finite"));
+                    }
+                    gain_db = Some(v);
+                    i += if tokens.get(i + 2).is_some_and(|u| u.eq_ignore_ascii_case("dB")) { 3 } else { 2 };
+                } else if key.eq_ignore_ascii_case("Q") {
+                    let v = tokens
+                        .get(i + 1)
+                        .ok_or_else(|| format!("line {line_no}: missing Q value"))?
+                        .parse::<f32>()
+                        .map_err(|_| format!("line {line_no}: invalid Q value"))?;
+                    if !v.is_finite() || v <= 0.0 {
+                        return Err(format!("line {line_no}: Q must be finite and > 0"));
+                    }
+                    q = Some(v);
+                    i += 2;
+                } else {
+                    return Err(format!("line {line_no}: unexpected token '{key}'"));
+                }
+            }
+
+            let freq_hz = freq_hz.ok_or_else(|| format!("line {line_no}: missing Fc"))?;
+            let gain_db = gain_db.ok_or_else(|| format!("line {line_no}: missing Gain"))?;
+            let q = q.ok_or_else(|| format!("line {line_no}: missing Q"))?;
+            filters.push(AutoEqFilter { kind, freq_hz, gain_db, q });
+            continue;
+        }
+
+        return Err(format!("line {line_no}: unrecognized directive '{head}'"));
+    }
+
+    if !saw_entry {
+        return Err("AutoEq profile is empty".to_string());
+    }
+    Ok(AutoEqProfile { preamp_db, filters })
+}
+
+/// RBJ Audio EQ Cookbook biquad for a single parametric filter.
+#[allow(dead_code)]
+fn param_coefs(f: AutoEqFilter, rate: f64) -> Coefs {
+    if (f.freq_hz as f64) <= 0.0 || (f.freq_hz as f64) >= rate * 0.49 || f.q <= 0.0 || f.gain_db == 0.0 {
+        return IDENTITY;
+    }
+    let a = 10f64.powf(f.gain_db as f64 / 40.0);
+    let w0 = 2.0 * PI * f.freq_hz as f64 / rate;
+    let (sin, cos) = w0.sin_cos();
+    let alpha = sin / (2.0 * f.q as f64);
+    match f.kind {
+        FilterKind::Peaking => {
+            let a0 = 1.0 + alpha / a;
+            Coefs {
+                b0: (1.0 + alpha * a) / a0,
+                b1: -2.0 * cos / a0,
+                b2: (1.0 - alpha * a) / a0,
+                a1: -2.0 * cos / a0,
+                a2: (1.0 - alpha / a) / a0,
+            }
+        }
+        FilterKind::LowShelf => {
+            let s2 = 2.0 * a.sqrt() * alpha;
+            let a0 = (a + 1.0) + (a - 1.0) * cos + s2;
+            Coefs {
+                b0: a * ((a + 1.0) - (a - 1.0) * cos + s2) / a0,
+                b1: 2.0 * a * ((a - 1.0) - (a + 1.0) * cos) / a0,
+                b2: a * ((a + 1.0) - (a - 1.0) * cos - s2) / a0,
+                a1: -2.0 * ((a - 1.0) + (a + 1.0) * cos) / a0,
+                a2: ((a + 1.0) + (a - 1.0) * cos - s2) / a0,
+            }
+        }
+        FilterKind::HighShelf => {
+            let s2 = 2.0 * a.sqrt() * alpha;
+            let a0 = (a + 1.0) - (a - 1.0) * cos + s2;
+            Coefs {
+                b0: a * ((a + 1.0) + (a - 1.0) * cos + s2) / a0,
+                b1: -2.0 * a * ((a - 1.0) + (a + 1.0) * cos) / a0,
+                b2: a * ((a + 1.0) + (a - 1.0) * cos - s2) / a0,
+                a1: 2.0 * ((a - 1.0) - (a + 1.0) * cos) / a0,
+                a2: ((a + 1.0) - (a - 1.0) * cos - s2) / a0,
+            }
+        }
+    }
+}
+
 /// About 1.4 octaves wide. Neighbours overlap, which `fit` makes up for: wider and the
 /// curve can't zigzag between neighbours, narrower and it ripples between bands. This
 /// keeps the curve within ~0.1 dB of every slider for any setting.
@@ -746,5 +961,63 @@ mod tests {
             e.process((k as f32 * 0.05).sin(), 0);
             assert_eq!(e.process(0.0, 1), 0.0, "{k}");
         }
+    }
+
+    #[test]
+    fn parses_autoeq_txt_and_skips_off_filters() {
+        let sample = "\
+# Example AutoEq profile
+Preamp: -6.2 dB
+Filter 1: ON LSC Fc 105 Hz Gain 4.5 dB Q 0.70
+Filter 2: ON PK Fc 1000 Hz Gain -3.0 dB Q 1.41
+Filter 3: OFF PK Fc 2000 Hz Gain 5.0 dB Q 2.00
+Filter 4: ON HSC Fc 8000 Hz Gain 2.5 dB Q 0.71
+";
+        let profile = parse_autoeq_txt(sample).unwrap();
+        assert!((profile.preamp_db - (-6.2)).abs() < 1e-6);
+        assert_eq!(profile.filters.len(), 3);
+        assert_eq!(profile.filters[0].kind, FilterKind::LowShelf);
+        assert_eq!(profile.filters[1].kind, FilterKind::Peaking);
+        assert_eq!(profile.filters[2].kind, FilterKind::HighShelf);
+        assert!((profile.filters[1].freq_hz - 1000.0).abs() < 1e-4);
+        assert!((profile.filters[1].gain_db - (-3.0)).abs() < 1e-4);
+        assert!((profile.filters[1].q - 1.41).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rejects_invalid_autoeq_inputs() {
+        assert!(parse_autoeq_txt("").is_err());
+        assert!(parse_autoeq_txt("# comment only\n").is_err());
+        assert!(parse_autoeq_txt("Preamp: NaN dB\n").is_err());
+        assert!(parse_autoeq_txt("Filter 1: ON LP Fc 100 Hz Gain 1.0 dB Q 1.0\n").is_err());
+        assert!(parse_autoeq_txt("Filter 1: ON PK Fc 0 Hz Gain 1.0 dB Q 1.0\n").is_err());
+        assert!(parse_autoeq_txt("Filter 1: ON PK Fc 1000 Hz Gain 1.0 dB Q 0.0\n").is_err());
+        assert!(parse_autoeq_txt("Filter 1: MAYBE PK Fc 1000 Hz Gain 1.0 dB Q 1.0\n").is_err());
+    }
+
+    #[test]
+    fn autoeq_maps_to_graphic_gains_and_clamps() {
+        let p = parse_autoeq_txt("Preamp: -4.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6.0 dB Q 1.41\n").unwrap();
+        let gains = p.to_graphic_gains();
+        // Band 5 is 1000 Hz.
+        assert!((gains[5] - 6.0).abs() < 0.2, "1 kHz band: {}", gains[5]);
+        assert!(gains[0].abs() < 0.2, "31.25 Hz band: {}", gains[0]);
+
+        let extreme = parse_autoeq_txt("Filter 1: ON PK Fc 1000 Hz Gain 24.0 dB Q 1.0\n").unwrap();
+        assert_eq!(extreme.to_graphic_gains()[5], MAX_DB);
+
+        let cut = parse_autoeq_txt("Filter 1: ON PK Fc 1000 Hz Gain -24.0 dB Q 1.0\n").unwrap();
+        assert_eq!(cut.to_graphic_gains()[5], -MAX_DB);
+    }
+
+    #[test]
+    fn autoeq_shelves_affect_expected_ends() {
+        let ls = parse_autoeq_txt("Filter 1: ON LSC Fc 120 Hz Gain 6.0 dB Q 0.707\n").unwrap();
+        let lg = ls.to_graphic_gains();
+        assert!(lg[0] > 5.0 && lg[9].abs() < 0.2, "low shelf gains: {lg:?}");
+
+        let hs = parse_autoeq_txt("Filter 1: ON HSC Fc 6000 Hz Gain -6.0 dB Q 0.707\n").unwrap();
+        let hg = hs.to_graphic_gains();
+        assert!(hg[9] < -5.0 && hg[0].abs() < 0.2, "high shelf gains: {hg:?}");
     }
 }

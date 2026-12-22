@@ -485,6 +485,96 @@ pub fn canonical_action(action: &str) -> &str {
     }
 }
 
+// ---------------------------------------------------------------------------
+// NTP-style clock-offset estimator for multi-room PC <-> Phone playback
+// ---------------------------------------------------------------------------
+
+const DEFAULT_CLOCK_SAMPLES: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClockSample {
+    offset_ms: i64,
+    rtt_ms: u64,
+}
+
+/// Pure NTP-style clock-offset estimator keeping the lowest-RTT samples.
+///
+/// Offset represents `remote_time_ms - local_time_ms`, so adding it to a local
+/// timestamp estimates the peer's clock.
+#[derive(Clone, Debug)]
+pub struct ClockSync {
+    max_samples: usize,
+    samples: Vec<ClockSample>,
+}
+
+impl Default for ClockSync {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClockSync {
+    pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_CLOCK_SAMPLES)
+    }
+
+    pub fn with_capacity(max_samples: usize) -> Self {
+        Self {
+            max_samples: max_samples.max(1),
+            samples: Vec::new(),
+        }
+    }
+
+    /// Record a ping/pong exchange:
+    /// - `t0_ms`: local send timestamp
+    /// - `t1_ms`: remote receive/reply timestamp
+    /// - `t2_ms`: local receive timestamp
+    pub fn record(&mut self, t0_ms: u64, t1_ms: u64, t2_ms: u64) {
+        if t2_ms < t0_ms {
+            return;
+        }
+        let rtt_ms = t2_ms - t0_ms;
+        let t0 = t0_ms as i128;
+        let t1 = t1_ms as i128;
+        let t2 = t2_ms as i128;
+        let offset = ((t1 - t0) + (t1 - t2)) / 2;
+        let offset_ms = offset.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        self.samples.push(ClockSample { offset_ms, rtt_ms });
+        self.samples.sort_by_key(|s| s.rtt_ms);
+        self.samples.truncate(self.max_samples);
+    }
+
+    /// Estimated clock offset (`remote - local`) in milliseconds from the lowest-RTT sample.
+    pub fn offset_ms(&self) -> Option<i64> {
+        self.samples.first().map(|s| s.offset_ms)
+    }
+
+    /// Lowest observed round-trip time in milliseconds.
+    pub fn min_rtt_ms(&self) -> Option<u64> {
+        self.samples.first().map(|s| s.rtt_ms)
+    }
+
+    pub fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn local_to_remote(&self, local_ms: u64) -> Option<u64> {
+        let offset = self.offset_ms()? as i128;
+        let rem = (local_ms as i128).saturating_add(offset);
+        Some(rem.clamp(0, u64::MAX as i128) as u64)
+    }
+
+    pub fn remote_to_local(&self, remote_ms: u64) -> Option<u64> {
+        let offset = self.offset_ms()? as i128;
+        let loc = (remote_ms as i128).saturating_sub(offset);
+        Some(loc.clamp(0, u64::MAX as i128) as u64)
+    }
+
+    pub fn reset(&mut self) {
+        self.samples.clear();
+    }
+}
+
 enum Cmd {
     PairDevice(String),
     PairManual(String),
@@ -1543,5 +1633,51 @@ mod tests {
         let pong: serde_json::Value = serde_json::to_value(super::SessionMsg::Pong { at: 42 }).unwrap();
         assert_eq!(pong["t"], "pong");
         assert_eq!(pong["at"], 42);
+    }
+
+    #[test]
+    fn clock_sync_computes_offset_and_keeps_lowest_rtt() {
+        let mut sync = super::ClockSync::with_capacity(3);
+        assert_eq!(sync.offset_ms(), None);
+        assert_eq!(sync.min_rtt_ms(), None);
+        assert_eq!(sync.sample_count(), 0);
+
+        // Remote is +500ms ahead, RTT = 40ms.
+        sync.record(1_000, 1_520, 1_040);
+        assert_eq!(sync.offset_ms(), Some(500));
+        assert_eq!(sync.min_rtt_ms(), Some(40));
+        assert_eq!(sync.local_to_remote(2_000), Some(2_500));
+        assert_eq!(sync.remote_to_local(2_500), Some(2_000));
+
+        // Higher-RTT noisy sample should not replace the lowest-RTT best estimate.
+        sync.record(2_000, 2_900, 2_200);
+        assert_eq!(sync.min_rtt_ms(), Some(40));
+        assert_eq!(sync.offset_ms(), Some(500));
+
+        // Lower-RTT sample (+480ms ahead, RTT = 10ms) becomes the new best estimate.
+        sync.record(3_000, 3_485, 3_010);
+        assert_eq!(sync.min_rtt_ms(), Some(10));
+        assert_eq!(sync.offset_ms(), Some(480));
+
+        // Capacity stays bounded at 3 and evicts the highest-RTT sample.
+        sync.record(4_000, 4_490, 4_020);
+        assert_eq!(sync.sample_count(), 3);
+        assert_eq!(sync.min_rtt_ms(), Some(10));
+
+        // Negative offset (remote behind local by 250ms, RTT = 4ms).
+        sync.record(5_000, 4_752, 5_004);
+        assert_eq!(sync.offset_ms(), Some(-250));
+        assert_eq!(sync.min_rtt_ms(), Some(4));
+        assert_eq!(sync.local_to_remote(1_000), Some(750));
+        assert_eq!(sync.remote_to_local(750), Some(1_000));
+
+        // Invalid sample with t2 < t0 is ignored.
+        sync.record(6_000, 6_000, 5_999);
+        assert_eq!(sync.offset_ms(), Some(-250));
+        assert_eq!(sync.min_rtt_ms(), Some(4));
+
+        sync.reset();
+        assert_eq!(sync.sample_count(), 0);
+        assert_eq!(sync.offset_ms(), None);
     }
 }

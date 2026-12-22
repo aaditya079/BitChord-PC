@@ -330,6 +330,62 @@ fn signature_timestamp(base: &str) -> Option<u32> {
     })
 }
 
+/// Capability declaration for sandboxed QuickJS transform plugins.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginManifest {
+    pub name: String,
+    pub version: String,
+    /// Filesystem access requested by the plugin (denied by `eval_sandboxed_transform`).
+    #[serde(default)]
+    pub allow_fs: bool,
+    /// Network access requested by the plugin (denied by `eval_sandboxed_transform`).
+    #[serde(default)]
+    pub allow_net: bool,
+}
+
+#[allow(dead_code)]
+impl PluginManifest {
+    /// Returns `true` when the plugin requests no filesystem or network capabilities.
+    pub fn is_pure(&self) -> bool {
+        !self.allow_fs && !self.allow_net
+    }
+
+    /// Runs a pure transform script under this manifest, rejecting any manifest that
+    /// requests filesystem or network capabilities.
+    pub fn eval_transform(&self, script: &str, input_json: &str, timeout: Duration) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            self.is_pure(),
+            "plugin '{}' requests disallowed capabilities (fs={}, net={})",
+            self.name,
+            self.allow_fs,
+            self.allow_net
+        );
+        eval_sandboxed_transform(script, input_json, timeout)
+    }
+}
+
+/// Evaluates a pure JS transform script inside an isolated QuickJS runtime with no
+/// filesystem or network globals, capped memory/stack, and a strict interrupt timeout.
+///
+/// The script must define `transform(input)` returning a JSON-serializable value.
+#[allow(dead_code)]
+pub fn eval_sandboxed_transform(script: &str, input_json: &str, timeout: Duration) -> anyhow::Result<String> {
+    let parsed: serde_json::Value = serde_json::from_str(input_json).map_err(|e| anyhow::anyhow!("invalid input JSON: {e}"))?;
+    let safe_input = serde_json::to_string(&parsed)?;
+
+    let rt = Runtime::new()?;
+    rt.set_max_stack_size(1 << 20);
+    rt.set_memory_limit(16 << 20);
+    install_timeout(&rt, Arc::new(Mutex::new(Some(Instant::now() + timeout))));
+
+    let ctx = Context::full(&rt)?;
+    let wrapped = format!(
+        "(function() {{\n\"use strict\";\nconst __input = {safe_input};\n{script}\nif (typeof transform !== \"function\") {{ throw new TypeError(\"plugin script must define transform(input)\"); }}\nconst __out = transform(__input);\nif (__out === undefined) {{ throw new TypeError(\"transform(input) must return a JSON-serializable value\"); }}\nreturn JSON.stringify(__out);\n}})()"
+    );
+    ctx.with(|ctx| ctx.eval::<String, _>(wrapped).map_err(|e| js_err(&ctx, e)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +403,56 @@ mod tests {
         install_timeout(&rt, Arc::new(Mutex::new(Some(Instant::now() + Duration::from_millis(50)))));
         let ctx = Context::full(&rt).unwrap();
         let res: Result<(), _> = ctx.with(|ctx| ctx.eval::<(), _>("while (true) {}").map_err(|e| js_err(&ctx, e)));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn sandboxed_transform_executes_pure_js() {
+        let script = r#"
+            function transform(input) {
+                return {
+                    title: input.title.toUpperCase(),
+                    tagCount: input.tags.length,
+                    noHostGlobals:
+                        typeof require === "undefined" &&
+                        typeof fetch === "undefined" &&
+                        typeof std === "undefined" &&
+                        typeof os === "undefined" &&
+                        typeof process === "undefined"
+                };
+            }
+        "#;
+        let out = eval_sandboxed_transform(script, r#"{"title":"hello","tags":["a","b"]}"#, Duration::from_secs(1)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["title"], "HELLO");
+        assert_eq!(v["tagCount"], 2);
+        assert_eq!(v["noHostGlobals"], true);
+    }
+
+    #[test]
+    fn sandboxed_transform_times_out_infinite_loop() {
+        let script = "function transform(input) { while (true) {} }";
+        let start = Instant::now();
+        let res = eval_sandboxed_transform(script, "{}", Duration::from_millis(50));
+        assert!(res.is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn plugin_manifest_rejects_disallowed_capabilities() {
+        let manifest = PluginManifest {
+            name: "bad-plugin".into(),
+            version: "0.1.0".into(),
+            allow_fs: true,
+            allow_net: false,
+        };
+        assert!(!manifest.is_pure());
+        assert!(manifest.eval_transform("function transform(x) { return x; }", "{}", Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn sandboxed_transform_rejects_invalid_input_json() {
+        let res = eval_sandboxed_transform("function transform(x) { return x; }", "{not json", Duration::from_secs(1));
         assert!(res.is_err());
     }
 }

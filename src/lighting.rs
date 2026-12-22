@@ -78,7 +78,10 @@ fn diagnostics() -> &'static Mutex<LightingDiagnostics> {
 
 /// Retrieves a snapshot of the current ambient lighting diagnostic telemetry.
 pub fn get_diagnostics() -> LightingDiagnostics {
-    diagnostics().lock().unwrap().clone()
+    diagnostics()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Pure evaluation function verifying whether the SMBIOS vendor and product identify
@@ -184,7 +187,7 @@ fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
 
     // Rate-limiting and color deduplication check
     {
-        let mut limiter = rate_limiter().lock().unwrap();
+        let mut limiter = rate_limiter().lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         if let Some(last) = limiter.last_color
             && last == (r, g, b) {
@@ -208,11 +211,14 @@ fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
                 let (lock, cv) = &*bg;
                 loop {
                     let color = {
-                        let mut guard = lock.lock().unwrap();
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                         while guard.is_none() {
-                            guard = cv.wait(guard).unwrap();
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
-                        guard.take().unwrap()
+                        let Some(c) = guard.take() else {
+                            continue;
+                        };
+                        c
                     };
                     let (r, g, b) = color;
                     if let Ok(mut diag) = diagnostics().lock() {
@@ -228,7 +234,7 @@ fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
         pair
     });
     let (lock, cv) = &**shared;
-    *lock.lock().unwrap() = Some((r, g, b));
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, g, b));
     cv.notify_one();
 }
 
@@ -391,7 +397,10 @@ pub mod asus_tuf {
                         }
                     }
                 }
-                let raw = slot.as_ref().unwrap().0;
+                let Some(handle) = slot.as_ref() else {
+                    return Err(windows::core::Error::from_thread());
+                };
+                let raw = handle.0;
                 let mut out_buf = [0u8; 16];
                 let mut returned: u32 = 0;
                 let res = DeviceIoControl(
@@ -460,9 +469,9 @@ mod openrgb {
         if &hdr[0..4] != b"ORGB" {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid ORGB magic"));
         }
-        let dev_idx = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
-        let cmd = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
-        let len = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+        let dev_idx = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+        let cmd = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+        let len = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
         if len > 1024 * 1024 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "packet too large"));
         }
@@ -500,7 +509,7 @@ mod openrgb {
         stream.write_all(&frame(0, CMD_REQUEST_CONTROLLER_COUNT, &[])).map_err(|e| format!("{e}"))?;
         let (_, _, count_bytes) = read_packet(&mut stream).map_err(|e| format!("{e}"))?;
         let count = if count_bytes.len() >= 4 {
-            u32::from_le_bytes(count_bytes[0..4].try_into().unwrap()).min(32)
+            u32::from_le_bytes([count_bytes[0], count_bytes[1], count_bytes[2], count_bytes[3]]).min(32)
         } else {
             0
         };
@@ -533,7 +542,9 @@ mod openrgb {
                     }
                 }
             }
-            let client = slot.as_mut().unwrap();
+            let Some(client) = slot.as_mut() else {
+                return;
+            };
             let mut wrote = 0usize;
             let mut write_err = None;
             for &(dev_idx, led_count) in &client.controllers {
@@ -619,6 +630,48 @@ mod steelseries {
     }
 }
 
+/// WLED DRGB protocol identifier byte (`0x02`).
+pub const WLED_DRGB_PROTO: u8 = 0x02;
+
+/// Maximum number of LEDs permitted per WLED DRGB UDP packet (2 + 490 * 3 = 1472 bytes).
+pub const WLED_DRGB_MAX_LEDS: usize = 490;
+
+/// Default timeout (in seconds) before WLED exits realtime mode.
+const WLED_DEFAULT_TIMEOUT_SECS: u8 = 2;
+
+/// Builds a WLED DRGB UDP packet filling `led_count` LEDs (capped at [`WLED_DRGB_MAX_LEDS`])
+/// with a solid RGB color.
+pub fn build_wled_drgb_packet(rgb: (u8, u8, u8), led_count: usize, timeout_secs: u8) -> Vec<u8> {
+    let count = led_count.min(WLED_DRGB_MAX_LEDS);
+    let mut packet = Vec::with_capacity(2 + count * 3);
+    packet.push(WLED_DRGB_PROTO);
+    packet.push(timeout_secs);
+    for _ in 0..count {
+        packet.push(rgb.0);
+        packet.push(rgb.1);
+        packet.push(rgb.2);
+    }
+    packet
+}
+
+/// Sends a solid RGB color over non-blocking UDP using the WLED DRGB protocol.
+///
+/// Only opens a socket when explicitly invoked with a valid `host:port` target.
+pub fn send_wled_rgb(addr: &str, rgb: (u8, u8, u8), led_count: usize) -> std::io::Result<()> {
+    use std::net::{ToSocketAddrs, UdpSocket};
+
+    let target = addr
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid WLED address"))?;
+    let bind_addr = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let socket = UdpSocket::bind(bind_addr)?;
+    socket.set_nonblocking(true)?;
+    let packet = build_wled_drgb_packet(rgb, led_count, WLED_DEFAULT_TIMEOUT_SECS);
+    socket.send_to(&packet, target)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,5 +740,29 @@ mod tests {
         let peak = modulate_beat_rgb((200, 100, 50), 1.0);
         assert_eq!(quiet, (60, 30, 15));
         assert_eq!(peak, (200, 100, 50));
+    }
+
+    #[test]
+    fn test_wled_drgb_packet_header_and_fill() {
+        let pkt = build_wled_drgb_packet((12, 34, 56), 3, 5);
+        assert_eq!(pkt.len(), 2 + 3 * 3);
+        assert_eq!(pkt[0], WLED_DRGB_PROTO);
+        assert_eq!(pkt[1], 5);
+        assert_eq!(&pkt[2..], &[12, 34, 56, 12, 34, 56, 12, 34, 56]);
+    }
+
+    #[test]
+    fn test_wled_drgb_packet_zero_leds() {
+        let pkt = build_wled_drgb_packet((255, 0, 128), 0, 2);
+        assert_eq!(pkt, vec![0x02, 2]);
+    }
+
+    #[test]
+    fn test_wled_drgb_packet_caps_at_490_leds() {
+        let pkt = build_wled_drgb_packet((1, 2, 3), 1000, 4);
+        assert_eq!(pkt.len(), 2 + 490 * 3);
+        assert_eq!(pkt[0], 0x02);
+        assert_eq!(pkt[1], 4);
+        assert_eq!(&pkt[pkt.len() - 3..], &[1, 2, 3]);
     }
 }
