@@ -2513,6 +2513,11 @@ impl Backend {
             (None, _) => log::info!("stream {video_id}: {} bytes {} from {source:?}", s.size, s.kind()),
         }
         let shared = s.buffer(prefetch);
+        // Mark visionOS file streams so cutoff/PO-token recovery can distinguish them
+        // from HLS or other sources (see `grapedjuice/ytm-rs` PR #1290, `afcdc3c`).
+        if source == Source::VisionOs && s.starts.is_none() {
+            shared.mark_visionos_file();
+        }
         let refresh = Some(self.refresher(source, video_id, s.format.clone(), track.cloned(), s.size));
         let (this, buffer) = (self.clone(), shared.clone());
         self.rt.spawn(async move {

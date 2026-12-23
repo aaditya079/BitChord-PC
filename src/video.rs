@@ -30,20 +30,33 @@ const SEEK_BACK: f64 = 0.5;
 // ---------------------------------------------------------------------------- MP4
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn be64(b: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
+    Some(u64::from_be_bytes(b.get(at..at.checked_add(8)?)?.try_into().ok()?))
 }
 
 /// The complete boxes in `b`: type, contents.
+///
+/// Handles 64-bit extended sizes (`size == 1`), open-ended boxes (`size == 0`), and
+/// malformed/overflowing box sizes defensively by ending the walk instead of panicking
+/// or wrapping. Ported from `sonorahq/sonora-core` `49ea116` (#12).
 fn boxes(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    let mut at = 0;
+    let mut at = 0usize;
     std::iter::from_fn(move || {
-        let size = be32(b, at)? as usize;
-        let body = b.get(at + 8..at + size).filter(|_| size >= 8)?;
-        let kind = &b[at + 4..at + 8];
+        let rest = b.get(at..)?;
+        let size = be32(rest, 0)? as u64;
+        let kind = rest.get(4..8)?;
+        let (head, size) = match size {
+            0 => (8usize, rest.len()),
+            1 => (16usize, usize::try_from(be64(rest, 8)?).ok()?),
+            _ => (8usize, usize::try_from(size).ok()?),
+        };
+        if size < head || size > rest.len() {
+            return None;
+        }
+        let body = rest.get(head..size)?;
         at += size;
         Some((kind, body))
     })
@@ -287,6 +300,10 @@ pub struct Fragment {
 }
 
 /// The `sidx` box's fragments. `after`: the byte right after the box, where offsets count from.
+///
+/// Uses checked arithmetic and validates the declared entry count against the remaining bytes
+/// so a broken header returns `None` rather than overflowing or pre-allocating blindly
+/// (pattern from `sonorahq/sonora-core` `49ea116`, #12).
 fn parse_index(sidx: &[u8], after: u64) -> Option<Vec<Fragment>> {
     let v1 = *sidx.first()? == 1;
     let timescale_u32 = be32(sidx, 8)?;
@@ -297,13 +314,17 @@ fn parse_index(sidx: &[u8], after: u64) -> Option<Vec<Fragment>> {
     let (mut time, first, mut at) = if v1 { (be64(sidx, 12)?, be64(sidx, 20)?, 28) } else { (be32(sidx, 12)? as u64, be32(sidx, 16)? as u64, 20) };
     let count = u16::from_be_bytes(sidx.get(at + 2..at + 4)?.try_into().ok()?) as usize;
     at += 4;
-    let mut offset = after + first;
+    let avail = sidx.len().checked_sub(at)? / 12;
+    if count > avail {
+        return None;
+    }
+    let mut offset = after.checked_add(first)?;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let size = be32(sidx, at)? & 0x7fff_ffff;
         out.push(Fragment { offset, size, start: time as f64 / timescale });
-        offset += size as u64;
-        time += be32(sidx, at + 4)? as u64;
+        offset = offset.checked_add(size as u64)?;
+        time = time.checked_add(be32(sidx, at + 4)? as u64)?;
         at += 12;
     }
     Some(out)
@@ -326,13 +347,23 @@ struct Sample {
 /// The samples of a whole fragment (`moof` and `mdat` pairs), in decode order.
 fn parse_fragment(b: &[u8], track: &Track) -> Vec<Sample> {
     let mut out = Vec::new();
-    let mut start = 0;
-    while let Some(size) = be32(b, start).map(|s| s as usize) {
-        if size < 8 || start + size > b.len() {
+    let mut start = 0usize;
+    while let Some(rest) = b.get(start..) {
+        let Some(raw) = be32(rest, 0) else { break };
+        let Some(kind) = rest.get(4..8) else { break };
+        let (head, size) = match raw {
+            0 => (8usize, rest.len()),
+            1 => {
+                let Some(wide) = be64(rest, 8).and_then(|v| usize::try_from(v).ok()) else { break };
+                (16usize, wide)
+            }
+            _ => (8usize, raw as usize),
+        };
+        if size < head || size > rest.len() {
             break;
         }
-        if &b[start + 4..start + 8] == b"moof" {
-            parse_moof(&b[start + 8..start + size], start, track, &mut out);
+        if kind == b"moof" {
+            parse_moof(&rest[head..size], start, track, &mut out);
         }
         start += size;
     }
@@ -950,5 +981,22 @@ mod tests {
         let trun_neg = boxed(b"trun", &u32s(&[0x1 | 0x200, 1, (-100i32) as u32, 16]));
         let moof_neg = boxed(b"moof", &boxed(b"traf", &[tfhd, tfdt, trun_neg].concat()));
         assert!(parse_fragment(&moof_neg, &track()).is_empty());
+    }
+
+    #[test]
+    fn a_box_larger_than_any_file_ends_the_search() {
+        // Extended 64-bit size of u64::MAX must end the walk cleanly instead of overflowing.
+        let endless = [&u32s(&[1])[..], b"moov", &[0xff; 8]].concat();
+        let data = [boxed(b"ftyp", b"isom"), endless].concat();
+        assert_eq!(find(&data, &["moov"]), None);
+        assert!(parse_fragment(&data, &track()).is_empty());
+
+        // sidx with overflowing first_offset must return None instead of panicking.
+        let mut bad_sidx = u32s(&[1 << 24, 1, 1000]);
+        bad_sidx.extend_from_slice(&0u64.to_be_bytes());
+        bad_sidx.extend_from_slice(&u64::MAX.to_be_bytes());
+        bad_sidx.extend_from_slice(&[0, 0, 0, 1]);
+        bad_sidx.extend(u32s(&[100, 1000, 0]));
+        assert_eq!(parse_index(&bad_sidx, 10), None);
     }
 }

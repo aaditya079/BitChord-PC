@@ -18,6 +18,107 @@ use super::{App, MixFrom, PlayingAs, Repeat, Session, Watched, lyric_prefs};
 /// becomes the louder of the two at 65% of the mix. That's when the player follows it.
 const MIX_SWITCH: f32 = 0.65;
 
+/// Upcoming-track threshold at which Smart Shuffle proactively triggers autoplay/radio
+/// refill before playback hits the end of the queue.
+const SMART_SHUFFLE_LOW_WATER: usize = 3;
+
+/// Three-state shuffle mode ported from `sonorahq/sonora` commit `7e2805c` (`#2107`):
+/// `Off` → `Shuffle` → `Smart` → `Off`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ShuffleMode {
+    #[default]
+    Off,
+    Shuffle,
+    Smart,
+}
+
+impl ShuffleMode {
+    /// Cycle to the next shuffle mode: Off → Shuffle → Smart → Off.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Shuffle,
+            Self::Shuffle => Self::Smart,
+            Self::Smart => Self::Off,
+        }
+    }
+
+    /// Whether any shuffle mode (`Shuffle` or `Smart`) is active.
+    pub const fn is_on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether Smart Shuffle is active.
+    pub const fn is_smart(self) -> bool {
+        matches!(self, Self::Smart)
+    }
+
+    /// Short human-readable label.
+    #[allow(dead_code)]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Shuffle => "Shuffle",
+            Self::Smart => "Smart Shuffle",
+        }
+    }
+
+    /// Action tooltip for the transport shuffle button.
+    pub const fn tooltip(self) -> &'static str {
+        match self {
+            Self::Off => "Shuffle up next",
+            Self::Shuffle => "Enable Smart Shuffle",
+            Self::Smart => "Restore original order (Smart Shuffle on)",
+        }
+    }
+
+    /// Stable key written to `app.ron`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shuffle => "shuffle",
+            Self::Smart => "smart",
+        }
+    }
+
+    /// Backwards-compatible parse from `app.ron`: supports `"off"`, `"shuffle"`, `"smart"`,
+    /// legacy boolean `"0"` / `"1"`, and defaults to `Off` for missing or unknown values.
+    pub fn from_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "shuffle" | "1" | "true" | "on" => Self::Shuffle,
+            "smart" | "smart_shuffle" => Self::Smart,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Filter incoming recommendation tracks so Smart Shuffle / radio refills never duplicate
+/// IDs already in the queue, repeat the seed track, duplicate within the batch itself, or
+/// admit explicit tracks when `hide_explicit` is enabled.
+#[allow(dead_code)]
+pub(super) fn dedupe_track_ids(
+    existing: &std::collections::HashSet<String>,
+    seed: Option<&str>,
+    incoming: Vec<Track>,
+    hide_explicit: bool,
+) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::with_capacity(incoming.len());
+    incoming
+        .into_iter()
+        .filter(|t| {
+            if hide_explicit && t.explicit {
+                return false;
+            }
+            if seed == Some(t.id.as_str()) {
+                return false;
+            }
+            if existing.contains(&t.id) {
+                return false;
+            }
+            seen.insert(t.id.clone())
+        })
+        .collect()
+}
+
 impl App {
     pub(super) fn save_listening(&self) {
         self.listening.store(self.backend.data_dir(), self.listening_scope.as_deref());
@@ -300,6 +401,8 @@ impl App {
     pub(super) fn play_list_filling(&mut self, tracks: Vec<Track>, start: usize, fill: Option<QueueFill>) {
         // A new queue goes back to the "Show music videos" setting (ytm-rs #1222).
         self.video_pref = None;
+        // `Queue::replace` clears `shuffle_original`, so keep `shuffle_mode` in sync.
+        self.shuffle_mode = ShuffleMode::Off;
         // A song opened from a link, say: the next one that isn't explicit plays, if any.
         let hidden = tracks.get(start).is_some_and(|t| self.hide_explicit && t.explicit);
         let played = self.queue.replace(tracks, start, fill);
@@ -537,7 +640,13 @@ impl App {
         {
             return;
         }
-        if self.autoplay && !self.radio_pending && !self.jam.follows() && self.queue.fill.is_none() && self.queue.at_end() {
+        let smart_low = self.shuffle_mode.is_smart()
+            && self
+                .queue
+                .index
+                .is_some_and(|i| self.queue.tracks.len().saturating_sub(i + 1) <= SMART_SHUFFLE_LOW_WATER);
+        let needs_refill = (self.autoplay && self.queue.at_end()) || smart_low;
+        if needs_refill && !self.radio_pending && !self.jam.follows() && self.queue.fill.is_none() {
             let banned = &self.listening.banned;
             let seed = self
                 .queue
@@ -758,22 +867,58 @@ impl App {
         self.audio.send(if playing { AudioCmd::Pause } else { AudioCmd::Resume });
     }
 
-    /// Shuffle up next, or back to the original order: a toggle, so a playlist or album
-    /// can return to its sequence.
+    /// Cycle shuffle mode: Off → Shuffle → Smart Shuffle → Off (inspired by
+    /// `sonorahq/sonora` commit `7e2805c`, `#2107`).
     pub(super) fn shuffle_toggle(&mut self) {
         if self.jam.locked() {
             return self.toast("Only the host can shuffle the party");
         }
-        match self.queue.shuffle_toggle() {
-            Some(true) => {
-                self.toast("Shuffled up next");
+        let current = if self.shuffle_mode.is_smart() {
+            ShuffleMode::Smart
+        } else if self.queue.shuffled() {
+            ShuffleMode::Shuffle
+        } else {
+            ShuffleMode::Off
+        };
+        match current.next() {
+            ShuffleMode::Shuffle => match self.queue.shuffle_toggle() {
+                Some(true) => {
+                    self.shuffle_mode = ShuffleMode::Shuffle;
+                    self.toast("Shuffled up next");
+                    self.prefetch_next();
+                }
+                Some(false) => {
+                    self.shuffle_mode = ShuffleMode::Off;
+                    self.toast("Original order restored");
+                    self.prefetch_next();
+                }
+                None => {
+                    // Too few upcoming tracks to shuffle in place: offer Smart Shuffle if a
+                    // track is loaded so recommendations can refill the queue.
+                    if self.current().is_some() {
+                        self.shuffle_mode = ShuffleMode::Smart;
+                        self.toast("Smart Shuffle enabled");
+                        self.top_up();
+                    }
+                }
+            },
+            ShuffleMode::Smart => {
+                if !self.queue.shuffled() {
+                    let _ = self.queue.shuffle_toggle();
+                }
+                self.shuffle_mode = ShuffleMode::Smart;
+                self.toast("Smart Shuffle enabled");
+                self.top_up();
                 self.prefetch_next();
             }
-            Some(false) => {
+            ShuffleMode::Off => {
+                self.shuffle_mode = ShuffleMode::Off;
+                if self.queue.shuffled() {
+                    let _ = self.queue.shuffle_toggle();
+                }
                 self.toast("Original order restored");
                 self.prefetch_next();
             }
-            None => {}
         }
     }
 }
@@ -806,5 +951,64 @@ mod video_pref_tests {
         assert!(!video_default_for(Some(false), true));
         assert!(video_default_for(None, true));
         assert!(!video_default_for(None, false));
+    }
+}
+
+#[cfg(test)]
+mod smart_shuffle_tests {
+    use super::{ShuffleMode, dedupe_track_ids};
+    use crate::model::Track;
+    use std::collections::HashSet;
+
+    fn track(id: &str, explicit: bool) -> Track {
+        Track {
+            id: id.into(),
+            title: id.into(),
+            explicit,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn shuffle_mode_cycles_off_shuffle_smart_off() {
+        assert_eq!(ShuffleMode::Off.next(), ShuffleMode::Shuffle);
+        assert_eq!(ShuffleMode::Shuffle.next(), ShuffleMode::Smart);
+        assert_eq!(ShuffleMode::Smart.next(), ShuffleMode::Off);
+        assert!(!ShuffleMode::Off.is_on());
+        assert!(ShuffleMode::Shuffle.is_on());
+        assert!(ShuffleMode::Smart.is_on());
+        assert!(!ShuffleMode::Off.is_smart());
+        assert!(!ShuffleMode::Shuffle.is_smart());
+        assert!(ShuffleMode::Smart.is_smart());
+    }
+
+    #[test]
+    fn shuffle_mode_round_trips_and_handles_legacy_keys() {
+        for mode in [ShuffleMode::Off, ShuffleMode::Shuffle, ShuffleMode::Smart] {
+            assert_eq!(ShuffleMode::from_key(mode.key()), mode);
+        }
+        assert_eq!(ShuffleMode::from_key("1"), ShuffleMode::Shuffle);
+        assert_eq!(ShuffleMode::from_key("0"), ShuffleMode::Off);
+        assert_eq!(ShuffleMode::from_key("smart_shuffle"), ShuffleMode::Smart);
+        assert_eq!(ShuffleMode::from_key("unknown"), ShuffleMode::Off);
+    }
+
+    #[test]
+    fn dedupe_filters_existing_seed_batch_dupes_and_explicit() {
+        let existing: HashSet<String> = ["q1".to_owned(), "q2".to_owned()].into_iter().collect();
+        let incoming = vec![
+            track("seed", false),
+            track("q1", false),
+            track("new1", false),
+            track("new1", false),
+            track("exp1", true),
+            track("new2", false),
+            track("q2", false),
+        ];
+        let got: Vec<String> = dedupe_track_ids(&existing, Some("seed"), incoming, true)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(got, vec!["new1".to_owned(), "new2".to_owned()]);
     }
 }

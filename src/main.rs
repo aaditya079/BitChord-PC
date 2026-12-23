@@ -23,6 +23,7 @@ mod discord_link;
 mod dash;
 mod downloads;
 mod hires;
+mod hook;
 mod hotkeys;
 mod images;
 mod jam;

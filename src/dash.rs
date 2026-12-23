@@ -387,23 +387,38 @@ fn decode_flac(bytes: Vec<u8>) -> anyhow::Result<(Vec<u8>, u32)> {
     Ok((pcm, rate))
 }
 
-/// Top-level mdat payloads of an (fragmented) MP4.
+/// Top-level mdat payloads of a (fragmented) MP4.
+///
+/// Uses checked bounds (`size > rest.len()`) and `usize::try_from` for 64-bit extended sizes
+/// so malformed MP4 headers end the walk cleanly without panicking or truncating on 32-bit
+/// targets (pattern from `sonorahq/sonora-core` `49ea116`, #12).
 fn mdat_payloads(bytes: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut i = 0usize;
-    while i + 8 <= bytes.len() {
-        let size = u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
-        let kind = &bytes[i + 4..i + 8];
+    while let Some(rest) = bytes.get(i..) {
+        if rest.len() < 8 {
+            break;
+        }
+        let size = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        let kind = &rest[4..8];
         let (header, size) = match size {
-            1 if i + 16 <= bytes.len() => (16, u64::from_be_bytes(bytes[i + 8..i + 16].try_into().unwrap()) as usize),
-            0 => (8, bytes.len() - i),
+            1 => {
+                let Some(raw) = rest.get(8..16).and_then(|s| s.try_into().ok()) else {
+                    break;
+                };
+                let Ok(wide) = usize::try_from(u64::from_be_bytes(raw)) else {
+                    break;
+                };
+                (16, wide)
+            }
+            0 => (8, rest.len()),
             _ => (8, size),
         };
-        if size < header || i.checked_add(size).is_none_or(|end| end > bytes.len()) {
+        if size < header || size > rest.len() {
             break;
         }
         if kind == b"mdat" {
-            out.push(&bytes[i + header..i + size]);
+            out.push(&rest[header..size]);
         }
         i += size;
     }

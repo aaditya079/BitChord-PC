@@ -16,6 +16,9 @@ const ORIGIN: &str = "https://music.youtube.com";
 const FALLBACK_VERSION: &str = "1.20261006.10.00";
 /// How long a scraped client version (and visitor ID) is trusted before re-reading it.
 const REFRESH: Duration = Duration::from_secs(24 * 3600);
+/// How soon the page is read again after a visitor ID was kept from an answer instead, in seconds.
+/// Ported from `grapedjuice/ytm-rs` PR #1237 (`bed1132`, Aeri).
+const KEPT_VISITOR_RETRY: u64 = 10 * 60;
 /// Accepts YouTube's cookie consent, so anonymous requests get content, not a consent page.
 const CONSENT: &str = "SOCS=CAISAiAD";
 
@@ -43,6 +46,9 @@ pub struct Api {
     /// When reading the page last failed (unix seconds): offline, every call would
     /// otherwise fetch it again first.
     failed_at: std::sync::atomic::AtomicU64,
+    /// The last page read failed at a page in the app's place (a short page or Google's
+    /// bot check), not the network: an anonymous API request may still be answered.
+    page_failed: std::sync::atomic::AtomicBool,
     /// A signed-in request was answered as signed out (see `take_signed_out`).
     signed_out: std::sync::atomic::AtomicBool,
     /// YouTube refuses the odd signed-in request (403) and takes it when sent again a
@@ -71,6 +77,71 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+/// music.youtube.com answered with a short page that isn't the app, and isn't one the app
+/// recognises either: it says nothing sure about the region.
+/// Ported from `grapedjuice/ytm-rs` PR #1237 (`bed1132`, Aeri).
+#[derive(Debug)]
+struct ShortPage;
+
+impl std::fmt::Display for ShortPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not the app, nor a page the app knows")
+    }
+}
+
+impl std::error::Error for ShortPage {}
+
+fn sent(e: reqwest::Error) -> anyhow::Error {
+    if crate::proxy::hit_bot_check(&e) { anyhow::Error::new(crate::proxy::BotCheck) } else { anyhow::Error::new(e) }
+}
+
+/// Why music.youtube.com sent a short page without its region (`html`, from a `consent`
+/// host or not). Only the "not available in your area/country" stub counts as [`Unavailable`];
+/// any other unrecognised page is [`ShortPage`], which blocks nothing (#1237).
+fn short_page(html: &str, consent: bool) -> anyhow::Error {
+    let lower = html.to_ascii_lowercase();
+    if ["google.com/sorry", "unusual traffic", "recaptcha"].iter().any(|m| lower.contains(m)) {
+        anyhow::Error::new(crate::proxy::BotCheck)
+    } else if consent || lower.contains("before you continue to youtube") {
+        anyhow::anyhow!("music.youtube.com asked to accept its cookies first")
+    } else if html.trim().is_empty() {
+        anyhow::anyhow!("music.youtube.com sent an empty page")
+    } else if is_region_stub(html) {
+        anyhow::Error::new(Unavailable)
+    } else {
+        anyhow::Error::new(ShortPage)
+    }
+}
+
+/// How long the page read is trusted, in seconds. Tor changes exit every ten minutes or
+/// so, so it's checked about as often there.
+fn refresh_secs() -> u64 {
+    if crate::proxy::can_switch_exit() { 9 * 60 } else { REFRESH.as_secs() }
+}
+
+/// Whether `html` is the "not available in your area" stub, by its own words. The pages
+/// are asked for in English (`Accept-Language: en`), so the stub says them in English.
+/// Only the words after "isn't": HTML may write its apostrophe as `&#39;` or `’`.
+fn is_region_stub(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    ["available in your country", "available in your area"].iter().any(|m| lower.contains(m))
+}
+
+/// The visitor ID InnerTube gave an anonymous request (`responseContext.visitorData`).
+fn response_visitor(v: &Value) -> Option<&str> {
+    v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty())
+}
+
+/// What a page's `<title>` says, trimmed and cut to 120 characters.
+fn page_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let open = start + lower[start..].find('>')? + 1;
+    let end = open + lower[open..].find("</title")?;
+    let title = html[open..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty()).then(|| title.chars().take(120).collect())
+}
+
 impl Api {
     pub fn new(data_dir: &Path) -> Self {
         let file = data_dir.join("ytmapi.json");
@@ -84,6 +155,7 @@ impl Api {
             checked: Default::default(),
             unavailable: Default::default(),
             failed_at: Default::default(),
+            page_failed: Default::default(),
             signed_out: Default::default(),
             paused_until: Default::default(),
             refusals: Default::default(),
@@ -230,8 +302,7 @@ impl Api {
     async fn web(&self, fresh: bool) -> Web {
         let mut slot = self.web.lock().await;
         let now = now_secs();
-        // Tor changes exit every ten minutes or so, so check about as often there.
-        let refresh = if crate::proxy::can_switch_exit() { 9 * 60 } else { REFRESH.as_secs() };
+        let refresh = refresh_secs();
         let unchecked = crate::proxy::active().resolve().is_some() && !self.checked.load(Relaxed);
         let stale = unchecked || slot.as_ref().is_none_or(|w| fresh || now.saturating_sub(w.at) > refresh || w.visitor_data.is_empty());
         let backing_off = now.saturating_sub(self.failed_at.load(Relaxed)) < 30;
@@ -242,19 +313,34 @@ impl Api {
                     Ok(w) => {
                         let _ = std::fs::write(&self.file, serde_json::to_vec(&w).unwrap_or_default());
                         *slot = Some(w);
+                        self.page_failed.store(false, Relaxed);
                         self.unavailable.store(false, Relaxed);
                     }
-                    Err(e) if e.is::<Unavailable>() => {
+                    // Through Tor, any short page is worth another exit: most exits get the
+                    // stub, and one whose page is something else may be stopped some other way.
+                    Err(e) if e.is::<Unavailable>() || e.is::<ShortPage>() => {
                         // Once per check: a working exit that fails again right away won't be fixed by more.
                         if !std::mem::replace(&mut switched, true) && crate::proxy::new_circuit(offered_through).await {
                             continue;
                         }
-                        log::warn!("{e}");
-                        self.unavailable.store(true, Relaxed);
+                        log::warn!("{e:#}");
+                        if e.is::<Unavailable>() {
+                            self.page_failed.store(false, Relaxed);
+                            self.unavailable.store(true, Relaxed);
+                        } else {
+                            // Says nothing sure of the region: requests go ahead (#1237).
+                            self.read_failed(&mut slot, true);
+                            self.unavailable.store(false, Relaxed);
+                        }
                     }
                     Err(e) => {
                         log::warn!("couldn't read music.youtube.com: {e:#}");
-                        self.failed_at.store(now, Relaxed);
+                        self.read_failed(&mut slot, e.is::<crate::proxy::BotCheck>());
+                        // Google's bot check says nothing of the region: an earlier verdict
+                        // would show in its place.
+                        if e.is::<crate::proxy::BotCheck>() {
+                            self.unavailable.store(false, Relaxed);
+                        }
                     }
                 }
                 break;
@@ -264,15 +350,40 @@ impl Api {
         slot.clone().unwrap_or_else(|| Web { version: FALLBACK_VERSION.into(), ..Default::default() })
     }
 
+    /// Reading the page failed just now; `page`: at a page in the app's place, not the
+    /// network. Tried again in 30 s, or with a visitor ID kept, in about ten minutes.
+    fn read_failed(&self, slot: &mut Option<Web>, page: bool) {
+        self.failed_at.store(now_secs(), Relaxed);
+        self.page_failed.store(page, Relaxed);
+        if let Some(w) = slot.take_if(|w| !w.visitor_data.is_empty()) {
+            self.keep_for_retry(slot, w);
+        }
+    }
+
+    /// Put `w` in `slot` and save it, counted as read long enough ago that the page is
+    /// read again in about ten minutes (never sooner than `w` was due, never in the future).
+    fn keep_for_retry(&self, slot: &mut Option<Web>, mut w: Web) {
+        let now = now_secs();
+        w.at = w.at.max((now + KEPT_VISITOR_RETRY).saturating_sub(refresh_secs())).min(now);
+        let _ = std::fs::write(&self.file, serde_json::to_vec(&w).unwrap_or_default());
+        *slot = Some(w);
+    }
+
     async fn read_web(&self) -> anyhow::Result<Web> {
         let resp = crate::proxy::http()
             .get(ORIGIN)
             .header("User-Agent", webmusic::UA)
             .header("Cookie", CONSENT)
+            // In English whatever the exit's country, so the "not available" stub is told.
+            .header("Accept-Language", "en")
             .timeout(Duration::from_secs(20))
             .send()
-            .await?
+            .await
+            .map_err(sent)?
             .error_for_status()?;
+        let consent = resp.url().host_str().is_some_and(|h| h.starts_with("consent."));
+        // For the log: where the page came from, without its query (it may carry tokens).
+        let (status, host, path) = (resp.status(), resp.url().host_str().unwrap_or_default().to_owned(), resp.url().path().to_owned());
         // The visitor ID also arrives as a cookie; the page's ytcfg has it too.
         let cookie = resp.headers().get_all("set-cookie").iter().find_map(|c| {
             let v = c.to_str().ok()?.strip_prefix("__Secure-YEC=")?.split(';').next()?;
@@ -281,7 +392,12 @@ impl Api {
         let html = resp.text().await?;
         // The full page carries its region; the "not available" one is a short stub.
         if !html.contains("\"INNERTUBE_CONTEXT_GL\"") && html.len() < 100_000 {
-            anyhow::bail!(Unavailable);
+            let e = short_page(&html, consent);
+            if e.is::<crate::proxy::BotCheck>() {
+                return Err(e);
+            }
+            let title = page_title(&html).map(|t| format!(", title {t:?}")).unwrap_or_default();
+            return Err(e.context(format!("music.youtube.com sent a short page: {status} from {host}{path}, {} bytes{title}", html.len())));
         }
         let visitor_data = cookie
             .or_else(|| between(&html, "\"VISITOR_DATA\":\"", "\"").map(str::to_owned))
@@ -296,9 +412,48 @@ impl Api {
 
     /// An anonymous visitor ID (the visionOS player needs one too).
     pub async fn visitor_data(&self, fresh: bool) -> anyhow::Result<String> {
-        let w = self.web(fresh).await;
+        let mut w = self.web(fresh).await;
+        let page_failed = self.page_failed.load(Relaxed);
+        let refused = fresh && page_failed && !w.visitor_data.is_empty();
+        if (w.visitor_data.is_empty() || refused) && page_failed {
+            let old = std::mem::take(&mut w.visitor_data);
+            if refused && let Some(s) = self.web.lock().await.as_mut() {
+                if s.visitor_data == old {
+                    s.visitor_data.clear();
+                } else if !s.visitor_data.is_empty() {
+                    return Ok(s.visitor_data.clone());
+                }
+            }
+            let got = self.call("music/get_search_suggestions", json!({ "input": "" }), false).await.map(|v| response_visitor(&v).unwrap_or_default().to_owned());
+            match got {
+                Ok(v) if !v.is_empty() => w.visitor_data = v,
+                got => {
+                    if refused {
+                        if let Some(s) = self.web.lock().await.as_mut().filter(|s| s.visitor_data.is_empty()) {
+                            s.visitor_data = old.clone();
+                        }
+                        if let Err(e) = got {
+                            log::warn!("no new YouTube visitor ID, keeping the old one: {e:#}");
+                        }
+                    } else {
+                        got.map_err(|e| e.context("couldn't get a YouTube visitor ID"))?;
+                    }
+                    w.visitor_data = old;
+                }
+            }
+        }
         anyhow::ensure!(!w.visitor_data.is_empty(), "couldn't get a YouTube visitor ID");
         Ok(w.visitor_data)
+    }
+
+    /// Keep the visitor ID an anonymous request was given when the page gave none.
+    async fn keep_visitor(&self, visitor_data: &str) {
+        let mut slot = self.web.lock().await;
+        if slot.as_ref().is_some_and(|w| !w.visitor_data.is_empty()) {
+            return;
+        }
+        let version = slot.as_ref().map(|w| w.version.clone()).filter(|v| !v.is_empty()).unwrap_or_else(|| FALLBACK_VERSION.into());
+        self.keep_for_retry(&mut slot, Web { version, visitor_data: visitor_data.to_owned(), at: 0 });
     }
 
     /// POST `body` to `/youtubei/v1/<endpoint>`. `auth`: as the signed-in account, when
@@ -458,6 +613,12 @@ impl Api {
             anyhow::bail!(e);
         }
         let v: Value = serde_json::from_str(&text)?;
+        if account.is_none()
+            && web.visitor_data.is_empty()
+            && let Some(visitor) = response_visitor(&v)
+        {
+            self.keep_visitor(visitor).await;
+        }
         if account.is_some() && logged_out(&v) {
             log::warn!("{endpoint}: signed-in request answered as signed out");
             self.signed_out.store(true, Relaxed);
@@ -562,20 +723,49 @@ fn is_retryable(e: &anyhow::Error) -> bool {
 }
 
 /// Whether music.youtube.com is offered through `http`: its "not available in your
-/// area" stub is a couple of KB, so a few KB of the page tell.
+/// area" stub is a couple of KB, so a few KB of the page tell. An exit is picked for the
+/// app's page, so one whose answer says nothing sure isn't picked either.
 pub async fn offered_through(http: &reqwest::Client) -> bool {
-    let Ok(mut resp) = http.get(ORIGIN).header("User-Agent", webmusic::UA).header("Cookie", CONSENT).timeout(Duration::from_secs(15)).send().await else {
-        return false;
+    offered(http).await.ok().flatten().unwrap_or(false)
+}
+
+/// Whether music.youtube.com is offered through `http`: `Some(false)` only for the "not
+/// available" stub itself, `None` when the answer says nothing sure (it failed, or is a
+/// short page that isn't the stub, a proxy's own say: #1237). Fails with [`crate::proxy::BotCheck`]
+/// when Google's bot check stopped it: that isn't the region's answer either.
+/// Ported from `grapedjuice/ytm-rs` PR #1237 (`bed1132`, Aeri).
+pub async fn offered(http: &reqwest::Client) -> anyhow::Result<Option<bool>> {
+    let req = http.get(ORIGIN).header("User-Agent", webmusic::UA).header("Cookie", CONSENT).header("Accept-Language", "en");
+    let mut resp = match req.timeout(Duration::from_secs(15)).send().await {
+        Ok(resp) => resp,
+        Err(e) if crate::proxy::hit_bot_check(&e) => anyhow::bail!(crate::proxy::BotCheck),
+        Err(_) => return Ok(None),
     };
     let mut head = Vec::new();
+    let mut whole = false;
     while head.len() < 16 * 1024 {
         match resp.chunk().await {
             Ok(Some(b)) => head.extend_from_slice(&b),
-            Ok(None) => return false,
-            Err(_) => return false,
+            Ok(None) => {
+                whole = true;
+                break;
+            }
+            Err(_) => return Ok(None),
         }
     }
-    resp.status().is_success()
+    Ok(page_offered(&String::from_utf8_lossy(&head), whole, resp.status().is_success()))
+}
+
+/// What the first few KB of music.youtube.com's answer say (see [`offered`]): `whole`, it
+/// ended there; `ok`, it came with a success status. More than a few KB is the app's page.
+fn page_offered(head: &str, whole: bool, ok: bool) -> Option<bool> {
+    if whole && is_region_stub(head) {
+        Some(false)
+    } else if !whole && ok {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn now_secs() -> u64 {
@@ -693,5 +883,108 @@ mod tests {
         assert_eq!(between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\""), Some("1.20261006.10.00"));
         assert_eq!(between(html, "\"VISITOR_DATA\":\"", "\""), Some("Cgt4eXo%3D"));
         assert_eq!(between(html, "\"MISSING\":\"", "\""), None);
+    }
+
+    #[test]
+    fn an_unrecognised_short_page_blocks_nothing() {
+        for html in [
+            "<html><head><title>Redirecting</title></head><body>Please wait</body></html>",
+            "<html><body>403 Forbidden</body></html>",
+        ] {
+            let e = short_page(html, false);
+            assert!(e.is::<ShortPage>(), "{html}");
+            assert!(!e.is::<Unavailable>() && !e.is::<crate::proxy::BotCheck>(), "{html}");
+        }
+        assert!(short_page(r#"<a href="https://www.google.com/sorry/index">"#, false).is::<crate::proxy::BotCheck>());
+        let e = short_page("<html><body>YouTube Music is not available in your area</body></html>", false)
+            .context("music.youtube.com sent a short page");
+        assert!(e.is::<Unavailable>());
+    }
+
+    #[test]
+    fn the_region_stub_by_its_words() {
+        assert!(is_region_stub("<html><body>YouTube Music isn't available in your country</body></html>"));
+        assert!(is_region_stub("<p>YouTube Music is NOT available in your country.</p>"));
+        assert!(is_region_stub("<p>Not available in your area</p>"));
+        assert!(is_region_stub("<p>YouTube Music isn&#39;t available in your country</p>"));
+        assert!(is_region_stub("<p>YouTube Music isn&#x27;t available in your country</p>"));
+        assert!(is_region_stub("<p>YouTube Music isn\u{2019}t available in your country</p>"));
+        assert!(!is_region_stub("<html><body>Access denied by your network administrator</body></html>"));
+        assert!(!is_region_stub("<html><head><title>Redirecting</title></head><body>Please wait</body></html>"));
+        assert!(!is_region_stub(""));
+    }
+
+    #[test]
+    fn what_the_head_of_the_page_says() {
+        let stub = "<html><body>YouTube Music is not available in your area</body></html>";
+        assert_eq!(page_offered(stub, true, true), Some(false));
+        assert_eq!(page_offered(stub, true, false), Some(false));
+        assert_eq!(page_offered("<html><body>Proxy error</body></html>", true, true), None);
+        assert_eq!(page_offered("", true, true), None);
+        assert_eq!(page_offered("<!DOCTYPE html><html>", false, true), Some(true));
+        assert_eq!(page_offered("<!DOCTYPE html><html>", false, false), None);
+    }
+
+    #[test]
+    fn page_titles_for_the_log() {
+        assert_eq!(page_title("<html><head><TITLE lang=en>\n  Access  denied </title></head>").as_deref(), Some("Access denied"));
+        assert_eq!(page_title("<html><title></title></html>"), None);
+        assert_eq!(page_title("<html><body>no title</body></html>"), None);
+        assert_eq!(page_title(&format!("<title>{}</title>", "x".repeat(300))).map(|t| t.len()), Some(120));
+    }
+
+    #[test]
+    fn visitor_data_from_an_innertube_answer() {
+        let v = json!({"responseContext": {"visitorData": "CgtBQkNERUZHSElKSyiAgICABg%3D%3D", "serviceTrackingParams": []}, "contents": []});
+        assert_eq!(response_visitor(&v), Some("CgtBQkNERUZHSElKSyiAgICABg%3D%3D"));
+        assert_eq!(response_visitor(&json!({"responseContext": {"visitorData": ""}})), None);
+        assert_eq!(response_visitor(&json!({"responseContext": {}})), None);
+    }
+
+    fn retry_at(now: u64) -> u64 {
+        (now + KEPT_VISITOR_RETRY).saturating_sub(refresh_secs()).min(now)
+    }
+
+    #[tokio::test]
+    async fn a_visitor_id_from_an_answer_is_kept() {
+        let dir = std::env::temp_dir().join(format!("bitchord-keep-visitor-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = Api::new(&dir);
+        let before = now_secs();
+        api.keep_visitor("from-answer").await;
+        let after = now_secs();
+        let kept = api.web.lock().await.clone().unwrap();
+        assert_eq!((kept.visitor_data.as_str(), kept.version.as_str()), ("from-answer", FALLBACK_VERSION));
+        assert!((retry_at(before)..=retry_at(after)).contains(&kept.at), "{}", kept.at);
+        assert!(kept.at <= after, "{}", kept.at);
+        assert_eq!(Api::new(&dir).web.lock().await.as_ref().map(|w| w.visitor_data.clone()).as_deref(), Some("from-answer"));
+        api.keep_visitor("another").await;
+        assert_eq!(api.web.lock().await.as_ref().unwrap().visitor_data, "from-answer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_with_a_visitor_id_waits_ten_minutes() {
+        let dir = std::env::temp_dir().join(format!("bitchord-read-failed-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = Api::new(&dir);
+        let before = now_secs();
+        let mut slot = None;
+        api.read_failed(&mut slot, false);
+        assert!(slot.is_none() && !dir.join("ytmapi.json").exists());
+        assert!((before..=now_secs()).contains(&api.failed_at.load(Relaxed)));
+        assert!(!api.page_failed.load(Relaxed));
+        let mut slot = Some(Web { version: "1.2".into(), visitor_data: "kept".into(), at: 0 });
+        let before = now_secs();
+        api.read_failed(&mut slot, true);
+        let after = now_secs();
+        assert!(api.page_failed.load(Relaxed));
+        let w = slot.unwrap();
+        assert_eq!((w.version.as_str(), w.visitor_data.as_str()), ("1.2", "kept"));
+        assert!((retry_at(before)..=retry_at(after)).contains(&w.at), "{}", w.at);
+        assert!(w.at <= after, "{}", w.at);
+        let saved = Api::new(&dir).web.lock().await.clone();
+        assert_eq!(saved.map(|s| (s.visitor_data, s.at)), Some(("kept".to_owned(), w.at)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

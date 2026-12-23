@@ -65,6 +65,7 @@ use lists::{LIKED_MUSIC, Lists};
 use queue::Queue;
 use dev::{dev_script, dev_screenshot, dev_var};
 use dialogs::text_field;
+pub use playback::ShuffleMode;
 pub use queue::Repeat;
 
 #[derive(Clone, PartialEq, Hash, Debug)]
@@ -657,6 +658,7 @@ pub struct App {
     /// Times the current song was reopened after its download failed.
     recoveries: u32,
     autoplay: bool,
+    shuffle_mode: ShuffleMode,
     /// What was played, skipped, banned and liked, kept between launches — the
     /// signal Home's local rows and recommendation rows grow from.
     listening: crate::listening::Listening,
@@ -1371,6 +1373,7 @@ impl App {
             skip_streak: 0,
             recoveries: 0,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
+            shuffle_mode: get("shuffle_mode").map_or(ShuffleMode::Off, |v| ShuffleMode::from_key(&v)),
             listening: {
                 let scope = crate::webmusic::Session::load(&data_dir).and_then(|s| s.account_scope());
                 crate::listening::Listening::load(&data_dir, scope.as_deref())
@@ -2774,6 +2777,7 @@ impl eframe::App for App {
         storage.set_string("repeat", repeat.into());
         let b = |v: bool| if v { "1" } else { "0" }.to_owned();
         storage.set_string("autoplay", b(self.autoplay));
+        storage.set_string("shuffle_mode", self.shuffle_mode.key().to_owned());
         storage.set_string("recent_searches", serde_json::to_string(&self.recent_searches).unwrap_or_default());
         storage.set_string("jam_name", self.jam.name.clone());
         storage.set_string("jam_server", self.jam_server.clone());

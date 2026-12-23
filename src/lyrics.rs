@@ -192,6 +192,10 @@ pub struct Line {
     /// Romanization shipped with the lyrics, and its timing when it has some.
     pub romanization: Option<String>,
     pub timed_roman: Vec<Part>,
+    /// The part of the song it's in, as Apple-style TTML labels it (`songPart`: "Verse",
+    /// "Chorus", …), for hook preview detection (ported from `grapedjuice/ytm-rs` Aeri `#1077`).
+    #[allow(dead_code)]
+    pub section: Option<String>,
 }
 
 impl Line {
@@ -2222,14 +2226,18 @@ pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
             }
         }
     }
-    let ps: Vec<roxmltree::Node> = body.children().filter(|n| n.tag_name().name() == "div").flat_map(|d| d.children().filter(|n| n.tag_name().name() == "p")).collect();
+    let ps: Vec<(roxmltree::Node, Option<&str>)> = body
+        .children()
+        .filter(|n| n.tag_name().name() == "div")
+        .flat_map(|d| d.children().filter(|n| n.tag_name().name() == "p").map(move |p| (p, attr(d, "songPart"))))
+        .collect();
     if ps.is_empty() {
         return empty(language);
     }
     let mut lines: Vec<Line> = Vec::new();
     let mut keys: HashMap<String, Vec<usize>> = HashMap::new();
     let mut word_synced = false;
-    for p in ps {
+    for (p, section) in ps {
         let Some(begin) = attr(p, "begin") else { continue };
         let start = ttml_time(begin);
         let end = ttml_time(attr(p, "end").unwrap_or_default());
@@ -2239,7 +2247,7 @@ pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
         if let Some(k) = attr(p, "key") {
             keys.entry(k.to_owned()).or_default().push(lines.len());
         }
-        lines.push(Line { start, dur: end.saturating_sub(start), text, parts, agent, ..Default::default() });
+        lines.push(Line { start, dur: end.saturating_sub(start), text, parts, agent, section: section.map(str::to_owned), ..Default::default() });
     }
     // Translations and transliterations, matched to lines by key.
     let meta_root = head_meta.and_then(|m| m.descendants().find(|n| n.tag_name().name() == "iTunesMetadata")).or(head_meta);
@@ -2384,6 +2392,22 @@ mod tests {
         assert_eq!(bl.sync, Sync::Word);
         assert!(bl.lines.iter().any(|l| l.timed_roman.len() > 3));
         assert_eq!(bl.songwriters, vec!["野田洋次郎"]);
+    }
+
+    #[test]
+    fn ttml_preserves_song_part_section() {
+        let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+<body dur="60.0">
+<div itunes:songPart="Verse"><p begin="5.0" end="8.0">Verse line</p></div>
+<div itunes:songPart="Chorus"><p begin="25.0" end="28.0">Chorus line</p></div>
+<div><p begin="40.0" end="43.0">Unlabeled line</p></div>
+</body></tt>"#;
+        let t = parse_ttml(xml, 60_000);
+        let sung: Vec<&Line> = t.lines.iter().filter(|l| !l.instrumental).collect();
+        assert_eq!(sung.len(), 3);
+        assert_eq!(sung[0].section.as_deref(), Some("Verse"));
+        assert_eq!(sung[1].section.as_deref(), Some("Chorus"));
+        assert_eq!(sung[2].section, None);
     }
 
     #[test]

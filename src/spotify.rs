@@ -2,6 +2,11 @@
 //!
 //! Parses Spotify track, album, and playlist links and resolves them
 //! via public oEmbed and embed metadata for seamless in-app import and playback.
+//!
+//! Note on `sonorahq/sonora-core` `84bbfa3` + `183563a` (Spotify sign-in renewal after
+//! sleep/401 and `finish_renewals`): not applicable here. BitChord has no Spotify OAuth
+//! session, bearer token, `dealer`, or `access_point`—only stateless public link transfer
+//! through `/embed` and `/oembed`.
 
 use serde::Deserialize;
 

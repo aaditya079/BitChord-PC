@@ -1063,10 +1063,36 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     };
     let mid = run_l + (run_w - 8.0) / 2.0;
     if !narrow {
-        let on = remote_state.map_or_else(|| app.queue.shuffled(), |st| st.shuffle);
-        let r = tbtn(ui, run_l + 14.0, "shuffle", if on { "Restore original order" } else { "Shuffle up next" });
+        let shuffle_mode = match remote_state {
+            Some(st) => {
+                if st.shuffle {
+                    super::ShuffleMode::Shuffle
+                } else {
+                    super::ShuffleMode::Off
+                }
+            }
+            None => {
+                if app.shuffle_mode.is_smart() {
+                    super::ShuffleMode::Smart
+                } else if app.queue.shuffled() {
+                    super::ShuffleMode::Shuffle
+                } else {
+                    super::ShuffleMode::Off
+                }
+            }
+        };
+        let on = shuffle_mode.is_on();
+        let smart = shuffle_mode.is_smart();
+        let r = tbtn(ui, run_l + 14.0, "shuffle", shuffle_mode.tooltip());
         let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
         glyphs::draw(ui, r.rect.center(), 28.0, glyphs::SHUFFLE, if on { accent } else { ink(h) });
+        if smart {
+            // Distinct badge dot for Smart Shuffle (inspired by sonorahq/sonora 7e2805c / #2107)
+            // so users can tell Off vs Shuffle vs Smart Shuffle apart at a glance.
+            let dot = r.rect.center() + vec2(9.0, -7.0);
+            ui.painter().circle_filled(dot, 3.0, accent);
+            ui.painter().circle_stroke(dot, 3.0, egui::Stroke::new(1.0, theme::shade(0.6)));
+        }
         if r.clicked() {
             if is_remote {
                 if let Some(mc) = &app.mobile_connect {
