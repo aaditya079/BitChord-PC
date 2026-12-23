@@ -130,8 +130,11 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static ERROR: Mutex<Option<String>> = Mutex::new(None);
+type FileStamp = (u64, Option<std::time::SystemTime>);
+type CheckedMap = std::collections::HashMap<PathBuf, FileStamp>;
+
 /// Files whose SHA-256 was checked this session, keyed by `(size, mtime)` so edits invalidate the cache.
-static CHECKED: Mutex<Option<std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>)>>> = Mutex::new(None);
+static CHECKED: Mutex<Option<CheckedMap>> = Mutex::new(None);
 /// A file was found damaged (and deleted): the download is offered again to repair it.
 static DAMAGED: AtomicBool = AtomicBool::new(false);
 /// Sing's files are being removed: no install starts meanwhile.
@@ -200,7 +203,7 @@ fn sha256_of(p: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", sha.finalize()))
 }
 
-fn file_stamp(p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+fn file_stamp(p: &Path) -> Option<FileStamp> {
     let m = p.metadata().ok()?;
     Some((m.len(), m.modified().ok()))
 }
