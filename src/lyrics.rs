@@ -2165,6 +2165,9 @@ fn ttml_parts(node: roxmltree::Node, line_start: i32) -> (Vec<Part>, String, boo
     let mut e: Vec<Part> = Vec::new();
     let mut timed = false;
     for u in node.children() {
+        if u.is_element() && attr(u, "role") == Some("x-translation") {
+            continue;
+        }
         let bg = u.is_element() && attr(u, "role") == Some("x-bg");
         let group: Vec<roxmltree::Node> = if bg { u.children().collect() } else { vec![u] };
         for m in group {
@@ -2243,11 +2246,32 @@ pub fn parse_ttml(text: &str, song_ms: i32) -> Ttml {
         let end = ttml_time(attr(p, "end").unwrap_or_default());
         let (parts, text, timed) = ttml_parts(p, start);
         word_synced |= timed;
+        let inline_translations: Vec<(String, String)> = p
+            .children()
+            .filter(|u| u.is_element() && attr(*u, "role") == Some("x-translation"))
+            .filter_map(|u| {
+                let txt = span_text(u);
+                if txt.is_empty() {
+                    return None;
+                }
+                let lang = attr(u, "lang").or(language.as_deref()).unwrap_or("en");
+                Some((lang.to_owned(), txt))
+            })
+            .collect();
         let agent = attr(p, "agent").map(|a| agents.get(a).cloned().unwrap_or_else(|| a.to_owned()));
         if let Some(k) = attr(p, "key") {
             keys.entry(k.to_owned()).or_default().push(lines.len());
         }
-        lines.push(Line { start, dur: end.saturating_sub(start), text, parts, agent, section: section.map(str::to_owned), ..Default::default() });
+        lines.push(Line {
+            start,
+            dur: end.saturating_sub(start),
+            text,
+            parts,
+            agent,
+            section: section.map(str::to_owned),
+            translations: inline_translations,
+            ..Default::default()
+        });
     }
     // Translations and transliterations, matched to lines by key.
     let meta_root = head_meta.and_then(|m| m.descendants().find(|n| n.tag_name().name() == "iTunesMetadata")).or(head_meta);
@@ -2371,6 +2395,16 @@ mod tests {
         assert_eq!(t.lines[2].agent.as_deref(), Some("v2"));
         assert!(t.lines[2].parts.is_empty());
         assert!(t.lines.last().unwrap().instrumental);
+    }
+
+    #[test]
+    fn ttml_preserves_inline_x_translation_spans() {
+        let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body dur="10.0"><div>
+<p begin="1.0" end="4.0"><span begin="1.0" end="2.0">Bonjour</span> <span begin="2.0" end="3.0">monde</span><span ttm:role="x-translation" xml:lang="en">Hello world</span></p>
+</div></body></tt>"#;
+        let t = parse_ttml(xml, 0);
+        assert_eq!(t.lines[0].text, "Bonjour monde");
+        assert_eq!(t.lines[0].translations, vec![("en".to_owned(), "Hello world".to_owned())]);
     }
 
     #[test]

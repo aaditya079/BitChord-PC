@@ -164,7 +164,7 @@ The built binary will be in `target/release/`. See [CONTRIBUTING.md](CONTRIBUTIN
 
 BitChord PC builds on open-source work from:
 
-- **[TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC)** — Official BitChord for PC repository and upstream desktop protocol/feature reference.
+- **[TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC)** — Official BitChord for PC repository and upstream desktop protocol/feature reference, including Beautiful Lyrics style inspiration (`#78`, crediting **[sobrycen/beautiful-lyrics](https://github.com/sobrycen/beautiful-lyrics)** by SoCalifornian).
 - **[grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs) (Aeri)** — Original native Rust YouTube Music desktop client (`egui` + `rodio` engine) forming the core player architecture, plus upstream feature and fix ports (`#1077`, `#1222`, `#1230`, `#1237`, `#1238`, `#1241`, `#1242`, `#1251`, `#1259`, `#1263`, `#1268`, `#1273`, `#1274`, `#1275`, `#1281`, `#1290`, `#1294`) and the additive **Community Themes** preset/marketplace integration (`themes.aerimusic.app`). Full credit to grapedjuice, upstream contributors (@pham-noah, @Suko, Bagas, carlos), and community theme creators.
 - **[sonorahq/sonora](https://github.com/sonorahq/sonora) & [sonorahq/sonora-core](https://github.com/sonorahq/sonora-core)** — Smart Shuffle 3rd shuffle mode (`#2107`) and defensive broken-MP4 header hardening (`sonora-core#12`). Full credit to the Sonora contributors.
 - **[LoserDenji/Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived)** — Community desktop continuation, streaming fixes, and UI/feature enhancements.

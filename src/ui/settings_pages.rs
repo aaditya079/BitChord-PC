@@ -1960,6 +1960,27 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             });
         }
         divider(ui);
+        // Native Rust/egui preset tuned to Beautiful Lyrics (credit: sobrycen/beautiful-lyrics,
+        // SoCalifornian, and TeamBitChord/BitChord-PC#78).
+        let is_beautiful = !app.lyric_light && app.lyric_fx && app.lyric_prefs.glow_boost && app.anim_bg && !app.disable_blur;
+        setting_row(
+            ui,
+            "Beautiful Lyrics style",
+            Some("One-click preset for the Apple Music-style look: Full renderer, syllable glow, blur on upcoming lines, and drifting backdrop. Inspired by sobrycen/beautiful-lyrics (SoCalifornian) and TeamBitChord/BitChord-PC#78."),
+            |ui| {
+                let label = if is_beautiful { "Active" } else { "Apply" };
+                if pill(ui, label, None, !is_beautiful).clicked() {
+                    app.lyric_light = false;
+                    app.lyric_fx = true;
+                    app.lyric_prefs.glow_boost = true;
+                    app.lyric_prefs.glow_strength = app.lyric_prefs.glow_strength.max(0.75);
+                    app.anim_bg = true;
+                    app.disable_blur = false;
+                    app.visual = theme::VisualPreset::Custom;
+                }
+            },
+        );
+        divider(ui);
         setting_row(ui, "Lyrics renderer", Some("How the synced lyrics are drawn. Full is every per-letter animation; Light, ported from Sonora, draws whole words with a plain clipped sweep and one eased scroll — much the same look for a fraction of the work each frame. It gives up the letter waves, the words' sideways pop and the line's swell; Barebones uses it."), |ui| {
             let mut pick = None;
             let btn = dropdown_button(ui, if app.lyric_light { "Light" } else { "Full" }, 160.0, "Lyrics renderer");
