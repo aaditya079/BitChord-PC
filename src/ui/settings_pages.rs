@@ -322,6 +322,80 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
                     sign_in = pill(ui, "Sign in with Google", Some(icon::CIRCLE_USER), true).clicked();
                 }
             });
+            divider(ui);
+            let show_paste_id = egui::Id::unique("browser_signin_show_paste");
+            let paste_buf_id = egui::Id::unique("browser_signin_cookie_buf");
+            let paste_err_id = egui::Id::unique("browser_signin_err");
+            let mut show_paste = ui.data(|d| d.get_temp::<bool>(show_paste_id).unwrap_or(false));
+            let mut open_browser = false;
+            let mut import_file = false;
+            setting_row(
+                ui,
+                "Sign in via default browser",
+                Some("Use Chrome, Edge, or Firefox if Google blocks the embedded sign-in window or if you use passkeys. Cookies are saved encrypted in your OS credential store."),
+                |ui| {
+                    open_browser = pill(ui, "Open browser", None, false).clicked();
+                    import_file = pill(ui, "Import cookies.txt…", None, false).clicked();
+                    if pill(ui, if show_paste { "Hide paste" } else { "Paste cookies" }, None, false).clicked() {
+                        show_paste = !show_paste;
+                        ui.data_mut(|d| d.insert_temp(show_paste_id, show_paste));
+                    }
+                },
+            );
+            if open_browser {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://music.youtube.com/"));
+            }
+            if import_file
+                && let Some(path) = rfd::FileDialog::new().add_filter("Cookies", &["txt", "cookie"]).pick_file()
+            {
+                match std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| super::account::parse_browser_cookies(&s)) {
+                    Ok(cookie) => {
+                        ui.data_mut(|d| {
+                            d.remove_temp::<String>(paste_err_id);
+                            d.remove_temp::<String>(paste_buf_id);
+                        });
+                        app.backend.request(crate::backend::Req::SetCookie(cookie));
+                    }
+                    Err(e) => {
+                        ui.data_mut(|d| d.insert_temp(paste_err_id, format!("{e:#}")));
+                    }
+                }
+            }
+            if show_paste {
+                let mut buf = ui.data(|d| d.get_temp::<String>(paste_buf_id).unwrap_or_default());
+                let mut submit = false;
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut buf)
+                        .password(true)
+                        .desired_width((ui.available_width() - 110.0).max(180.0))
+                        .hint_text("Paste Cookie header or Netscape cookies.txt");
+                    ui.add(edit);
+                    submit = pill(ui, "Sign in", None, true).clicked();
+                });
+                if submit {
+                    match super::account::parse_browser_cookies(&buf) {
+                        Ok(cookie) => {
+                            buf.clear();
+                            ui.data_mut(|d| {
+                                d.remove_temp::<String>(paste_buf_id);
+                                d.remove_temp::<String>(paste_err_id);
+                                d.insert_temp(show_paste_id, false);
+                            });
+                            app.backend.request(crate::backend::Req::SetCookie(cookie));
+                        }
+                        Err(e) => {
+                            ui.data_mut(|d| d.insert_temp(paste_err_id, format!("{e:#}")));
+                        }
+                    }
+                } else {
+                    ui.data_mut(|d| d.insert_temp(paste_buf_id, buf));
+                }
+            }
+            if let Some(err) = ui.data(|d| d.get_temp::<String>(paste_err_id)) {
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).font(theme::regular(12.0)).color(theme::RED));
+            }
         }
         divider(ui);
         // Listen together, under the account it borrows its name from: the page holds

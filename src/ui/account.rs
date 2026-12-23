@@ -123,6 +123,97 @@ impl App {
     }
 }
 
+/// Parse YouTube Music cookies imported from a user's default browser.
+/// Accepts either a raw `Cookie:` header value or a Netscape `cookies.txt` file
+/// (keeping `#HttpOnly_` entries for `youtube.com` domains). Strips control characters
+/// from cookie names/values and requires `SAPISID` or `__Secure-3PAPISID`.
+pub(super) fn parse_browser_cookies(raw: &str) -> anyhow::Result<String> {
+    let clean = |s: &str| s.chars().filter(|c| !matches!(c, '\r' | '\n' | '\t' | '\0')).collect::<String>();
+    let is_youtube_domain = |d: &str| {
+        let d = d.trim_start_matches('.').to_ascii_lowercase();
+        d == "youtube.com" || d.ends_with(".youtube.com")
+    };
+    let trimmed = raw.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "paste a Cookie header or import a cookies.txt file");
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let looks_netscape = trimmed.starts_with("# Netscape HTTP Cookie File")
+        || trimmed.lines().any(|l| {
+            let l = l.strip_prefix("#HttpOnly_").unwrap_or(l);
+            !l.starts_with('#') && l.split('\t').count() >= 7
+        });
+
+    if looks_netscape {
+        for line in trimmed.lines() {
+            let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() < 7 || !is_youtube_domain(fields[0]) {
+                continue;
+            }
+            let name = clean(fields[5].trim());
+            let val = clean(fields[6].trim());
+            if !name.is_empty() {
+                pairs.push((name, val));
+            }
+        }
+        anyhow::ensure!(!pairs.is_empty(), "no youtube.com cookies found in cookies.txt");
+    } else {
+        let header = trimmed
+            .strip_prefix("Cookie:")
+            .or_else(|| trimmed.strip_prefix("cookie:"))
+            .unwrap_or(trimmed);
+        for kv in header.split(';') {
+            if let Some((k, v)) = kv.trim().split_once('=') {
+                let k = clean(k.trim());
+                let v = clean(v.trim());
+                if !k.is_empty() {
+                    pairs.push((k, v));
+                }
+            }
+        }
+        anyhow::ensure!(!pairs.is_empty(), "no name=value cookies found");
+    }
+
+    let has_auth = pairs.iter().any(|(k, v)| (k == "SAPISID" || k == "__Secure-3PAPISID") && !v.is_empty());
+    anyhow::ensure!(
+        has_auth,
+        "missing SAPISID cookie — make sure you are signed in to music.youtube.com in your browser"
+    );
+
+    Ok(pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_browser_cookies;
+
+    #[test]
+    fn parses_raw_cookie_header_and_strips_controls() {
+        let raw = "Cookie: SAPISID=abc\r\n123; HSID=xyz;\tSID=qwe";
+        let got = parse_browser_cookies(raw).unwrap();
+        assert_eq!(got, "SAPISID=abc123; HSID=xyz; SID=qwe");
+    }
+
+    #[test]
+    fn parses_netscape_cookies_txt_including_httponly() {
+        let txt = "# Netscape HTTP Cookie File\n\
+                   .example.com\tTRUE\t/\tTRUE\t0\tOTHER\t1\n\
+                   #HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t2147483647\t__Secure-3PSID\tsecret\n\
+                   .youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\ttok123\n";
+        let got = parse_browser_cookies(txt).unwrap();
+        assert_eq!(got, "__Secure-3PSID=secret; SAPISID=tok123");
+    }
+
+    #[test]
+    fn rejects_missing_sapisid() {
+        let err = parse_browser_cookies("HSID=abc; SID=def").unwrap_err();
+        assert!(err.to_string().contains("SAPISID"));
+    }
+}
+
 /// File types YouTube Music accepts for upload.
 const UPLOAD_EXTS: &[&str] = &["mp3", "m4a", "flac", "ogg", "wma"];
 
