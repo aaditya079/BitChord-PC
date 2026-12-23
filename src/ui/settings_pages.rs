@@ -734,6 +734,24 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
+            let cur_id = app.playing_id().map(str::to_owned);
+            let has_saved = cur_id.as_deref().is_some_and(|id| app.song_sound.contains_key(id));
+            let song_desc = match app.playing_track().map(|t| t.title.as_str()) {
+                Some(title) if has_saved => format!("Custom speed & EQ saved for “{title}” ({} saved total).", app.song_sound.len()),
+                Some(title) => format!("Remember the current speed & EQ settings for “{title}” (Aeri #1247)."),
+                None => "Play a song to remember custom speed & EQ settings for it (Aeri #1247).".to_owned(),
+            };
+            setting_row(ui, "Per-song speed & EQ", Some(&song_desc), |ui| {
+                ui.add_enabled_ui(cur_id.is_some(), |ui| {
+                    if has_saved && pill(ui, "Forget", None, false).clicked() {
+                        app.forget_current_song_sound();
+                    }
+                    if pill(ui, if has_saved { "Update" } else { "Remember" }, None, !has_saved).clicked() {
+                        app.save_current_song_sound();
+                    }
+                });
+            });
+            divider(ui);
             setting_row(ui, "Prevent clipping", Some("Turn everything down by as much as the bands boost, so loud songs are less likely to crackle."), |ui| {
                 if toggle(ui, &mut app.eq_no_clip, "Prevent clipping").changed() {
                     app.set_eq();

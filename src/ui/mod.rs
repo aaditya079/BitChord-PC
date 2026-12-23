@@ -65,6 +65,15 @@ use lists::{LIKED_MUSIC, Lists};
 use queue::Queue;
 use dev::{dev_script, dev_screenshot, dev_var};
 use dialogs::text_field;
+/// Per-song speed and equalizer memory (ported from `grapedjuice/ytm-rs` Aeri `#1247`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SongSound {
+    pub eq_on: bool,
+    pub eq_gains: crate::audio::eq::Gains,
+    pub tempo_on: bool,
+    pub speed: f32,
+}
+
 pub use playback::ShuffleMode;
 pub use queue::Repeat;
 
@@ -1007,6 +1016,8 @@ pub struct App {
     pub auto_device_eq: bool,
     /// Saved EQ band gains per output device id (`"default"` for system default).
     pub device_eq: HashMap<String, crate::audio::eq::Gains>,
+    /// Saved speed & EQ settings per track ID (Aeri `#1247`).
+    pub song_sound: HashMap<String, SongSound>,
     /// Native Subsonic / Navidrome personal media server config.
     pub subsonic: crate::subsonic::SubsonicConfig,
     pub subsonic_status: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
@@ -1445,6 +1456,7 @@ impl App {
             crossfeed: get("crossfeed").is_some_and(|v| v == "1"),
             auto_device_eq: get("auto_device_eq").is_some_and(|v| v == "1"),
             device_eq: get("device_eq").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            song_sound: get("song_sound").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             subsonic: crate::subsonic::SubsonicConfig {
                 url: get("subsonic_url").unwrap_or_default(),
                 username: get("subsonic_user").unwrap_or_default(),
@@ -2814,6 +2826,9 @@ impl eframe::App for App {
         storage.set_string("auto_device_eq", b(self.auto_device_eq));
         if let Ok(json) = serde_json::to_string(&self.device_eq) {
             storage.set_string("device_eq", json);
+        }
+        if let Ok(json) = serde_json::to_string(&self.song_sound) {
+            storage.set_string("song_sound", json);
         }
         storage.set_string("subsonic_url", self.subsonic.url.clone());
         storage.set_string("subsonic_user", self.subsonic.username.clone());

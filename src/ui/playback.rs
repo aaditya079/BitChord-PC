@@ -551,6 +551,7 @@ impl App {
     fn start_current_ex(&mut self, at: Duration, report: bool, as_song: bool, keep_audio: bool) {
         let as_song = std::mem::take(&mut self.resume_as_song) || as_song;
         let Some(track) = self.current().cloned() else { return };
+        self.apply_song_sound(&track.id);
         // A natural Automix handoff keeps the outgoing song on screen until the next one
         // is louder (see `MixFrom`); any other play switches at once.
         let mixing = self.pending_mix.is_some();
@@ -691,6 +692,46 @@ impl App {
         }
         let key = self.output_device.as_ref().map_or("default", |(id, _)| id.as_str()).to_owned();
         self.device_eq.insert(key, self.eq_gains);
+    }
+
+    /// Save the current EQ & speed settings for the currently playing song (Aeri `#1247`).
+    pub(crate) fn save_current_song_sound(&mut self) {
+        let Some(id) = self.playing_id().map(str::to_owned) else { return };
+        if self.song_sound.len() >= 500 && !self.song_sound.contains_key(&id) {
+            if let Some(oldest) = self.song_sound.keys().next().cloned() {
+                self.song_sound.remove(&oldest);
+            }
+        }
+        self.song_sound.insert(
+            id,
+            super::SongSound {
+                eq_on: self.eq_on,
+                eq_gains: self.eq_gains,
+                tempo_on: self.tempo_on,
+                speed: self.speed,
+            },
+        );
+        self.toast("Saved speed & EQ for this song");
+    }
+
+    /// Remove saved speed & EQ memory for the currently playing song (Aeri `#1247`).
+    pub(crate) fn forget_current_song_sound(&mut self) {
+        let Some(id) = self.playing_id().map(str::to_owned) else { return };
+        if self.song_sound.remove(&id).is_some() {
+            self.toast("Forgot custom speed & EQ for this song");
+        }
+    }
+
+    /// Apply saved speed & EQ settings for `track_id` if present (Aeri `#1247`).
+    pub(crate) fn apply_song_sound(&mut self, track_id: &str) {
+        if let Some(saved) = self.song_sound.get(track_id).copied() {
+            self.eq_on = saved.eq_on;
+            self.eq_gains = saved.eq_gains;
+            self.tempo_on = saved.tempo_on;
+            self.speed = if saved.speed.is_finite() { saved.speed.clamp(0.25, 4.0) } else { 1.0 };
+            self.set_eq();
+            self.sync_tempo();
+        }
     }
 
     pub(crate) fn apply_output_device(&mut self, pick: Option<(String, String)>) {
