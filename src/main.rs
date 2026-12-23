@@ -57,6 +57,7 @@ pub mod subsonic;
 mod stream;
 pub mod thumbar;
 mod theme;
+mod themes_site;
 mod transfer;
 mod translate;
 mod tray;

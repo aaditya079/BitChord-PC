@@ -469,6 +469,322 @@ pub fn cover(id: &str) -> Option<&'static [u8]> {
     COVERS.iter().find(|(k, _)| *k == id).map(|(_, b)| *b)
 }
 
+// ---------------------------------------------------------------------------
+// Community JSON theme presets (Aeri / `grapedjuice/ytm-rs` compatible)
+// ---------------------------------------------------------------------------
+
+/// Maximum accepted size of a single community theme JSON file (512 KiB).
+pub const MAX_THEME_BYTES: usize = 512 * 1024;
+
+/// A community JSON theme preset loaded from `<data_dir>/themes/<id>.json` or
+/// downloaded from `themes.aerimusic.app`.
+///
+/// Compatible with `grapedjuice/ytm-rs` (Aeri) theme exports. Unknown keys are
+/// ignored safely so schema drift never crashes the app.
+///
+/// Intentionally does **not** touch `win_glass_surface` or the Desktop Lyrics
+/// `LWA_COLORKEY` overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunityPreset {
+    pub id: String,
+    pub name: String,
+    pub creators: Vec<String>,
+    pub source: Option<String>,
+    /// `"light"`, `"dark"`, or `"system"`.
+    pub appearance: Option<String>,
+    pub anim_bg: Option<bool>,
+    pub reactive_bg: Option<bool>,
+    pub disable_blur: Option<bool>,
+    /// RGB accent parsed from `#RRGGBB` or `[r, g, b]` when present.
+    pub accent: Option<[u8; 3]>,
+    pub font: Option<String>,
+}
+
+/// Directory holding installed community themes and the marketplace cache.
+pub fn themes_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("themes")
+}
+
+/// Whether `id` is reserved for a built-in theme preset.
+pub fn is_builtin(id: &str) -> bool {
+    matches!(id, DEFAULT_ID | "bitchord" | "classic" | "system" | "default")
+        || all().iter().any(|p| p.id == id)
+}
+
+/// Validate a community theme ID:
+/// lowercase ASCII letters, digits, and hyphens; 1..=64 bytes; no traversal or
+/// separators; no leading/trailing hyphen; not a Windows reserved device name
+/// or a built-in theme name.
+pub fn valid_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 {
+        return false;
+    }
+    if id.contains("..") || id.contains('/') || id.contains('\\') {
+        return false;
+    }
+    if id.starts_with('-') || id.ends_with('-') {
+        return false;
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    if matches!(
+        id,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    ) {
+        return false;
+    }
+    !is_builtin(id)
+}
+
+fn clean_opt_str(v: &serde_json::Value, max_chars: usize) -> Option<String> {
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let line: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= max_chars {
+        Some(line)
+    } else {
+        let mut cut: String = line.chars().take(max_chars.saturating_sub(1)).collect();
+        cut.push('…');
+        Some(cut)
+    }
+}
+
+fn parse_accent(v: &serde_json::Value) -> Option<[u8; 3]> {
+    if let Some(s) = v.as_str() {
+        let c = hex(s.trim())?;
+        return Some([c.r(), c.g(), c.b()]);
+    }
+    if let Some(arr) = v.as_array()
+        && arr.len() == 3
+    {
+        let r = u8::try_from(arr[0].as_u64()?).ok()?;
+        let g = u8::try_from(arr[1].as_u64()?).ok()?;
+        let b = u8::try_from(arr[2].as_u64()?).ok()?;
+        return Some([r, g, b]);
+    }
+    None
+}
+
+/// Safely parse an Aeri-compatible community theme JSON document.
+/// Unknown keys and malformed optional fields are ignored rather than failing.
+pub fn parse_community(id: &str, raw_json: &str) -> anyhow::Result<CommunityPreset> {
+    anyhow::ensure!(valid_id(id), "invalid theme id: {id:?}");
+    anyhow::ensure!(
+        raw_json.len() <= MAX_THEME_BYTES,
+        "theme exceeds {} byte limit",
+        MAX_THEME_BYTES
+    );
+    let root: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| anyhow::anyhow!("invalid theme JSON: {e}"))?;
+    anyhow::ensure!(root.is_object(), "theme JSON root must be an object");
+
+    let name = clean_opt_str(&root["name"], 60)
+        .or_else(|| clean_opt_str(&root["__name"], 60))
+        .unwrap_or_else(|| id.to_owned());
+
+    let creators = root
+        .get("creators")
+        .or_else(|| root.get("__creators"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| clean_opt_str(item, 40))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let source = clean_opt_str(&root["source"], 240)
+        .or_else(|| clean_opt_str(&root["__source"], 240));
+
+    let appearance = root["appearance"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "light" | "dark" | "system"));
+
+    let anim_bg = root["anim_bg"].as_bool();
+    let reactive_bg = root["reactive_bg"].as_bool();
+    let disable_blur = root["disable_blur"].as_bool();
+    let accent = root.get("accent").and_then(parse_accent);
+    let font = clean_opt_str(&root["font"], 40)
+        .or_else(|| clean_opt_str(&root["app"]["font"], 40));
+
+    Ok(CommunityPreset {
+        id: id.to_owned(),
+        name,
+        creators,
+        source,
+        appearance,
+        anim_bg,
+        reactive_bg,
+        disable_blur,
+        accent,
+        font,
+    })
+}
+
+/// List all valid installed community presets from `<data_dir>/themes/*.json`.
+pub fn list_installed(data_dir: &std::path::Path) -> Vec<CommunityPreset> {
+    let dir = themes_dir(data_dir);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if path.file_name().and_then(|n| n.to_str()) == Some("marketplace-cache.json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !valid_id(stem) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > MAX_THEME_BYTES as u64 {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(preset) = parse_community(stem, &raw) {
+            out.push(preset);
+        }
+    }
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// Load one installed community preset by id from `<data_dir>/themes/<id>.json`.
+pub fn load(data_dir: &std::path::Path, id: &str) -> Option<CommunityPreset> {
+    if !valid_id(id) {
+        return None;
+    }
+    let path = themes_dir(data_dir).join(format!("{id}.json"));
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > MAX_THEME_BYTES as u64 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    parse_community(id, &raw).ok()
+}
+
+/// Validate and atomically install a community preset JSON file into `<data_dir>/themes/<id>.json`.
+pub fn install(
+    data_dir: &std::path::Path,
+    id: &str,
+    raw_json: &str,
+) -> anyhow::Result<CommunityPreset> {
+    let parsed = parse_community(id, raw_json)?;
+    let dir = themes_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!("{id}.json.tmp"));
+    std::fs::write(&tmp, raw_json)?;
+    std::fs::rename(&tmp, &target)?;
+    Ok(parsed)
+}
+
+/// Remove an installed community preset file if it exists.
+pub fn remove(data_dir: &std::path::Path, id: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(valid_id(id), "invalid theme id: {id:?}");
+    let path = themes_dir(data_dir).join(format!("{id}.json"));
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Export a [`CommunityPreset`] as pretty-printed JSON.
+#[allow(dead_code)]
+pub fn export_json(preset: &CommunityPreset) -> String {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), serde_json::Value::String(preset.id.clone()));
+    obj.insert("name".into(), serde_json::Value::String(preset.name.clone()));
+    if !preset.creators.is_empty() {
+        obj.insert(
+            "creators".into(),
+            serde_json::Value::Array(
+                preset
+                    .creators
+                    .iter()
+                    .map(|c| serde_json::Value::String(c.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(source) = &preset.source {
+        obj.insert("source".into(), serde_json::Value::String(source.clone()));
+    }
+    if let Some(appearance) = &preset.appearance {
+        obj.insert(
+            "appearance".into(),
+            serde_json::Value::String(appearance.clone()),
+        );
+    }
+    if let Some(v) = preset.anim_bg {
+        obj.insert("anim_bg".into(), serde_json::Value::Bool(v));
+    }
+    if let Some(v) = preset.reactive_bg {
+        obj.insert("reactive_bg".into(), serde_json::Value::Bool(v));
+    }
+    if let Some(v) = preset.disable_blur {
+        obj.insert("disable_blur".into(), serde_json::Value::Bool(v));
+    }
+    if let Some([r, g, b]) = preset.accent {
+        obj.insert(
+            "accent".into(),
+            serde_json::Value::String(format!("#{r:02x}{g:02x}{b:02x}")),
+        );
+    }
+    if let Some(font) = &preset.font {
+        obj.insert("font".into(), serde_json::Value::String(font.clone()));
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_else(|_| "{}".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +803,97 @@ mod tests {
         }
         assert_eq!(all().len(), list.len() + 1);
         assert_eq!(get("nope").id, DEFAULT_ID);
+    }
+
+    #[test]
+    fn valid_id_rules() {
+        assert!(valid_id("a"));
+        assert!(valid_id("midnight-drive"));
+        assert!(valid_id("theme-2026"));
+        assert!(valid_id(&"a".repeat(64)));
+
+        for bad in [
+            "",
+            "-leading",
+            "trailing-",
+            "Upper",
+            "has_underscore",
+            "has.dot",
+            "../evil",
+            "a/b",
+            "a\\b",
+            "a..b",
+            "con",
+            "nul",
+            "com1",
+            "lpt9",
+            "classic",
+            "bitchord",
+            "ytm-rs",
+            "system",
+            "default",
+        ] {
+            assert!(!valid_id(bad), "expected invalid id: {bad:?}");
+        }
+        assert!(!valid_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn parse_community_handles_unknown_keys_bad_hex_and_oversized() {
+        let json = r##"{
+            "name": "Midnight Drive",
+            "creators": ["alice", "  bob  ", ""],
+            "source": "Aeri themes: https://themes.aerimusic.app/theme/midnight-drive v3",
+            "appearance": "DARK",
+            "anim_bg": true,
+            "reactive_bg": false,
+            "disable_blur": true,
+            "accent": "#ff8800",
+            "font": "inter",
+            "unknown_future_key": { "nested": [1, 2, 3] }
+        }"##;
+        let p = parse_community("midnight-drive", json).unwrap();
+        assert_eq!(p.id, "midnight-drive");
+        assert_eq!(p.name, "Midnight Drive");
+        assert_eq!(p.creators, ["alice", "bob"]);
+        assert_eq!(p.appearance.as_deref(), Some("dark"));
+        assert_eq!(p.anim_bg, Some(true));
+        assert_eq!(p.reactive_bg, Some(false));
+        assert_eq!(p.disable_blur, Some(true));
+        assert_eq!(p.accent, Some([0xff, 0x88, 0x00]));
+        assert_eq!(p.font.as_deref(), Some("inter"));
+
+        // Bad hex and unknown appearance are ignored safely rather than failing.
+        let bad_fields = r##"{ "name": "Loose", "accent": "#zzzzzz", "appearance": "neon" }"##;
+        let p2 = parse_community("loose-theme", bad_fields).unwrap();
+        assert_eq!(p2.accent, None);
+        assert_eq!(p2.appearance, None);
+
+        // RGB array accent works.
+        let rgb = r#"{ "accent": [12, 34, 56] }"#;
+        assert_eq!(parse_community("rgb-theme", rgb).unwrap().accent, Some([12, 34, 56]));
+
+        // Oversized payload is rejected.
+        let huge = format!(r#"{{"name":"{}"}}"#, "x".repeat(MAX_THEME_BYTES + 16));
+        assert!(parse_community("huge-theme", &huge).is_err());
+
+        // Export round-trips cleanly.
+        let exported = export_json(&p);
+        assert_eq!(parse_community("midnight-drive", &exported).unwrap(), p);
+    }
+
+    #[test]
+    fn install_load_list_and_remove_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("bitchord-preset-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let raw = r##"{ "name": "Neon Glass", "creators": ["tester"], "accent": "#00ccff" }"##;
+        let installed = install(&dir, "neon-glass", raw).unwrap();
+        assert_eq!(installed.name, "Neon Glass");
+        assert_eq!(load(&dir, "neon-glass").unwrap(), installed);
+        assert_eq!(list_installed(&dir), [installed]);
+        remove(&dir, "neon-glass").unwrap();
+        assert!(load(&dir, "neon-glass").is_none());
+        assert!(list_installed(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

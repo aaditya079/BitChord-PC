@@ -1932,6 +1932,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         settings_zoom(ui);
     });
+    super::theme_store::section(app, ui);
 }
 
 /// Settings › Appearance › Zoom: the size of everything, as Ctrl + plus / minus sets it.

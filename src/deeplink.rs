@@ -48,21 +48,24 @@ impl Claim {
     }
 }
 
-/// What a launch argument (or a hand-off message) asked for: a relay jam room, or
-/// a Listen Together party (with the custom server its invite names).
+/// What a launch argument (or a hand-off message) asked for: a relay jam room,
+/// a Listen Together party (with the custom server its invite names), or a
+/// community theme to open/install.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Invite {
     Jam(String),
     Party(String, Option<String>),
+    Theme(String),
 }
 
 impl Invite {
-    /// Over the hand-off channel: a plain code, or a `party:CODE[|server]` line.
+    /// Over the hand-off channel: a plain code, a `party:CODE[|server]` line, or `theme:ID`.
     pub fn message(&self) -> String {
         match self {
             Self::Jam(code) => code.clone(),
             Self::Party(code, None) => format!("party:{code}"),
             Self::Party(code, Some(server)) => format!("party:{code}|{server}"),
+            Self::Theme(id) => format!("theme:{id}"),
         }
     }
 
@@ -71,17 +74,38 @@ impl Invite {
             let (code, server) = rest.split_once('|').map(|(c, s)| (c, Some(s))).unwrap_or((rest, None));
             return crate::party::clean_code(code).map(|code| Self::Party(code, server.map(str::to_owned)));
         }
+        if let Some(id) = msg.strip_prefix("theme:") {
+            return crate::preset::valid_id(id).then(|| Self::Theme(id.to_owned()));
+        }
         crate::jam::normalize_code(msg).map(Self::Jam)
     }
 }
 
-/// What a launch argument names, if it is a room link:
+/// Whether `scheme` is one of this app's custom URL schemes.
+pub fn own_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("bitchord")
+        || scheme.eq_ignore_ascii_case("aeri")
+        || scheme.eq_ignore_ascii_case("ytm-rs")
+}
+
+/// What a launch argument names, if it is a room link or theme link:
 /// `ytm-rs://jam/CODE[/]` (any case) or the jam share link with `?c=CODE` for a jam,
-/// `bitchord://party/CODE` or an `/invite/<CODE>` link for a party.
+/// `bitchord://party/CODE` or an `/invite/<CODE>` link for a party,
+/// or `bitchord://theme/<id>` / `aeri://theme/<id>` for a community theme.
 pub fn parse(arg: &str) -> Option<Invite> {
     let arg = arg.trim().trim_matches('"');
     let (scheme, rest) = arg.split_once("://")?;
     let rest = rest.split('#').next().unwrap_or("");
+    if own_scheme(scheme) {
+        let (path, _) = rest.split_once('?').unwrap_or((rest, ""));
+        let path = path.trim_end_matches('/');
+        if let Some((host, id)) = path.split_once('/')
+            && host.eq_ignore_ascii_case("theme")
+            && (scheme.eq_ignore_ascii_case("bitchord") || scheme.eq_ignore_ascii_case("aeri"))
+        {
+            return crate::preset::valid_id(id).then(|| Invite::Theme(id.to_owned()));
+        }
+    }
     if scheme.eq_ignore_ascii_case("ytm-rs") {
         // `jam/CODE`, `jam/CODE/`, or `jam/?c=CODE`.
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -620,6 +644,28 @@ mod tests {
         assert_eq!(Invite::from_message("party:XYZ789|https://p.example.com"), Some(Invite::Party("XYZ789".into(), Some("https://p.example.com".into()))));
         assert_eq!(Invite::from_message("party:XYZ78"), None);
         assert_eq!(Invite::from_message("nonsense"), None);
+        assert_eq!(Invite::Theme("midnight-drive".into()).message(), "theme:midnight-drive");
+        assert_eq!(Invite::from_message("theme:midnight-drive"), Some(Invite::Theme("midnight-drive".into())));
+        assert_eq!(Invite::from_message("theme:../evil"), None);
+    }
+
+    #[test]
+    fn theme_links() {
+        assert_eq!(parse("bitchord://theme/midnight-drive"), Some(Invite::Theme("midnight-drive".into())));
+        assert_eq!(parse("bitchord://theme/midnight-drive/?from=site#top"), Some(Invite::Theme("midnight-drive".into())));
+        assert_eq!(parse("aeri://theme/midnight-drive"), Some(Invite::Theme("midnight-drive".into())));
+        assert_eq!(parse("Aeri://Theme/neon-glass/"), Some(Invite::Theme("neon-glass".into())));
+        for bad in [
+            "bitchord://theme/",
+            "bitchord://theme/..",
+            "bitchord://theme/Upper",
+            "bitchord://theme/classic",
+            "bitchord://theme/midnight-drive/extra",
+            "aeri://theme/con",
+            "ytm-rs://theme/midnight-drive",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
     }
 
     #[test]

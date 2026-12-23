@@ -34,6 +34,7 @@ mod settings_pages;
 mod shell;
 mod sorts;
 mod storage;
+mod theme_store;
 mod titlebar;
 pub use mini::set_hwnd as set_mini_hwnd;
 pub use titlebar::{custom as custom_titlebar, init as init_titlebar, inset as titlebar_inset, set_hwnd as set_titlebar_hwnd};
@@ -827,6 +828,10 @@ pub struct App {
     clip_leads: Option<String>,
     /// Selected theme preset (see `preset.rs`).
     theme_id: String,
+    /// Installed community theme currently active, if any (see `theme_store.rs`).
+    active_theme: Option<String>,
+    /// Runtime state for the Community Themes section in Settings › Appearance.
+    theme_store: theme_store::StoreState,
     /// Preset whose chrome (glass, corner radius) is installed in the egui style.
     chrome_applied: Option<String>,
     /// Light or dark pages (the ytm-rs theme's; see `light_pages`).
@@ -1528,6 +1533,8 @@ impl App {
             art_changed: -10.0,
             accent: theme::RED,
             theme_id: crate::preset::DEFAULT_ID.to_owned(),
+            active_theme: get("active_theme").filter(|s| crate::preset::valid_id(s)),
+            theme_store: theme_store::StoreState::default(),
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
@@ -2239,6 +2246,31 @@ impl App {
         }
     }
 
+    /// Apply a community theme preset safely without touching `win_glass_surface`
+    /// or the Desktop Lyrics colorkey overlay.
+    pub(super) fn apply_preset(&mut self, p: &crate::preset::CommunityPreset, ctx: Option<&egui::Context>) {
+        if let Some(ref mode) = p.appearance {
+            self.appearance = theme::Appearance::from_key(mode);
+        }
+        if let Some(v) = p.anim_bg {
+            self.anim_bg = v;
+        }
+        if let Some(v) = p.reactive_bg {
+            self.reactive_bg = v;
+        }
+        if let Some(v) = p.disable_blur {
+            self.disable_blur = v;
+        }
+        if let Some(ref font) = p.font {
+            theme::set_font_choice(font);
+            self.chrome_applied = None;
+        }
+        self.visual = theme::VisualPreset::Custom;
+        if let Some(ctx) = ctx {
+            theme::install_style(ctx);
+        }
+    }
+
 }
 
 
@@ -2316,8 +2348,10 @@ impl eframe::App for App {
             match invite {
                 crate::deeplink::Invite::Jam(code) => jam::open_link(self, code, None),
                 crate::deeplink::Invite::Party(code, server) => party::open_link(self, code, server),
+                crate::deeplink::Invite::Theme(slug) => theme_store::open_link(self, ctx, slug),
             }
         }
+        theme_store::poll(self, ctx);
         for a in std::mem::take(&mut self.actions) {
             self.apply(a);
         }
@@ -2841,6 +2875,7 @@ impl eframe::App for App {
         if std::env::var_os("YTM_THEME").is_none() {
             storage.set_string("theme", self.theme_id.clone());
         }
+        storage.set_string("active_theme", self.active_theme.clone().unwrap_or_default());
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());
         }
