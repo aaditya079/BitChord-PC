@@ -165,7 +165,7 @@ The built binary will be in `target/release/`. See [CONTRIBUTING.md](CONTRIBUTIN
 BitChord PC builds on open-source work from:
 
 - **[TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC)** — Official BitChord for PC repository and upstream desktop protocol/feature reference.
-- **[grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs)** — Original native Rust YouTube Music desktop client (`egui` + `rodio` engine) forming the core player architecture. Full credit to grapedjuice and all upstream `ytm-rs` contributors.
+- **[grapedjuice/ytm-rs](https://github.com/grapedjuice/ytm-rs) (Aeri)** — Original native Rust YouTube Music desktop client (`egui` + `rodio` engine) forming the core player architecture, plus upstream feature and fix ports (`#1222`, `#1230`, `#1237`, `#1238`, `#1241`, `#1242`, `#1259`, `#1263`, `#1268`, `#1274`, `#1275`, `#1281`, `#1294`). Full credit to grapedjuice and upstream contributors including @pham-noah, @Suko, Bagas, and carlos.
 - **[LoserDenji/Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived)** — Community desktop continuation, streaming fixes, and UI/feature enhancements.
 - **[jackychan4891/BitChord-PC-Continued](https://github.com/jackychan4891/BitChord-PC-Continued)** — Desktop continuation and feature ports.
 - **[kushagrasinghx/BitChord](https://github.com/kushagrasinghx/BitChord)** — Visual identity and UX inspiration.

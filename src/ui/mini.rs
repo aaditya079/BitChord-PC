@@ -226,6 +226,15 @@ fn centered(area: Rect, size: Vec2, frame: Vec2, scale: f32, zoom: f32) -> Place
     Place { x: p.x.round(), y: p.y.round(), w: size.x, h: size.y, scale, zoom }
 }
 
+/// Where `go` moves the window: the place's corner in points. macOS places it in the
+/// target monitor's points; Windows and X11 scale it by the window's current scale
+/// before winit takes it as physical pixels.
+/// Ported from `grapedjuice/ytm-rs` (Aeri, PR #1274, commit `1d69459`).
+fn place_pos(target: Place, zoom: f32, current_ppp: f32) -> Pos2 {
+    let ppp = if cfg!(target_os = "macos") { target.scale * zoom } else { current_ppp };
+    pos2(target.x, target.y) / ppp
+}
+
 /// What the app can ask about the monitors (the system's; made up in tests).
 #[derive(Clone, Copy)]
 struct Screens {
@@ -635,19 +644,36 @@ impl Mini {
         }
     }
 
-    /// Move first, then the limits (changing them can resize the window at once, which
-    /// could carry it onto another monitor before the move), then the size.
+    /// Move and size the window for `target`. On Windows, move first, then the limits
+    /// (changing them can resize the window at once, which could carry it onto another
+    /// monitor before the move), then the size. On macOS size first: a full window's old
+    /// size at the target's corner can span two displays, and the system then keeps the
+    /// small one on the wrong display.
     fn go(&mut self, ctx: &egui::Context, target: Place, maximize: bool, mini: bool) -> Step {
-        let ppp = ctx.pixels_per_point();
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(target.x, target.y) / ppp));
-        self.limits(ctx, mini);
+        let zoom = ctx.zoom_factor();
+        let pos = place_pos(target, zoom, ctx.pixels_per_point());
+        let size = target.size_at(zoom);
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point);
-        if scale.is_some_and(|s| (s - target.scale).abs() >= 0.01) && !maximize {
-            // Points mean another size there: wait for the move to land.
-            return Step::Rescale(target);
+        #[cfg(target_os = "macos")]
+        {
+            self.limits(ctx, mini);
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+            if scale.is_some_and(|s| (s - target.scale).abs() >= 0.01) && !maximize {
+                // Points mean another size there: wait for the move to land.
+                return Step::Rescale(target);
+            }
         }
-        let size = target.size_at(ctx.zoom_factor());
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        #[cfg(not(target_os = "macos"))]
+        {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+            self.limits(ctx, mini);
+            if scale.is_some_and(|s| (s - target.scale).abs() >= 0.01) && !maximize {
+                // Points mean another size there: wait for the move to land.
+                return Step::Rescale(target);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        }
         if maximize {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
             return Step::Settle(None);
@@ -1140,6 +1166,23 @@ mod tests {
         );
         let s = p.eframe_window(true);
         assert!(s.ends_with("maximized:true)"));
+    }
+
+    /// A saved place moves using the scale the platform takes the position in: its own
+    /// monitor's on macOS, the current window's elsewhere.
+    #[test]
+    fn a_place_moves_in_the_scale_the_platform_uses() {
+        let on_2x = Place { x: 3000.0, y: 900.0, w: 292.0, h: 58.0, scale: 2.0, zoom: 1.0 };
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(place_pos(on_2x, 1.0, 1.5), pos2(1500.0, 450.0));
+            assert_eq!(place_pos(on_2x, 2.0, 1.5), pos2(750.0, 225.0));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(place_pos(on_2x, 1.0, 1.5), pos2(2000.0, 600.0));
+            assert_eq!(place_pos(on_2x, 2.0, 3.0), pos2(1000.0, 300.0));
+        }
     }
 
     #[test]

@@ -575,6 +575,23 @@ fn plain(e: reqwest::Error, proxy: Option<&url::Url>) -> String {
     }
 }
 
+/// Whether `u` is Google's bot check (`/sorry`), on google.com or a country's own
+/// Google (`google.de`, `google.co.jp`, `www.google.com.hk`).
+/// Ported from `grapedjuice/ytm-rs` PR #1237 (`bed1132`, Aeri).
+#[allow(dead_code)]
+pub fn is_bot_check(u: &url::Url) -> bool {
+    let labels: Vec<&str> = u.host_str().unwrap_or_default().split('.').collect();
+    let country = |l: &str| l.len() == 2 && l.bytes().all(|b| b.is_ascii_lowercase());
+    let google = |suffix: usize| labels.len() > suffix && labels[labels.len() - 1 - suffix] == "google";
+    let on_google = match labels.as_slice() {
+        [.., "com"] => google(1),
+        [.., "com" | "co", cc] if country(cc) && google(2) => true,
+        [.., cc] => country(cc) && google(1),
+        [] => false,
+    };
+    on_google && (u.path() == "/sorry" || u.path().starts_with("/sorry/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +605,27 @@ mod tests {
         assert!(parse("not a url at all").is_err());
         let u = parse("http://me:secret@host:3128").unwrap();
         assert_eq!(redact(&u), "http://me:•••@host:3128");
+    }
+
+    #[test]
+    fn bot_check_recognises_country_google_domains() {
+        let check = |s: &str| is_bot_check(&url::Url::parse(s).unwrap());
+        assert!(check("https://www.google.com/sorry/index?continue=https://music.youtube.com/&q=x"));
+        assert!(check("https://google.com/sorry"));
+        assert!(check("https://ipv4.google.com/sorry/index"));
+        assert!(check("https://www.google.com.hk/sorry/index?continue=https://music.youtube.com/"));
+        assert!(check("https://www.google.de/sorry/index"));
+        assert!(check("https://www.google.co.jp/sorry/index"));
+        assert!(check("https://google.co.uk/sorry"));
+        assert!(!check("https://www.google.de/search?q=sorry"));
+        assert!(!check("https://google.com.evil.net/sorry/index"));
+        assert!(!check("https://google.evil.com/sorry/index"));
+        assert!(!check("https://www.google.co.evil/sorry/index"));
+        assert!(!check("https://google.example/sorry/index"));
+        assert!(!check("https://notgoogle.de/sorry/index"));
+        assert!(!check("https://google.de.evil.net/sorry/index"));
+        assert!(!check("https://www.google.com/search?q=sorry"));
+        assert!(!check("https://www.google.com/sorrynotsorry"));
+        assert!(!check("https://music.youtube.com/sorry/index"));
     }
 }

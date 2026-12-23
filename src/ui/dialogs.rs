@@ -93,6 +93,7 @@ impl App {
                                     if !id.starts_with("PL") { continue; }
                                     if dialog_row(ui, Some(&card.thumbs), None, &card.title) {
                                         let video_ids = tracks.iter().map(|t| t.id.clone()).collect();
+                                        self.last_add_playlist = Some(id.clone());
                                         self.backend.request(Req::AddToPlaylist { playlist_id: id.clone(), video_ids });
                                         done = true;
                                     }

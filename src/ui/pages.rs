@@ -1671,6 +1671,11 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             }
             let Some(h) = &app.history else { return };
             ui.horizontal(|ui| {
+                if !h.is_empty() && pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
+                    let mut t = h.clone();
+                    super::shuffle(&mut t);
+                    app.actions.push(Action::Play(t, 0));
+                }
                 sort_pill(ui, &mut app.sorts, &app.page, false);
             });
             ui.add_space(10.0);

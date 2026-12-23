@@ -766,6 +766,16 @@ struct SeekJob {
     seek: u64,
 }
 
+/// Whether a seek in the playing decoder won't wait on the download, which would hold up the
+/// device's callback (silence until it's there). Opus, HLS, a podcast feed's file and a
+/// windowed file read at the new spot, so all of it has to be in memory. YouTube's AAC file
+/// was read to its end to build its seekable decoder; a long (windowed) one, no longer all
+/// in memory, may still wait.
+/// Ported from `grapedjuice/ytm-rs` PR #1294 (`92722cc`, Bagas).
+fn seeks_without_waiting(s: &Shared) -> bool {
+    !(matches!(s.format, crate::stream::Format::Opus) || s.segments.is_some() || s.feed || s.windowed()) || s.is_complete()
+}
+
 /// Build a decoder for `j` (it may wait for the download) and hand it to the audio thread.
 /// `pending`: the seek asked for since, if any.
 fn build_seek(mut j: SeekJob, pending: &std::sync::Mutex<Option<SeekJob>>, tx: &Sender<AudioCmd>, events: &Sender<AudioEvent>) {
@@ -2020,12 +2030,8 @@ fn run(
                     f.out.store(QUICK_FADE_MS, Ordering::Relaxed);
                 }
                 // A seekable decoder already indexed the (fully downloaded) file. Without a
-                // device to take the seek, a new decoder (below) instead. Likewise for a
-                // podcast feed's file not all in memory: its seek reads at the new spot,
-                // which would wait on the download inside the device's callback. A windowed
-                // file's seek reads may hit blocks already dropped behind the reader, which
-                // waits the same way: those rebuild off-thread too.
-                let in_place = seekable && shared.as_ref().is_none_or(|s| (!s.feed && !s.windowed()) || s.is_complete());
+                // device to take the seek, a new decoder (below) instead.
+                let in_place = seekable && shared.as_ref().is_none_or(|s| seeks_without_waiting(s));
                 if in_place && player.try_seek(pos).is_ok() {
                     log::debug!("audio: seek to {pos:?} in place");
                     status.set_position(pos.as_millis() as u64);
@@ -2576,5 +2582,19 @@ mod tests {
 
         let r_low = LockFreeSink::exclusive_rate_candidates(0);
         assert_eq!(r_low[0], 48_000);
+    }
+
+    #[test]
+    fn a_seek_waits_on_the_download_outside_the_devices_callback() {
+        let hls = Shared::segmented(vec![0.0, 7.0], 14_000, None, false);
+        assert!(!seeks_without_waiting(&hls));
+        let opus = Shared::new(1, 0, None, crate::stream::Format::Opus, None, false);
+        assert!(!seeks_without_waiting(&opus));
+        let complete_opus = Shared::from_bytes_with_format(vec![0u8], 0, None, crate::stream::Format::Opus, None);
+        assert!(seeks_without_waiting(&complete_opus));
+        let feed = Shared::feed(1, 0, false);
+        assert!(!seeks_without_waiting(&feed));
+        // YouTube's AAC file: its decoder has read all of it already.
+        assert!(seeks_without_waiting(&Shared::new(1, 0, None, crate::stream::Format::Aac, None, false)));
     }
 }

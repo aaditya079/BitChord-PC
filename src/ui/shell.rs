@@ -1858,6 +1858,22 @@ fn playing_from(app: &mut App, ui: &mut Ui) {
     ui.add_space(8.0);
 }
 
+/// Up next's scroll area for `n` songs. A new current song (`at`: its index and id),
+/// or a new queue, brings it to the top of the list, as far as the list can scroll.
+fn queue_area(ui: &Ui, salt: &str, at: (Option<usize>, Option<String>), n: usize) -> egui::ScrollArea {
+    let area = egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false);
+    let shown = egui::Id::unique(("queue-at", salt));
+    if ui.data(|d| d.get_temp::<(Option<usize>, Option<String>)>(shown)).as_ref() == Some(&at) {
+        return area;
+    }
+    let h = widgets::ROW_H + ui.spacing().item_spacing.y;
+    let view = ui.available_height();
+    let row = at.0.unwrap_or(0) as f32 * h;
+    ui.data_mut(|d| d.insert_temp(shown, at));
+    // Past the last song it would spring back up.
+    area.vertical_scroll_offset(row.min(n as f32 * h - view).max(0.0))
+}
+
 /// The whole queue, scrolled to the current song when it changes: the songs already
 /// played are above it. Shared by the drawer and now playing.
 /// `bar_inset`: the strip at the right that stays clear of the rows, where the panel's
@@ -1874,15 +1890,8 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str, bar_inset: f32) {
     playing_from(app, ui);
     ui.checkbox(&mut app.autoplay, egui::RichText::new("Autoplay similar songs").color(theme::text_dim())).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.add_space(6.0);
-    // A new current song (or a new queue) brings it back to the top of the list.
-    let mut area = egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false);
-    let shown = egui::Id::unique(("queue-at", salt));
     let at = (app.queue.index, app.queue.current().map(|t| t.id.clone()));
-    if ui.data(|d| d.get_temp::<(Option<usize>, Option<String>)>(shown)).as_ref() != Some(&at) {
-        ui.data_mut(|d| d.insert_temp(shown, at));
-        let h = widgets::ROW_H + ui.spacing().item_spacing.y;
-        area = area.vertical_scroll_offset(start as f32 * h);
-    }
+    let area = queue_area(ui, salt, at, app.queue.tracks.len());
     area.show(ui, |ui| {
         // The rows keep off the panel's edge by `bar_inset`, where the scroll bar hugs
         // the edge: it never crosses the remove ✕ or the ⋯ menu, and a scrub down it
@@ -2031,5 +2040,39 @@ mod tests {
         assert_eq!(shifted + width / 2.0, 780.0 - DOCK_GUTTER);
         assert_eq!(frame(1.0, 780.0, false), shifted);
         assert_eq!(frame(1.30, 780.0, false), 390.0);
+    }
+
+    /// Up next with `n` songs, a frame for each current song in `playing`: the scroll offset
+    /// each frame drew its rows at, in rows.
+    fn queue_offsets(n: usize, playing: &[usize]) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 600.0));
+        let mut drawn = Vec::new();
+        for (frame, &i) in playing.iter().enumerate() {
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(frame as f64 / 60.0), ..Default::default() };
+            ctx.run_ui(raw, |ui| {
+                let h = super::widgets::ROW_H + ui.spacing().item_spacing.y;
+                let area = super::queue_area(ui, "test", (Some(i), Some(i.to_string())), n);
+                let view = ui.cursor().top();
+                area.show(ui, |ui| {
+                    drawn.push((view - ui.cursor().top()) / h);
+                    super::widgets::visible_rows(ui, n, |ui, _| {
+                        ui.allocate_space(egui::vec2(100.0, super::widgets::ROW_H));
+                    });
+                });
+            })
+            .drop_without_applying_deltas();
+        }
+        drawn
+    }
+
+    /// At the queue's end there's nothing to scroll past: Up next is drawn where it stays,
+    /// not past its last song and back.
+    #[test]
+    fn up_next_never_scrolls_past_its_last_song() {
+        let at = queue_offsets(30, &[0, 0, 29, 29, 29, 29]);
+        assert!(at[2] < 29.0 && at[2..].iter().all(|o| (o - at[2]).abs() < 0.01), "{at:?}");
+        // Fewer songs than fit: it never moves.
+        assert_eq!(queue_offsets(3, &[0, 1, 1, 2, 2]), [0.0; 5]);
     }
 }

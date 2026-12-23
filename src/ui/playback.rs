@@ -162,19 +162,25 @@ impl App {
         self.playing_as().filter(|t| !t.has_video()).or(self.current())
     }
 
+    /// Whether music videos are wanted for this queue: the Song/Video switch's choice if
+    /// picked by hand, otherwise the "Show music videos" setting (ytm-rs #1222).
+    pub(super) fn video_default(&self) -> bool {
+        video_default_for(self.video_pref, self.show_video)
+    }
+
     /// The video on show, when one is: the music video playing, or the one picked on a
     /// song's switch. Lyrics are timed to the song, so they don't go with it.
     pub(super) fn shown_video(&self) -> Option<&Track> {
         let t = self.playing_track().filter(|t| t.has_video() && !self.jam.active())?;
-        (self.show_video || self.playing_as().is_some()).then_some(t)
+        (self.video_default() || self.playing_as().is_some()).then_some(t)
     }
 
     /// What the Song/Video switch shows picked: on a song, whether its music video plays
-    /// in its place; on a video, the Video preference.
+    /// in its place; on a video, the remembered or default Video preference.
     pub(super) fn video_picked(&self) -> bool {
         match self.current() {
             Some(t) if !t.has_video() => self.playing_as().is_some(),
-            _ => self.show_video,
+            _ => self.video_default(),
         }
     }
 
@@ -238,7 +244,7 @@ impl App {
     /// `t`, when it's a music video to play as its song version. A party shares song ids,
     /// not streams: each device plays the best copy of the song it has.
     pub(super) fn song_of(&self, t: &Track) -> Option<Track> {
-        (self.play_songs && !self.show_video && t.music_video).then(|| t.clone())
+        (self.play_songs && !self.video_default() && t.music_video).then(|| t.clone())
     }
 
     pub(super) fn playing(&self) -> bool {
@@ -292,6 +298,8 @@ impl App {
 
     /// `fill`: the queue is a playlist still coming in, and its other songs follow.
     pub(super) fn play_list_filling(&mut self, tracks: Vec<Track>, start: usize, fill: Option<QueueFill>) {
+        // A new queue goes back to the "Show music videos" setting (ytm-rs #1222).
+        self.video_pref = None;
         // A song opened from a link, say: the next one that isn't explicit plays, if any.
         let hidden = tracks.get(start).is_some_and(|t| self.hide_explicit && t.explicit);
         let played = self.queue.replace(tracks, start, fill);
@@ -419,7 +427,7 @@ impl App {
     /// Whether a video is what's on show for `t`: lyrics are timed to its song, so they
     /// don't go with it.
     pub(super) fn video_mode(&self, t: &Track) -> bool {
-        self.show_video && t.has_video() && self.playing_as().is_none() && !self.jam.active()
+        self.video_default() && t.has_video() && self.playing_as().is_none() && !self.jam.active()
     }
 
     /// From its video to its song version, at about the same place.
@@ -780,5 +788,23 @@ pub(super) fn shifted(pos: Duration, ms: i64) -> Duration {
         pos + Duration::from_millis(ms as u64)
     } else {
         pos.saturating_sub(Duration::from_millis(ms.unsigned_abs()))
+    }
+}
+
+/// Song/Video preference for the current queue: a manual pick overrides the global setting.
+fn video_default_for(pref: Option<bool>, setting: bool) -> bool {
+    pref.unwrap_or(setting)
+}
+
+#[cfg(test)]
+mod video_pref_tests {
+    use super::video_default_for;
+
+    #[test]
+    fn a_remembered_side_carries_the_queue() {
+        assert!(video_default_for(Some(true), false));
+        assert!(!video_default_for(Some(false), true));
+        assert!(video_default_for(None, true));
+        assert!(!video_default_for(None, false));
     }
 }

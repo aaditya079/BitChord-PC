@@ -178,6 +178,9 @@ pub enum Action {
     /// Keep a playlist at the top of the sidebar and Library › Playlists (true), or not.
     Pin(String, bool),
     AddToPlaylist(Vec<Track>),
+    /// Ctrl+click (Cmd+click on macOS) on Add to playlist: add directly to the playlist
+    /// picked last (ported from grapedjuice/ytm-rs #1281).
+    QuickAddToPlaylist(Track),
     AddSongsToPlaylist(String),
     PlaylistMove { playlist_id: String, from: usize, gap: usize, id: String },
     /// Rows (indices into the open playlist) to take out of it.
@@ -671,6 +674,10 @@ pub struct App {
     play_songs: bool,
     /// Show music videos moving, playing their own audio to stay in time.
     show_video: bool,
+    /// The Song/Video side picked by hand for this queue: songs after it start the same
+    /// way (Video where a music video is available), until a new queue or the setting
+    /// (ported from grapedjuice/ytm-rs #1222, co-authored by Suko).
+    video_pref: Option<bool>,
     /// The tallest a music video plays at, one of [`VIDEO_QUALITIES`].
     video_quality: u32,
     /// The video on show or on its way, by id.
@@ -1081,6 +1088,8 @@ pub struct App {
     hidden_playlists: HashSet<String>,
     /// Playlists kept at the top of the sidebar and Library › Playlists, last pinned first.
     pinned: Vec<String>,
+    /// Playlist id picked last in Add to playlist, for Ctrl+click quick add (ytm-rs #1281).
+    last_add_playlist: Option<String>,
     /// The collection page whose inline search is open, and what's typed in it.
     coll_search: Option<(String, String)>,
     /// What's typed into Settings' own search box, which hides the rows it doesn't
@@ -1370,6 +1379,7 @@ impl App {
             high_quality: get("high_quality").is_none_or(|v| v == "1"),
             play_songs: get("play_songs").is_none_or(|v| v == "1"),
             show_video: dev_var("YTM_VIDEO").is_some() || get("show_video").is_some_and(|v| v == "1"),
+            video_pref: None,
             video_quality: get("video_quality").and_then(|v| v.parse().ok()).filter(|h| VIDEO_QUALITIES.contains(h)).unwrap_or(720),
             video: None,
             video_frame: None,
@@ -1411,6 +1421,7 @@ impl App {
             playlist_order: get("playlist_order").map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
             hidden_playlists: get("hidden_playlists").map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
             pinned: get("pinned_playlists").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            last_add_playlist: get("last_add_playlist").filter(|s| !s.is_empty()),
             coll_search: None,
             update_checked: None,
             auto_update: get("auto_update").is_none_or(|v| v == "1"),
@@ -2439,6 +2450,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        widgets::set_quick_add(&ctx, self.quick_add_target().map(|(_, title)| title));
         if let Some(until) = self.sleep_until {
             let now = std::time::Instant::now();
             if now >= until {
@@ -2810,6 +2822,7 @@ impl eframe::App for App {
         storage.set_string("playlist_order", self.playlist_order.join("\n"));
         storage.set_string("hidden_playlists", self.hidden_playlists.iter().cloned().collect::<Vec<_>>().join("\n"));
         storage.set_string("pinned_playlists", serde_json::to_string(&self.pinned).unwrap_or_default());
+        storage.set_string("last_add_playlist", self.last_add_playlist.clone().unwrap_or_default());
         // Pretend versions (dev hook) mustn't decide the real "what's new".
         if std::env::var_os("YTM_UPDATE_AS").is_none() {
             storage.set_string("last_version", crate::update::current_version());

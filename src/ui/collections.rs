@@ -119,6 +119,28 @@ impl App {
         self.play_list_filling(tracks, 0, fill);
     }
 
+    /// The playlist Ctrl+click on Add to playlist puts a song straight into, with its name:
+    /// the one picked last, while the library (or last launch's sidebar) still lists it
+    /// (ported from grapedjuice/ytm-rs #1281, pham-noah & Suko).
+    pub(super) fn quick_add_target(&self) -> Option<(String, String)> {
+        let id = self.last_add_playlist.as_deref().filter(|_| self.logged_in)?;
+        let cards = self.library.as_ref().map(|l| l.playlists.as_slice()).or(self.sidebar_cache.as_deref())?;
+        cards.iter().find_map(|c| match &c.target {
+            Target::Playlist(pid) if pid == id && pid.starts_with("PL") => Some((pid.clone(), c.title.clone())),
+            _ => None,
+        })
+    }
+
+    /// Put `track` straight into the playlist picked last; if none is remembered, open the dialog.
+    pub(super) fn quick_add(&mut self, track: Track) {
+        let Some((playlist_id, title)) = self.quick_add_target() else {
+            self.dialog = Some(super::Dialog::PickPlaylist(vec![track]));
+            return;
+        };
+        self.backend.request(Req::AddToPlaylist { playlist_id, video_ids: vec![track.id] });
+        self.toast(format!("Added to \u{201c}{title}\u{201d}"));
+    }
+
     /// The album or playlist on screen.
     pub(super) fn current_collection(&mut self) -> Option<&mut Collection> {
         let id = self.page_list()?.to_owned();

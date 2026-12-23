@@ -1032,7 +1032,12 @@ impl App {
                 }
             }
             Resp::MusicVideo { song, video } => {
-                self.music_videos.insert(song, video);
+                let found = video.is_some();
+                self.music_videos.insert(song.clone(), video);
+                // A remembered Video pick may have been waiting for this song's music video.
+                if found && self.video_pref == Some(true) && self.current_id() == Some(song.as_str()) {
+                    self.play_music_video();
+                }
             }
             Resp::PlayError { generation, msg } => self.on_play_error(generation, msg),
             Resp::AudioInfo { generation, info } => {
@@ -1434,6 +1439,7 @@ impl App {
         // account, and its likes aren't this one's.
         self.lists.clear();
         self.lists.edits = Default::default();
+        self.last_add_playlist = None;
         self.liked.clear();
         self.queue.fill = None;
         self.play_pending = None;

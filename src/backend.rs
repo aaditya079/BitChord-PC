@@ -3170,11 +3170,16 @@ impl Backend {
             Err(Some(at)) if at.elapsed() < PREMIUM_RETRY => return false,
             Err(_) => {}
         }
-        match session.is_premium(&self.http()).await {
-            Ok(p) => {
-                log::info!("account has Premium: {p}");
-                *premium = Ok(p);
-                p
+        match session.premium(&self.http()).await {
+            Ok(Some(from)) => {
+                log::info!("account has Premium (from {from:?})");
+                *premium = Ok(true);
+                true
+            }
+            Ok(None) => {
+                log::info!("account has Premium: false");
+                *premium = Ok(false);
+                false
             }
             Err(e) => {
                 log::warn!("Premium check failed: {e:#}");

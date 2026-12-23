@@ -154,6 +154,8 @@ impl App {
             }
             Action::ToggleVideo => {
                 self.show_video = !self.show_video;
+                // Set here, it speaks for the queue too: clear any per-queue override.
+                self.video_pref = None;
                 // Its song is playing: a video only stays in time with its own audio. A
                 // song's music video goes with Video off; Video on leaves a song be.
                 if self.show_video == self.current().is_some_and(|t| t.has_video()) {
@@ -162,14 +164,16 @@ impl App {
                     self.play_song_version();
                 }
             }
-            // Picked on a song's switch, Video or Song sticks for videos too, as their own
-            // switch does.
+            // The Song/Video switch: remembered for the rest of this queue without changing
+            // the "Show music videos" setting (ported from grapedjuice/ytm-rs #1222).
             Action::SongVideo(video) => {
-                self.show_video = video;
-                if video {
+                self.video_pref = Some(video);
+                if video == self.current().is_some_and(|t| t.has_video()) {
+                    self.play_listed_upload();
+                } else if video {
                     self.play_music_video();
                 } else {
-                    self.play_listed_upload();
+                    self.play_song_version();
                 }
             }
             Action::Seek(secs) => {
@@ -240,6 +244,10 @@ impl App {
             Action::CancelDownload(key) => self.backend.cancel_downloads(&key),
             Action::AddToPlaylist(tracks) => {
                 if self.logged_in { self.dialog = Some(Dialog::PickPlaylist(tracks)); }
+                else { self.toast("Sign in to edit playlists"); }
+            }
+            Action::QuickAddToPlaylist(track) => {
+                if self.logged_in { self.quick_add(track); }
                 else { self.toast("Sign in to edit playlists"); }
             }
             Action::AddSongsToPlaylist(playlist_id) => {

@@ -69,7 +69,9 @@ fn setup(dir: &Path, kind: Kind) {
 
     let mut builder = env_logger::Builder::from_env(
         // A test build can be made more talkative: YTM_DEFAULT_LOG=warn,bitchord=debug cargo build.
-        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,bitchord=info")),
+        // The Discord crate warns on every failed connect, and we retry while Discord is closed,
+        // which would bury the rest of the log. Ported from `grapedjuice/ytm-rs` PR #1263 (`30c5290`, carlos).
+        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,bitchord=info,discord_rich_presence=error")),
     );
     match file {
         // Debug builds echo to the terminal as well (`cargo run` still talks); release

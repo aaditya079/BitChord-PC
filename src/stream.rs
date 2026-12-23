@@ -58,6 +58,7 @@ fn block_count(total: u64) -> usize {
 }
 
 /// What a download fetches.
+#[derive(Clone)]
 pub enum Media {
     /// One file, in ranges: `FIRST` bytes, then `BLOCK`s.
     File(String),
@@ -166,6 +167,12 @@ pub struct Shared {
     done: tokio::sync::watch::Sender<bool>,
     /// Wakes waiting workers: `limit` lifted, a reader moved or left, or cancelled.
     changed: tokio::sync::Notify,
+    /// Told once when the download fails, whatever the cause, before a reader hears of it.
+    /// Ported from `grapedjuice/ytm-rs` PR #1242 (`9029758`, Aeri).
+    on_failed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether this buffer is a visionOS progressive file (may be refused past ~1 min).
+    /// Ported from `grapedjuice/ytm-rs` PR #1238 (`d423725`, Aeri).
+    visionos_file: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -217,6 +224,8 @@ impl Shared {
             segments,
             done: tokio::sync::watch::Sender::new(false),
             changed: tokio::sync::Notify::new(),
+            on_failed: Mutex::new(None),
+            visionos_file: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -325,6 +334,26 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).error.clone()
     }
 
+    /// Runs `f` once when the download fails, before a reader hears of it.
+    /// Ported from `grapedjuice/ytm-rs` PR #1242 (`9029758`, Aeri).
+    #[allow(dead_code)]
+    pub fn on_failed(&self, f: impl FnOnce() + Send + 'static) {
+        *self.on_failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    }
+
+    /// Marks this buffer as a visionOS progressive file (not HLS or another source).
+    /// Ported from `grapedjuice/ytm-rs` PR #1238 (`d423725`, Aeri).
+    #[allow(dead_code)]
+    pub fn mark_visionos_file(&self) {
+        self.visionos_file.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this buffer is a visionOS progressive file.
+    #[allow(dead_code)]
+    pub fn visionos_file(&self) -> bool {
+        self.visionos_file.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// The download failed on HTTP 403s that fresh URLs didn't get past.
     pub fn refused(&self) -> bool {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused
@@ -383,7 +412,10 @@ impl Shared {
             }
         }
         if inner.windowed && !inner.wants.is_empty() {
-            for i in 0..inner.blocks.len() {
+            // Keep block 0 cached: a seek's new decoder opens on it, and shouldn't have to
+            // re-fetch it while a long song is still loading.
+            // Ported from `grapedjuice/ytm-rs` PR #1294 (`92722cc`, Aeri).
+            for i in 1..inner.blocks.len() {
                 if inner.blocks[i].is_some() && !inner.in_window(i) {
                     inner.blocks[i] = None;
                 }
@@ -397,6 +429,10 @@ impl Shared {
 
     fn fail(&self, err: String, refused: bool) {
         log::error!("download failed: {err}");
+        let tell = self.on_failed.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(tell) = tell {
+            tell();
+        }
         FAIL_FROM.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.error = Some(err);
@@ -1200,6 +1236,28 @@ mod tests {
         let shared = super::Shared::new(0, 0, None, super::Format::Aac, None, false);
         assert_eq!(shared.range(0), (0, 0));
         assert_eq!(shared.range(5), (0, 0));
+    }
+
+    #[test]
+    fn a_long_song_keeps_its_start_for_the_next_seeks_decoder() {
+        let shared = super::Shared::segmented((0..200).map(|i| i as f64 * 7.0).collect(), 1_400_000, None, false);
+        let mut reader = super::StreamReader::new(shared.clone());
+        for i in 0..100 {
+            shared.put(i, bytes::Bytes::from_static(b"x"));
+            reader.block_at(i).unwrap();
+        }
+        let held: Vec<usize> = shared
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_some())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(held[0], 0);
+        assert!(held[1] > 80, "only what's near the reader is kept besides: {held:?}");
     }
 
     #[test]

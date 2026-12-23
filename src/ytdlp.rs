@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -50,6 +51,25 @@ const QJS_URL: &str = "https://github.com/quickjs-ng/quickjs/releases/latest/dow
 
 const QJS_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+/// How many newer yt-dlp (or QuickJS) binaries replaced an older one this session.
+/// Ported from `grapedjuice/ytm-rs` PR #1242 (`9029758`, Aeri).
+static SWAPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Goes up each time a newer yt-dlp (or companion JS runtime) takes an older one's
+/// place: cached lookups from the older version should not be reused after that.
+#[allow(dead_code)]
+pub fn swapped() -> u64 {
+    SWAPPED.load(Ordering::Relaxed)
+}
+
+/// When a googlevideo `url` stops working (Unix time, s): its `expire` query parameter.
+/// Ported from `grapedjuice/ytm-rs` PR #1242 (`9029758`, Aeri).
+#[allow(dead_code)]
+pub fn expires(url: &str) -> Option<u64> {
+    let url = url::Url::parse(url).ok()?;
+    url.query_pairs().find(|(k, _)| k == "expire")?.1.parse().ok()
+}
+
 pub struct Stream {
     pub url: String,
     pub size: u64,
@@ -87,6 +107,7 @@ async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, url: &str, 
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     }
     std::fs::rename(&tmp, &bin)?;
+    SWAPPED.fetch_add(1, Ordering::Relaxed);
     Ok(bin)
 }
 
@@ -383,4 +404,16 @@ fn run(bin: &Path, qjs: Option<&Path>, node_bin: Option<&Path>, data_dir: &Path,
         duration_ms: v["duration"].as_f64().map_or(0, |d| (d * 1000.0) as u64),
         user_agent: v["http_headers"]["User-Agent"].as_str().unwrap_or_default().to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expires_parses_googlevideo_query_param() {
+        assert_eq!(expires("https://rr1.googlevideo.com/videoplayback?expire=1760000000&itag=140"), Some(1760000000));
+        assert_eq!(expires("https://rr1.googlevideo.com/videoplayback?itag=140"), None);
+        assert_eq!(expires("not a url"), None);
+    }
 }

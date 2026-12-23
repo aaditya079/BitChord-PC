@@ -860,9 +860,27 @@ fn more_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> Response {
     response
 }
 
-/// A menu row with its own drawing, for the marks that aren't in the Lucide char set
-/// (the player bar's own lyrics/queue glyphs).
-pub fn menu_row(ui: &mut Ui, label: &str, draw: impl FnOnce(&Ui, Pos2, Color32)) -> bool {
+/// The playlist name shown in the Add to playlist Ctrl+click tooltip (ytm-rs #1281).
+pub fn set_quick_add(ctx: &egui::Context, title: Option<String>) {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique("quick-add-playlist");
+        match title {
+            Some(title) => {
+                d.insert_temp(id, title);
+            }
+            None => {
+                d.remove_temp::<String>(id);
+            }
+        }
+    });
+}
+
+fn quick_add_title(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp::<String>(egui::Id::unique("quick-add-playlist")))
+}
+
+/// A menu row with its own drawing, returning its response and whether it was clicked.
+fn menu_row_resp(ui: &mut Ui, label: &str, draw: impl FnOnce(&Ui, Pos2, Color32)) -> (Response, bool) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.hovered() {
@@ -871,8 +889,15 @@ pub fn menu_row(ui: &mut Ui, label: &str, draw: impl FnOnce(&Ui, Pos2, Color32))
     let color = if response.hovered() { theme::text() } else { theme::text_dim() };
     draw(ui, pos2(rect.right() - 19.0, rect.center().y), color);
     ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, label, theme::regular(14.0), theme::text());
-    if response.clicked() { ui.close(); }
-    response.clicked()
+    let clicked = response.clicked();
+    if clicked { ui.close(); }
+    (response, clicked)
+}
+
+/// A menu row with its own drawing, for the marks that aren't in the Lucide char set
+/// (the player bar's own lyrics/queue glyphs).
+pub fn menu_row(ui: &mut Ui, label: &str, draw: impl FnOnce(&Ui, Pos2, Color32)) -> bool {
+    menu_row_resp(ui, label, draw).1
 }
 
 pub fn menu_action(ui: &mut Ui, glyph: Option<char>, label: &str) -> bool {
@@ -957,8 +982,21 @@ pub fn song_actions(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, 
         }
         ui.separator();
     }
-    if menu_action(ui, Some(icon::LIST_PLUS), "Add to playlist") {
-        acts.push(Action::AddToPlaylist(vec![t.clone()]));
+    let (resp, picked) = menu_row_resp(ui, "Add to playlist", |ui, at, color| {
+        icon_at(ui, at, icon::LIST_PLUS, 16.0, color);
+    });
+    let quick = quick_add_title(ui.ctx());
+    if let Some(title) = &quick {
+        let key = if cfg!(target_os = "macos") { "\u{2318}+click" } else { "Ctrl+click" };
+        resp.on_hover_text(format!("{key} to add to \u{201c}{title}\u{201d}"));
+    }
+    if picked {
+        let cmd = ui.input(|i| i.modifiers.command);
+        if cmd && quick.is_some() {
+            acts.push(Action::QuickAddToPlaylist(t.clone()));
+        } else {
+            acts.push(Action::AddToPlaylist(vec![t.clone()]));
+        }
     }
     if let Some(i) = remove
         && menu_action(ui, Some(icon::LIST_MINUS), "Remove from playlist")
@@ -1525,5 +1563,51 @@ mod shelf_scroll_tests {
         assert_eq!(shelf_page_starts(1, 3), [0]);
         // The old last page is between new page starts after more picks arrive.
         assert_eq!(shelf_page_target(&shelf_page_starts(11, 3), 436.0, 2.0 * 436.0, 1), 3.0 * 436.0);
+    }
+}
+
+#[cfg(test)]
+mod quick_add_tests {
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    use super::{set_quick_add, song_actions};
+    use crate::model::Track;
+    use crate::ui::Action;
+
+    fn click_add(playlist: Option<&str>, modifiers: Modifiers) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        let t = Track { id: "t1".into(), title: "Song".into(), ..Track::default() };
+        let mut acts = Vec::new();
+        for y in (0..22).map(|k| 4.0 + 10.0 * k as f32) {
+            let pos = Pos2::new(60.0, y);
+            for pressed in [None, Some(true), Some(false)] {
+                let events = match pressed {
+                    None => vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos)],
+                    Some(pressed) => vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }],
+                };
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 600.0))), events, ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    set_quick_add(ui.ctx(), playlist.map(str::to_owned));
+                    song_actions(ui, &t, false, None, &mut acts, true);
+                })
+                .drop_without_applying_deltas();
+            }
+        }
+        acts.retain(|a| matches!(a, Action::AddToPlaylist(_) | Action::QuickAddToPlaylist(_)));
+        acts
+    }
+
+    #[test]
+    fn only_ctrl_click_with_a_playlist_to_add_to_skips_the_dialog() {
+        for (playlist, modifiers, quick) in [
+            (Some("Chill"), Modifiers::COMMAND, true),
+            (Some("Chill"), Modifiers::NONE, false),
+            (Some("Chill"), Modifiers::SHIFT, false),
+            (None, Modifiers::COMMAND, false),
+        ] {
+            let acts = click_add(playlist, modifiers);
+            assert!(!acts.is_empty(), "never clicked Add to playlist");
+            assert!(acts.iter().all(|a| matches!(a, Action::QuickAddToPlaylist(s) if s.id == "t1") == quick), "{playlist:?} {modifiers:?} quick={quick} count={}", acts.len());
+        }
     }
 }
