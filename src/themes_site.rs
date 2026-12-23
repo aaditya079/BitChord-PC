@@ -206,7 +206,7 @@ pub fn versions_in(json: &str) -> Option<Vec<Version>> {
         Some(Version {
             slug: item["slug"].as_str().filter(|s| preset::valid_id(s))?.to_owned(),
             version: item["version"].as_u64()?,
-            by: item["by"].as_str()?.to_owned(),
+            by: shown(item["by"].as_str()?, MAX_OWNER),
             changelog: shown(item["changelog"].as_str().unwrap_or(""), MAX_CHANGELOG),
         })
     };

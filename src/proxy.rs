@@ -283,7 +283,7 @@ impl reqwest::dns::Resolve for Lookup {
 }
 
 /// Whether `host` is one of those YouTube, its streams and its pictures are on.
-fn is_googles(host: &str) -> bool {
+pub(crate) fn is_googles(host: &str) -> bool {
     const DOMAINS: [&str; 7] = [
         "youtube.com",
         "googlevideo.com",
@@ -475,6 +475,24 @@ impl Way {
             self.ways.no_ipv6();
         }
     }
+}
+
+/// Validate that `url` uses HTTPS and points to a Google/YouTube host before attaching
+/// signed-in credentials (`Cookie` / `SAPISIDHASH`).
+pub(crate) fn validate_google_https_url(raw: &str) -> anyhow::Result<url::Url> {
+    let parsed = url::Url::parse(raw).map_err(|e| anyhow::anyhow!("invalid URL: {e}"))?;
+    anyhow::ensure!(parsed.scheme() == "https", "refusing non-HTTPS Google URL");
+    let host = parsed.host_str().ok_or_else(|| anyhow::anyhow!("Google URL has no host"))?;
+    anyhow::ensure!(is_googles(host), "refusing non-Google host '{host}'");
+    Ok(parsed)
+}
+
+/// Build an HTTP client using the active proxy settings with redirects disabled so
+/// signed-in `Cookie` / `SAPISIDHASH` headers can never follow a cross-origin redirect.
+pub(crate) fn http_no_redirect() -> anyhow::Result<reqwest::Client> {
+    Ok(apply(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
 }
 
 fn redirects() -> reqwest::redirect::Policy {
@@ -803,6 +821,8 @@ async fn socks5(s: &mut TcpStream, p: &url::Url, host: &str, port: u16) -> anyho
         [5, 0] => {}
         [5, 2] => {
             let (user, pass) = (percent(p.username()), percent(p.password().unwrap_or_default()));
+            anyhow::ensure!(user.len() <= 255, "SOCKS proxy username exceeds 255 bytes");
+            anyhow::ensure!(pass.len() <= 255, "SOCKS proxy password exceeds 255 bytes");
             let mut msg = vec![1, user.len() as u8];
             msg.extend(user.as_bytes());
             msg.push(pass.len() as u8);
@@ -813,6 +833,7 @@ async fn socks5(s: &mut TcpStream, p: &url::Url, host: &str, port: u16) -> anyho
         }
         _ => anyhow::bail!("the SOCKS proxy wants a sign-in BitChord doesn't support"),
     }
+    anyhow::ensure!(host.len() <= 255, "SOCKS target host exceeds 255 bytes");
     let mut req = vec![5, 1, 0, 3, host.len() as u8];
     req.extend(host.as_bytes());
     req.extend(port.to_be_bytes());

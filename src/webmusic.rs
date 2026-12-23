@@ -283,7 +283,7 @@ impl Session {
 
     /// Upload an audio file to the account's library, like "Upload music" on
     /// music.youtube.com: a resumable upload, started and then sent in one go.
-    pub async fn upload(&self, http: &reqwest::Client, path: &Path) -> anyhow::Result<()> {
+    pub async fn upload(&self, _http: &reqwest::Client, path: &Path) -> anyhow::Result<()> {
         const ORIGIN: &str = "https://music.youtube.com";
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let p = path.to_owned();
@@ -297,9 +297,11 @@ impl Session {
             Ok(bytes)
         })
         .await??;
+        let upload_http = crate::proxy::http_no_redirect()?;
         let req = |url: &str| -> anyhow::Result<reqwest::RequestBuilder> {
-            let req = http
-                .post(url)
+            let parsed = crate::proxy::validate_google_https_url(url)?;
+            let req = upload_http
+                .post(parsed)
                 .header("User-Agent", UA)
                 .header("Origin", ORIGIN)
                 .header("X-Origin", ORIGIN)

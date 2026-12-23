@@ -404,6 +404,7 @@ fn install_timeout(rt: &Runtime, deadline: Arc<Mutex<Option<Instant>>>) {
 /// Parse the player and extract its solver functions into a standalone script.
 fn preprocess(base: &str, stop: &Stop) -> anyhow::Result<String> {
     let rt = Runtime::new()?;
+    rt.set_memory_limit(128 << 20);
     rt.set_max_stack_size(64 << 20);
     let (deadline, stop) = (Instant::now() + JS_TIMEOUT, stop.clone());
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline || stop())));
@@ -420,6 +421,7 @@ fn preprocess(base: &str, stop: &Stop) -> anyhow::Result<String> {
 fn load(path: &Path, deadline: Arc<Mutex<Option<Instant>>>) -> anyhow::Result<(Runtime, Context)> {
     let t = std::time::Instant::now();
     let rt = Runtime::new()?;
+    rt.set_memory_limit(128 << 20);
     rt.set_max_stack_size(64 << 20);
     install_timeout(&rt, deadline);
     let ctx = Context::full(&rt)?;
@@ -441,6 +443,7 @@ fn load(path: &Path, deadline: Arc<Mutex<Option<Instant>>>) -> anyhow::Result<(R
 /// that defines the global `_r`.
 fn compile(pre: &str) -> anyhow::Result<Vec<u8>> {
     let rt = Runtime::new()?;
+    rt.set_memory_limit(128 << 20);
     rt.set_max_stack_size(64 << 20);
     install_timeout(&rt, Arc::new(Mutex::new(Some(Instant::now() + JS_TIMEOUT))));
     let ctx = Context::full(&rt)?;

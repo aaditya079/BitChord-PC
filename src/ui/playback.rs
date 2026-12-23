@@ -699,10 +699,17 @@ impl App {
         let Some(id) = self.playing_id().map(str::to_owned) else { return };
         if self.song_sound.len() >= 500
             && !self.song_sound.contains_key(&id)
-            && let Some(oldest) = self.song_sound.keys().next().cloned()
+            && let Some(oldest) = self
+                .song_sound
+                .iter()
+                .min_by_key(|(_, v)| v.saved_at)
+                .map(|(k, _)| k.clone())
         {
             self.song_sound.remove(&oldest);
         }
+        let saved_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
         self.song_sound.insert(
             id,
             super::SongSound {
@@ -710,6 +717,7 @@ impl App {
                 eq_gains: self.eq_gains,
                 tempo_on: self.tempo_on,
                 speed: self.speed,
+                saved_at,
             },
         );
         self.toast("Saved speed & EQ for this song");

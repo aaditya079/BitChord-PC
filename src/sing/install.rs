@@ -8,7 +8,6 @@
 //! 200 MB) for the one library wanted from each, so only that file's bytes are fetched:
 //! the zip's directory from its end, then the file's compressed bytes, by HTTP range.
 
-use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -131,8 +130,8 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static ERROR: Mutex<Option<String>> = Mutex::new(None);
-/// Files whose SHA-256 was checked this session.
-static CHECKED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+/// Files whose SHA-256 was checked this session, keyed by `(size, mtime)` so edits invalidate the cache.
+static CHECKED: Mutex<Option<std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>)>>> = Mutex::new(None);
 /// A file was found damaged (and deleted): the download is offered again to repair it.
 static DAMAGED: AtomicBool = AtomicBool::new(false);
 /// Sing's files are being removed: no install starts meanwhile.
@@ -161,6 +160,15 @@ pub fn ready() -> bool {
 /// Look again next time (the files changed).
 pub fn refresh() {
     INSTALLED.store(0, Ordering::Relaxed);
+}
+
+/// Re-evaluate installed status without exposing a transient `0` ("unknown") state.
+pub fn recheck_installed() -> bool {
+    let dir = super::dir();
+    let plan = plan(&dir);
+    let yes = !plan.is_empty() && plan.iter().all(|(p, a)| in_place(p, a));
+    INSTALLED.store(if yes { 2 } else { 1 }, Ordering::Relaxed);
+    yes
 }
 
 pub fn running() -> bool {
@@ -192,8 +200,15 @@ fn sha256_of(p: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", sha.finalize()))
 }
 
+fn file_stamp(p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let m = p.metadata().ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
 fn mark_checked(p: &Path) {
-    CHECKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(p.to_owned());
+    if let Some(stamp) = file_stamp(p) {
+        CHECKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(p.to_owned(), stamp);
+    }
 }
 
 /// Check `m`'s files against their SHA-256 before their first use this session (a worker
@@ -210,7 +225,16 @@ fn verify_in(dir: &Path, m: &Model) -> anyhow::Result<()> {
     // Kept until the others are checked and Sing's state is up to date.
     let mut stuck = None;
     for (path, asset) in plan_for(dir, m) {
-        if CHECKED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.contains(&path)) {
+        let stamp = file_stamp(&path);
+        if let Some(st) = stamp
+            && CHECKED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|c| c.get(&path))
+                .copied()
+                == Some(st)
+        {
             continue;
         }
         match sha256_of(&path) {
@@ -286,16 +310,18 @@ pub fn removing<T>(remove: impl FnOnce() -> std::io::Result<T>) -> std::io::Resu
 
 /// Download what's missing. After [`begin`].
 pub async fn run(http: reqwest::Client) {
+    let model_at_start = super::CTL.model();
     let res = install(&http, &super::dir()).await;
-    refresh();
-    installed();
+    recheck_installed();
     match res {
         Ok(()) => {
             // A repair: songs whose job ended on the damage start a new one.
             if DAMAGED.swap(false, Ordering::Relaxed) {
                 super::CTL.renew();
             }
-            log::info!("sing: installed");
+            if model_at_start == super::CTL.model() {
+                log::info!("sing: installed");
+            }
         }
         Err(_) if CANCEL.load(Ordering::Relaxed) => log::info!("sing: install cancelled"),
         Err(e) => {
@@ -407,15 +433,22 @@ async fn get(http: &reqwest::Client, url: &str, range: Option<String>, limit: u6
     let mut resp = or_cancel(req.send()).await?.error_for_status()?;
     anyhow::ensure!(range.is_none() || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT, "the server sent all of the file, not the part asked for");
     let mut got = 0u64;
-    while let Some(chunk) = or_cancel(resp.chunk()).await? {
+    let res: anyhow::Result<()> = async {
+        while let Some(chunk) = or_cancel(resp.chunk()).await? {
+            anyhow::ensure!(!CANCEL.load(Ordering::Relaxed), "cancelled");
+            got += chunk.len() as u64;
+            anyhow::ensure!(got <= limit, "the server sent more than {limit} bytes");
+            sink(&chunk)?;
+            DONE.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }
         anyhow::ensure!(!CANCEL.load(Ordering::Relaxed), "cancelled");
-        got += chunk.len() as u64;
-        anyhow::ensure!(got <= limit, "the server sent more than {limit} bytes");
-        sink(&chunk)?;
-        DONE.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        Ok(())
     }
-    anyhow::ensure!(!CANCEL.load(Ordering::Relaxed), "cancelled");
-    Ok(())
+    .await;
+    if res.is_err() && got > 0 {
+        DONE.fetch_sub(got.min(DONE.load(Ordering::Relaxed)), Ordering::Relaxed);
+    }
+    res
 }
 
 /// A small range, of at most `limit` bytes, not counted in the progress.

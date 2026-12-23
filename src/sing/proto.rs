@@ -111,7 +111,7 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
     }
     let rate = read_u32(r)?;
     let n = read_u32(r)? as usize;
-    if n > MAX_FRAMES || rate == 0 {
+    if n > MAX_FRAMES || !(8_000..=384_000).contains(&rate) {
         return Err(bad("sing: bad request"));
     }
     let left = read_samples(r, n)?;
@@ -120,6 +120,9 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
 }
 
 pub fn write_vocal(w: &mut impl Write, l: &[f32], r: &[f32]) -> io::Result<()> {
+    if l.len() != r.len() || l.len() > MAX_FRAMES {
+        return Err(bad("sing: bad vocal length"));
+    }
     w.write_all(VOCAL)?;
     w.write_all(&(l.len() as u32).to_le_bytes())?;
     write_samples(w, l)?;

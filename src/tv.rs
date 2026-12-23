@@ -49,7 +49,9 @@ pub struct Found {
     pub user_agent: &'static str,
     /// When the stream may be fetched (Unix time, s), after the ads before the song.
     pub available_at: Option<f64>,
+    #[allow(dead_code)]
     pub itag: u32,
+    #[allow(dead_code)]
     pub bitrate: Option<u64>,
 }
 

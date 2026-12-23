@@ -73,6 +73,9 @@ pub struct SongSound {
     pub eq_gains: crate::audio::eq::Gains,
     pub tempo_on: bool,
     pub speed: f32,
+    /// Monotonic save order (unix ms) for true FIFO eviction at the 500-entry cap.
+    #[serde(default)]
+    pub saved_at: u64,
 }
 
 pub use playback::ShuffleMode;

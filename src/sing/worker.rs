@@ -101,7 +101,11 @@ fn separate(sep: &mut Mdx, rate: u32, l: &[f32], r: &[f32]) -> anyhow::Result<(V
     let (mut vl, mut vr) = sep.run(&ml, &mr)?;
     if rate != MODEL_RATE {
         // Only what the segment had, back at its rate.
-        let used = ((n as u64 * MODEL_RATE as u64).div_ceil(rate as u64) as usize + 64).min(seg);
+        let used = (n as u64)
+            .saturating_mul(MODEL_RATE as u64)
+            .div_ceil(rate.max(1) as u64)
+            .saturating_add(64)
+            .min(seg as u64) as usize;
         (vl, vr) = resample(&vl[..used], &vr[..used], MODEL_RATE, rate)?;
     }
     vl.resize(n, 0.0);
@@ -112,6 +116,10 @@ fn separate(sep: &mut Mdx, rate: u32, l: &[f32], r: &[f32]) -> anyhow::Result<(V
 /// Stereo from `from` to `to` Hz, delay-compensated (rubato's `process_all`).
 pub fn resample(l: &[f32], r: &[f32], from: u32, to: u32) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
     use rubato::Resampler;
+    anyhow::ensure!(
+        (8_000..=384_000).contains(&from) && (8_000..=384_000).contains(&to),
+        "sing: unsupported sample rate {from} -> {to}"
+    );
     let frames = l.len();
     let inter: Vec<f32> = l.iter().zip(r).flat_map(|(a, b)| [*a, *b]).collect();
     let mut fft = rubato::Fft::<f32>::new(from as usize, to as usize, 1024, 2, rubato::FixedSync::Both)?;
@@ -176,6 +184,9 @@ impl Mdx {
 
     /// Spectrogram of one channel, cut to dim_f bins, bins 0..3 zeroed (as UVR does).
     fn stft(&self, x: &[f32]) -> Vec<Vec<Complex32>> {
+        if x.is_empty() {
+            return vec![vec![Complex32::new(0.0, 0.0); self.m.dim_f]; self.m.dim_t];
+        }
         let (n_fft, hop) = (self.m.n_fft, super::HOP);
         let pad = n_fft / 2;
         let l = x.len() as i64;
@@ -240,7 +251,10 @@ impl Mdx {
         }
         let tensor = Tensor::from_array(([1usize, 4, df, dt], data)).map_err(|e| anyhow!("{e}"))?;
         let outs = self.s.run(ort::inputs![self.inp.as_str() => tensor]).map_err(|e| anyhow!("{e}"))?;
-        let y = outs[self.out.as_str()].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?.1.to_vec();
+        let out_val = outs
+            .get(self.out.as_str())
+            .ok_or_else(|| anyhow!("model output '{}' missing", self.out))?;
+        let y = out_val.try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?.1.to_vec();
         drop(outs);
         if y.len() != 4 * df * dt {
             bail!("model output of {} values, not {}", y.len(), 4 * df * dt);

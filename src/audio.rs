@@ -1220,12 +1220,10 @@ impl LockFreeSink {
 
         let bridge_channels = rodio::Source::channels(&bridge).get().clamp(1, 2);
         let bridge_rate = rodio::Source::sample_rate(&bridge).get().max(44_100);
-        let cap = ((bridge_rate as usize) * (bridge_channels as usize) * 3 / 40).max(4096);
-        let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(cap);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_render = stop.clone();
 
-        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(u32, u32), String>>(1);
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(rtrb::Producer<f32>, u32, u32), String>>(1);
 
         let render_res = std::thread::Builder::new()
             .name("bitchord-wasapi-exclusive".into())
@@ -1355,10 +1353,12 @@ impl LockFreeSink {
                     Ok(ExclusiveInit { client, render_client, event, buf_frames, is_float, active_rate, buf_ms })
                 };
 
-                let ExclusiveInit { client, render_client, event, buf_frames, is_float, .. } = match init_client() {
+                let (ExclusiveInit { client, render_client, event, buf_frames, is_float, .. }, mut consumer) = match init_client() {
                     Ok(v) => {
-                        let _ = ready_tx.send(Ok((v.active_rate, v.buf_ms)));
-                        v
+                        let cap = ((v.active_rate as usize) * (bridge_channels as usize) * 3 / 40).max(4096);
+                        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(cap);
+                        let _ = ready_tx.send(Ok((producer, v.active_rate, v.buf_ms)));
+                        (v, consumer)
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -1404,7 +1404,7 @@ impl LockFreeSink {
             Err(e) => return Ok(Err((e.to_string(), bridge))),
         };
 
-        let (dev_rate, buffer_ms) = match ready_rx.recv() {
+        let (mut producer, dev_rate, buffer_ms) = match ready_rx.recv() {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 stop.store(true, Ordering::Release);
@@ -1422,7 +1422,16 @@ impl LockFreeSink {
         let feeder_res = std::thread::Builder::new()
             .name("audio-feeder".into())
             .spawn(move || {
-                pump_samples(bridge, &mut producer, &stop_flag, &status);
+                if dev_rate != bridge_rate {
+                    let resampled = rodio::source::UniformSourceIterator::new(
+                        bridge,
+                        rodio::ChannelCount::new(bridge_channels).unwrap_or(rodio::ChannelCount::new(2).unwrap()),
+                        rodio::SampleRate::new(dev_rate).unwrap_or(rodio::SampleRate::new(48_000).unwrap()),
+                    );
+                    pump_samples(resampled, &mut producer, &stop_flag, &status);
+                } else {
+                    pump_samples(bridge, &mut producer, &stop_flag, &status);
+                }
             });
         let feeder = match feeder_res {
             Ok(h) => h,
@@ -2134,6 +2143,11 @@ fn run(
                     && !player.empty()
                     && fading.iter().all(|f| f.player.empty()) =>
             {
+                status.preview_seq.fetch_add(1, Ordering::Relaxed);
+                if let Some(p) = preview.take() {
+                    p.end(&mut leaving);
+                    status.previewing.store(false, Ordering::Relaxed);
+                }
                 // Keeps playing at full volume until the next song starts (see `Start`).
                 // In real time, at the speed it's playing.
                 let left = length.map(|d| d.saturating_sub(song_pos(&song_ms)).div_f32(status.speed()));
@@ -2145,6 +2159,11 @@ fn run(
                 status.set_position(0);
             }
             Ok(cmd @ (AudioCmd::Stop | AudioCmd::Handoff)) => {
+                status.preview_seq.fetch_add(1, Ordering::Relaxed);
+                if let Some(p) = preview.take() {
+                    p.end(&mut leaving);
+                    status.previewing.store(false, Ordering::Relaxed);
+                }
                 if matches!(cmd, AudioCmd::Handoff) {
                     // Skipping again mid-crossfade: everything playing goes, quickly enough
                     // to sound like a cut but without a click, and the next song comes in

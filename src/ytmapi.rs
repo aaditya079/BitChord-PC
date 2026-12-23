@@ -628,9 +628,11 @@ impl Api {
 
     /// GET `url` as the signed-in account, the way the web player sends its stats pings.
     pub async fn get_signed_in(&self, url: &str, query: &[(&str, &str)]) -> anyhow::Result<()> {
+        let parsed = crate::proxy::validate_google_https_url(url)?;
         let account = self.account().ok_or_else(|| anyhow::anyhow!("sign in first"))?;
-        let req = crate::proxy::http()
-            .get(url)
+        let client = crate::proxy::http_no_redirect()?;
+        let req = client
+            .get(parsed)
             .query(query)
             .header("User-Agent", webmusic::UA)
             .header("Origin", ORIGIN)
@@ -656,7 +658,14 @@ impl Api {
         if let Some(a) = self.account().filter(|a| a.cookie == cookie) {
             self.keep(&a, resp.headers().get_all("set-cookie").iter().filter_map(|c| c.to_str().ok()));
         }
-        let html = resp.error_for_status()?.text().await?;
+        let mut resp = resp.error_for_status()?;
+        const MAX_SESSION_HTML: usize = 16 * 1024 * 1024;
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            anyhow::ensure!(buf.len() + chunk.len() <= MAX_SESSION_HTML, "youtube.com session page exceeded 16 MiB");
+            buf.extend_from_slice(&chunk);
+        }
+        let html = String::from_utf8_lossy(&buf).into_owned();
         anyhow::ensure!(html.contains("\"USER_SESSION_ID\":\""), NotSignedIn);
         // `datasyncId` is "<page>||<user>" for a brand channel and "<user>||" for the
         // account's own channel; requests for a brand channel name it in X-Goog-PageId.

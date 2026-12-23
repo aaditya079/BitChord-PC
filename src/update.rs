@@ -57,25 +57,39 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> anyhow::Result<()> {
 /// Hook for optional minisign verification alongside [`verify_file_sha256`].
 ///
 /// - When `pubkey` is `None`, verification is a no-op (`Ok(())`).
-/// - When `pubkey` is `Some(pk)`, requires a valid `RW...` public key and a non-empty
-///   matching `.minisig` release asset. Fails closed until cryptographic verification
-///   (`minisign-verify`) is wired in.
+/// - When `pubkey` is `Some(pk)`, requires a valid `RW...` public key and verifies the
+///   downloaded file cryptographically against its `.minisig` release asset using
+///   [`minisign_verify`].
 fn verify_minisig_if_configured(path: &Path, sig_bytes: Option<&[u8]>, pubkey: Option<&str>) -> anyhow::Result<()> {
-    let Some(pk) = pubkey.map(str::trim) else {
+    let Some(pk_str) = pubkey.map(str::trim) else {
         return Ok(());
     };
-    if !pk.starts_with("RW") || pk.len() < 4 {
-        anyhow::bail!("invalid minisign public key configured for {}", path.display());
-    }
-    let Some(sig) = sig_bytes.filter(|b| !b.is_empty()) else {
+    let pk = minisign_verify::PublicKey::from_base64(pk_str)
+        .map_err(|e| anyhow::anyhow!("invalid minisign public key configured for {}: {e}", path.display()))?;
+    let Some(sig_raw) = sig_bytes.filter(|b| !b.is_empty()) else {
         anyhow::bail!("update {} is missing required .minisig signature asset", path.display());
     };
-    // Fail closed until `minisign-verify` is added to Cargo.toml alongside a provisioned key.
-    anyhow::bail!(
-        "minisign signature ({} bytes) present for {}, but cryptographic verification is not yet compiled in (add `minisign-verify` when setting UPDATE_PUBKEY)",
-        sig.len(),
-        path.display()
-    );
+    let sig_text = std::str::from_utf8(sig_raw)
+        .map_err(|e| anyhow::anyhow!("invalid UTF-8 in .minisig for {}: {e}", path.display()))?;
+    let sig = minisign_verify::Signature::decode(sig_text)
+        .map_err(|e| anyhow::anyhow!("invalid .minisig signature for {}: {e}", path.display()))?;
+    let mut verifier = pk
+        .verify_stream(&sig)
+        .map_err(|e| anyhow::anyhow!("failed to initialize minisign verifier for {}: {e}", path.display()))?;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        verifier.update(&buf[..n]);
+    }
+    verifier
+        .finalize()
+        .map_err(|e| anyhow::anyhow!("minisign signature verification failed for {}: {e}", path.display()))?;
+    log::info!("minisign signature verified for {}", path.display());
+    Ok(())
 }
 
 const LATEST: &str = "https://api.github.com/repos/aaditya079/BitChord-PC/releases/latest";
@@ -461,7 +475,9 @@ impl Updater {
         if html.contains(&format!("/{want}\"")) {
             let needle = format!("Copy to clipboard digest for {want}\"");
             let digest = html.find(&needle).and_then(|pos| {
-                let slice = &html[pos.saturating_sub(240)..(pos + 240).min(html.len())];
+                let start = html.floor_char_boundary(pos.saturating_sub(240));
+                let end = html.ceil_char_boundary((pos + 240).min(html.len()));
+                let slice = &html[start..end];
                 let i = slice.find("sha256:")?;
                 let hex = slice.get(i + 7..i + 71)?;
                 (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("sha256:{}", hex.to_ascii_lowercase()))
@@ -947,8 +963,8 @@ mod tests {
         // Disabled by default (None pubkey): passes with or without a signature.
         assert!(verify_minisig_if_configured(dummy, None, None).is_ok());
         assert!(verify_minisig_if_configured(dummy, Some(b"sig"), None).is_ok());
-        // Configured with a pubkey: rejects missing signature, invalid pubkey, and fails closed
-        // until cryptographic verification (`minisign-verify`) is wired in.
+        // Configured with a pubkey: rejects missing/empty/malformed signatures and invalid pubkeys
+        // using real `minisign-verify` Ed25519 verification.
         assert!(verify_minisig_if_configured(dummy, None, Some("RWQtestkey")).is_err());
         assert!(verify_minisig_if_configured(dummy, Some(b""), Some("RWQtestkey")).is_err());
         assert!(verify_minisig_if_configured(dummy, Some(b"sig"), Some("badkey")).is_err());

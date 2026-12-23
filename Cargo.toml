@@ -48,6 +48,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 skrifa = "0.44.0"
 sha1 = "0.10.7"
 sha2 = "0.10.9"
+minisign-verify = "0.3.2"
 hmac = "0.12.1"
 hkdf = "0.12"
 p256 = { version = "0.13", features = ["ecdh"] }

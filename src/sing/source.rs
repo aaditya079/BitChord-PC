@@ -526,9 +526,13 @@ impl<S: rodio::Source> Iterator for Sing<S> {
         let out = match &self.cur {
             Some(b) => {
                 let k = (self.pos - b.start) as usize * self.ch + self.sub;
-                self.err += (x - b.mix[k]).abs();
-                self.mag += x.abs();
-                if self.gain > 0.0 { x - self.gain * b.voc[k] } else { x }
+                if k < b.mix.len() && k < b.voc.len() {
+                    self.err += (x - b.mix[k]).abs();
+                    self.mag += x.abs();
+                    if self.gain > 0.0 { x - self.gain * b.voc[k] } else { x }
+                } else {
+                    x
+                }
             }
             None => x,
         };
@@ -616,6 +620,7 @@ fn feed_song(job: &Job) -> anyhow::Result<()> {
         dec.try_seek(job.base).map_err(|e| anyhow::anyhow!("sing: seek: {e}"))?;
     }
     let (ch, rate) = (dec.channels().get() as usize, dec.sample_rate().get());
+    anyhow::ensure!(ch == 1 || ch == 2, "sing: unsupported channel count {ch}");
     // Up to where the song is now, read as it was played: the same samples.
     for i in 0..job.start * ch as u64 {
         if i % 65_536 == 0 && job.cancel.load(Ordering::Relaxed) {
@@ -683,7 +688,10 @@ pub fn run(
 ) -> anyhow::Result<()> {
     // Whole blocks per step (a little more overlap): a short block mid-song would leave the
     // glide too little room and click.
+    anyhow::ensure!(ch > 0 && ch <= 2, "sing: invalid channel count {ch}");
+    anyhow::ensure!(seg > ov, "sing: segment ({seg}) must exceed overlap ({ov})");
     let step = if seg - ov >= BLOCK { (seg - ov) / BLOCK * BLOCK } else { seg - ov };
+    anyhow::ensure!(step > 0, "sing: zero step");
     let win = ola_window(seg, ov);
     let mut mix: Vec<f32> = Vec::with_capacity(seg * ch);
     let (mut acc_l, mut acc_r, mut wsum) = (vec![0f32; seg], vec![0f32; seg], vec![0f32; seg]);

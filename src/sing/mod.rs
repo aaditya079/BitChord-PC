@@ -104,8 +104,7 @@ pub fn set_model(id: &str) {
     let Some(i) = MODELS.iter().position(|m| m.id == id) else { return };
     if CTL.set_model(i as u8) {
         log::info!("sing: using the {id} model");
-        install::refresh();
-        install::installed();
+        install::recheck_installed();
         stop_worker(false);
     }
 }
@@ -202,7 +201,7 @@ fn cpu_fallback_file() -> PathBuf {
 }
 
 static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
-    let (jobs, rx) = crossbeam_channel::unbounded::<source::Job>();
+    let (jobs, rx) = crossbeam_channel::bounded::<source::Job>(8);
     let cpu = cpu_fallback_file().exists();
     let engine = Arc::new_cyclic(|weak: &std::sync::Weak<Engine>| {
         let weak = weak.clone();
@@ -231,12 +230,39 @@ static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
             killed: AtomicBool::new(false),
         }
     });
-    // Each song's feeder on a thread of its own: they wait on downloads and the worker.
+    // Each song's feeder on a bounded pool of threads (max 4 concurrent): avoids unbounded OS thread growth.
+    let active_feeds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("sing-jobs".into())
         .spawn(move || {
             for job in rx {
-                let _ = std::thread::Builder::new().name("sing-feed".into()).spawn(move || source::feed(job));
+                while active_feeds.load(Ordering::Acquire) >= 4 {
+                    if job.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if job.cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
+                active_feeds.fetch_add(1, Ordering::AcqRel);
+                let active = active_feeds.clone();
+                if std::thread::Builder::new()
+                    .name("sing-feed".into())
+                    .spawn(move || {
+                        struct Guard(Arc<std::sync::atomic::AtomicUsize>);
+                        impl Drop for Guard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        let _g = Guard(active);
+                        source::feed(job);
+                    })
+                    .is_err()
+                {
+                    active_feeds.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         })
         .expect("sing: start its thread");
@@ -381,13 +407,21 @@ pub fn uninstall() -> std::io::Result<()> {
     set_on(false);
     // A download going stops first, and none starts until it's all gone.
     install::removing(|| {
-        // The worker's files are in use until it's gone.
+        // The worker's files are in use until it's gone and no spawn holds `e.client`.
+        let mut stopped = false;
         for _ in 0..20 {
             stop_worker(true);
             if LazyLock::get(&ENGINE).is_none_or(|e| e.client.try_lock().is_ok_and(|c| !c.running())) {
+                stopped = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+        if !stopped {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "sing worker is still running; try uninstalling again",
+            ));
         }
         match std::fs::remove_dir_all(dir()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
