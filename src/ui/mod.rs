@@ -41,6 +41,7 @@ pub use titlebar::{custom as custom_titlebar, init as init_titlebar, inset as ti
 #[cfg(target_os = "macos")]
 pub use titlebar::set_view as set_titlebar_view;
 mod transfer;
+mod hook_preview;
 mod undo;
 mod wheel;
 mod widgets;
@@ -843,6 +844,8 @@ pub struct App {
     active_theme: Option<String>,
     /// Runtime state for the Community Themes section in Settings › Appearance.
     theme_store: theme_store::StoreState,
+    /// Alt over a song row or card: the preview of its hook it's playing.
+    hook_preview: hook_preview::HookPreview,
     /// Preset whose chrome (glass, corner radius) is installed in the egui style.
     chrome_applied: Option<String>,
     /// Light or dark pages (the ytm-rs theme's; see `light_pages`).
@@ -1550,6 +1553,7 @@ impl App {
             theme_id: crate::preset::DEFAULT_ID.to_owned(),
             active_theme: get("active_theme").filter(|s| crate::preset::valid_id(s)),
             theme_store: theme_store::StoreState::default(),
+            hook_preview: Default::default(),
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
@@ -2373,6 +2377,7 @@ impl eframe::App for App {
         jam::tick(self, ctx);
         jam::dev_script(self, ctx, now);
         party::tick(self, ctx);
+        hook_preview::tick(self, ctx);
         // The Discord sign-in window landed: file the account, bring the gateway up.
         if let Some(r) = self.take_discord_link_result() {
             match r {

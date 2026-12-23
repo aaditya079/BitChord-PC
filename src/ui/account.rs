@@ -186,6 +186,13 @@ pub(super) fn parse_browser_cookies(raw: &str) -> anyhow::Result<String> {
     Ok(pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
 }
 
+/// File types YouTube Music accepts for upload.
+const UPLOAD_EXTS: &[&str] = &["mp3", "m4a", "flac", "ogg", "wma"];
+
+/// What local music plays (see [`crate::local`]): the audio rodio opens, which is one
+/// list shorter than YouTube Music's — nothing here decodes WMA.
+const LOCAL_EXTS: &[&str] = &["mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv"];
+
 #[cfg(test)]
 mod tests {
     use super::parse_browser_cookies;
@@ -213,10 +220,3 @@ mod tests {
         assert!(err.to_string().contains("SAPISID"));
     }
 }
-
-/// File types YouTube Music accepts for upload.
-const UPLOAD_EXTS: &[&str] = &["mp3", "m4a", "flac", "ogg", "wma"];
-
-/// What local music plays (see [`crate::local`]): the audio rodio opens, which is one
-/// list shorter than YouTube Music's — nothing here decodes WMA.
-const LOCAL_EXTS: &[&str] = &["mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv"];

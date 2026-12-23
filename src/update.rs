@@ -28,6 +28,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 
+/// Optional minisign public key (`RW...`) used to verify downloaded release assets.
+///
+/// To enable minisign signature verification:
+/// 1. Generate a keypair locally with `minisign -G -p bitchord.pub -s bitchord.key`.
+/// 2. Store the contents of `bitchord.key` as the `MINISIGN_SECRET_KEY` GitHub Actions secret
+///    (and `MINISIGN_PASSWORD` if encrypted).
+/// 3. Paste the single-line `RW...` public key from `bitchord.pub` here as `Some("RW...")`.
+/// 4. Wire Ed25519/BLAKE2b verification (e.g. via the `minisign-verify` crate) inside
+///    [`verify_minisig_if_configured`] before releasing with a `Some(...)` key.
+///
+/// While `None`, SHA-256 + magic-byte verification remain mandatory and no `.minisig`
+/// asset is required, keeping existing updates working until the key is provisioned.
+const UPDATE_PUBKEY: Option<&str> = None;
+
 fn verify_file_sha256(path: &Path, expected_hex: &str) -> anyhow::Result<()> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -38,6 +52,30 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> anyhow::Result<()> {
     }
     log::info!("SHA-256 checksum verified for {}: {}", path.display(), hash);
     Ok(())
+}
+
+/// Hook for optional minisign verification alongside [`verify_file_sha256`].
+///
+/// - When `pubkey` is `None`, verification is a no-op (`Ok(())`).
+/// - When `pubkey` is `Some(pk)`, requires a valid `RW...` public key and a non-empty
+///   matching `.minisig` release asset. Fails closed until cryptographic verification
+///   (`minisign-verify`) is wired in.
+fn verify_minisig_if_configured(path: &Path, sig_bytes: Option<&[u8]>, pubkey: Option<&str>) -> anyhow::Result<()> {
+    let Some(pk) = pubkey.map(str::trim) else {
+        return Ok(());
+    };
+    if !pk.starts_with("RW") || pk.len() < 4 {
+        anyhow::bail!("invalid minisign public key configured for {}", path.display());
+    }
+    let Some(sig) = sig_bytes.filter(|b| !b.is_empty()) else {
+        anyhow::bail!("update {} is missing required .minisig signature asset", path.display());
+    };
+    // Fail closed until `minisign-verify` is added to Cargo.toml alongside a provisioned key.
+    anyhow::bail!(
+        "minisign signature ({} bytes) present for {}, but cryptographic verification is not yet compiled in (add `minisign-verify` when setting UPDATE_PUBKEY)",
+        sig.len(),
+        path.display()
+    );
 }
 
 const LATEST: &str = "https://api.github.com/repos/aaditya079/BitChord-PC/releases/latest";
@@ -552,7 +590,25 @@ impl Updater {
                             }
 
         let expected = expected_sha256.ok_or_else(|| anyhow::anyhow!("update release {version} is missing a SHA-256 checksum"))?;
-        if let Err(e) = verify_file_sha256(&path, &expected).and_then(|_| verify_magic_bytes(&path)) {
+        let sig_bytes = if UPDATE_PUBKEY.is_some() {
+            let sig_name = format!("{want}.minisig");
+            let sig_url = release["assets"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["name"] == sig_name.as_str()))
+                .and_then(|x| x["browser_download_url"].as_str())
+                .filter(|u| u.starts_with("https://"));
+            if let Some(u) = sig_url {
+                Some(http.get(u).send().await?.error_for_status()?.bytes().await?.to_vec())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Err(e) = verify_file_sha256(&path, &expected)
+            .and_then(|_| verify_magic_bytes(&path))
+            .and_then(|_| verify_minisig_if_configured(&path, sig_bytes.as_deref(), UPDATE_PUBKEY))
+        {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
@@ -881,5 +937,21 @@ mod tests {
         assert!(Updater::wanted("v2.0.2-nightly.20261115", "2.0.2-nightly.20261114", true));
         assert!(is_nightly("2.0.2-nightly.20261114"));
         assert!(!is_nightly("2.0.2"));
+    }
+
+    #[test]
+    fn minisig_hook() {
+        use super::verify_minisig_if_configured;
+        use std::path::Path;
+        let dummy = Path::new("bitchord-setup-2.0.2.exe");
+        // Disabled by default (None pubkey): passes with or without a signature.
+        assert!(verify_minisig_if_configured(dummy, None, None).is_ok());
+        assert!(verify_minisig_if_configured(dummy, Some(b"sig"), None).is_ok());
+        // Configured with a pubkey: rejects missing signature, invalid pubkey, and fails closed
+        // until cryptographic verification (`minisign-verify`) is wired in.
+        assert!(verify_minisig_if_configured(dummy, None, Some("RWQtestkey")).is_err());
+        assert!(verify_minisig_if_configured(dummy, Some(b""), Some("RWQtestkey")).is_err());
+        assert!(verify_minisig_if_configured(dummy, Some(b"sig"), Some("badkey")).is_err());
+        assert!(verify_minisig_if_configured(dummy, Some(b"untrusted comment"), Some("RWQtestkey")).is_err());
     }
 }

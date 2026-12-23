@@ -630,6 +630,13 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<bool>, a
     // Play button rises into the corner on hover; on the playing item it stays up
     // and shows pause.
     let active = active_state(ui, &c.target);
+    // A song's: Alt held over it plays a bit of its hook (hook_preview), bars on its cover.
+    if let Target::Song(t) = &c.target
+        && super::hook_preview::row(ui, t, resp.contains_pointer() && active.is_none())
+    {
+        ui.painter().rect_filled(img, radius, theme::shade(0.45));
+        equalizer(ui, Rect::from_center_size(img.center(), Vec2::splat((img.width() * 0.3).min(56.0))), ui.input(|i| i.time), true, Color32::WHITE);
+    }
     let h = if active.is_some() { 1.0 } else { h };
     let mut play_hit = false;
     if h > 0.01 {
@@ -686,6 +693,13 @@ pub fn video_card(ui: &mut Ui, c: &Card, width: f32, acts: &mut Vec<Action>) {
     scrim(ui, rect, radius, 0.60);
     // Play rises into the corner on hover; on the playing item it stays up and shows pause
     let active = active_state(ui, &c.target);
+    // A song's: Alt held over it plays a bit of its hook (hook_preview), bars on its cover.
+    if let Target::Song(t) = &c.target
+        && super::hook_preview::row(ui, t, resp.contains_pointer() && active.is_none())
+    {
+        ui.painter().rect_filled(rect, radius, theme::shade(0.45));
+        equalizer(ui, Rect::from_center_size(rect.center(), Vec2::splat((rect.width() * 0.3).min(56.0))), ui.input(|i| i.time), true, Color32::WHITE);
+    }
     let h = if active.is_some() { 1.0 } else { h };
     let mut play_hit = false;
     if h > 0.01 {
@@ -1175,13 +1189,18 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
     let resp = named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
     // Not while something's being dragged over it: only the drop place should show.
-    let h = theme::anim_bool(ui.ctx(), base.id.with("h"), base.contains_pointer() && ui.ctx().dragged_id().is_none(), 0.15);
+    let hovered = base.contains_pointer() && ui.ctx().dragged_id().is_none();
+    let h = theme::anim_bool(ui.ctx(), base.id.with("h"), hovered, 0.15);
     if h > 0.0 || o.current {
         let a = if o.current { 0.07 + 0.05 * h } else { 0.07 * h };
         ui.painter().rect_filled(rect, 8.0, theme::glass(a));
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
+    // Alt held over it plays a bit of its hook (hook_preview): its bars show meanwhile.
+    let previewing = super::hook_preview::row(ui, t, hovered && !o.current);
+    let bars = o.current || previewing;
+    let bars_on = o.playing || previewing;
     if o.selected == Some(true) {
         ui.painter().rect_filled(rect, 8.0, theme::with_alpha(o.accent, 0.14));
     }
@@ -1199,8 +1218,8 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     }
     if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 14.0, cy), vec2(28.0, 24.0));
-        if o.current {
-            equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
+        if bars {
+            equalizer(ui, slot.shrink(4.0), o.time, bars_on, o.accent);
         } else if h > 0.5 {
             play_triangle(ui, slot.center(), 6.0, theme::text());
         } else if o.rank {
@@ -1220,9 +1239,9 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
         }
-        if o.current {
+        if bars {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
-            equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
+            equalizer(ui, img.shrink(10.0), o.time, bars_on, Color32::WHITE);
         } else if h > 0.0 {
             ui.painter().rect_filled(img, tr, theme::shade(0.5 * h));
             play_triangle(ui, img.center(), 7.0, theme::with_alpha(Color32::WHITE, h));

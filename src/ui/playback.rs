@@ -697,10 +697,11 @@ impl App {
     /// Save the current EQ & speed settings for the currently playing song (Aeri `#1247`).
     pub(crate) fn save_current_song_sound(&mut self) {
         let Some(id) = self.playing_id().map(str::to_owned) else { return };
-        if self.song_sound.len() >= 500 && !self.song_sound.contains_key(&id) {
-            if let Some(oldest) = self.song_sound.keys().next().cloned() {
-                self.song_sound.remove(&oldest);
-            }
+        if self.song_sound.len() >= 500
+            && !self.song_sound.contains_key(&id)
+            && let Some(oldest) = self.song_sound.keys().next().cloned()
+        {
+            self.song_sound.remove(&oldest);
         }
         self.song_sound.insert(
             id,

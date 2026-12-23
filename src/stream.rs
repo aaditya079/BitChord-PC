@@ -173,6 +173,9 @@ pub struct Shared {
     /// Whether this buffer is a visionOS progressive file (may be refused past ~1 min).
     /// Ported from `grapedjuice/ytm-rs` PR #1238 (`d423725`, Aeri).
     visionos_file: std::sync::atomic::AtomicBool,
+    /// There's a slower source behind this one that does as well (`gives_way`).
+    /// Ported from `grapedjuice/ytm-rs` (Aeri) PR `#1272` (`b6810a9`).
+    gives_way: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -226,6 +229,7 @@ impl Shared {
             changed: tokio::sync::Notify::new(),
             on_failed: Mutex::new(None),
             visionos_file: std::sync::atomic::AtomicBool::new(false),
+            gives_way: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -354,6 +358,13 @@ impl Shared {
         self.visionos_file.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// There's a slower source behind this one that does as well: the download gets one
+    /// fresh URL and fails promptly on HTTP errors so the song moves on.
+    /// Ported from `grapedjuice/ytm-rs` (Aeri) PR `#1272` (`b6810a9`).
+    pub fn gives_way(&self) {
+        self.gives_way.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// The download failed on HTTP 403s that fresh URLs didn't get past.
     pub fn refused(&self) -> bool {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused
@@ -457,6 +468,8 @@ struct UrlSlot {
     refresh: Option<Refresh>,
     /// Segments the buffer has: fresh ones must be the same.
     segments: Option<usize>,
+    /// How many times the URL may be replaced.
+    most: u32,
 }
 
 impl UrlSlot {
@@ -467,8 +480,8 @@ impl UrlSlot {
             return true; // another worker already refreshed it
         }
         let Some(refresh) = self.refresh.as_ref() else { return false };
-        if slot.1 >= MAX_REFRESHES {
-            log::warn!("stream URL still refused after {MAX_REFRESHES} refreshes");
+        if slot.1 >= self.most {
+            log::warn!("stream URL still refused after {} refresh(es)", self.most);
             return false;
         }
         match refresh().await {
@@ -514,7 +527,9 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
             return;
         }
     let segments = shared.segments.as_ref().map(|s| s.len());
-    let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((media, 0)), refresh, segments });
+    let gives_way = shared.gives_way.load(std::sync::atomic::Ordering::Acquire);
+    let most = if gives_way { 1 } else { MAX_REFRESHES };
+    let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((media, 0)), refresh, segments, most });
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..WORKERS {
         let (http, ua, shared, slot, ahead) = (http.clone(), ua.clone(), shared.clone(), slot.clone(), ahead.clone());
@@ -572,7 +587,18 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
                             break;
                         }
                         Err(e) if is_forbidden(&e) && slot.renew(version).await => {}
-                        Err(e) if attempt < RETRIES => {
+                        // A visionOS progressive file whose refresh already failed (PO token
+                        // cutoff) fails promptly so gapless recovery switches to VisionOsHls
+                        // instead of burning backoff retries (Aeri #1290).
+                        Err(e) if is_forbidden(&e) && shared.visionos_file() => {
+                            if shared.is_stopped() {
+                                return;
+                            }
+                            let refreshed = slot.url.lock().await.1;
+                            shared.fail(format!("{what}: {e:#} after {refreshed} URL refresh(es)"), true);
+                            return;
+                        }
+                        Err(e) if attempt < if gives_way && answered(&e) { 1 } else { RETRIES } => {
                             if shared.is_stopped() {
                                 break;
                             }
@@ -627,6 +653,11 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
     }
     while set.join_next().await.is_some() {}
     shared.done.send_replace(true);
+}
+
+/// A server's answer (e.g. 404, 503), rather than a dropped connection.
+fn answered(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.status().is_some())
 }
 
 fn is_forbidden(e: &anyhow::Error) -> bool {

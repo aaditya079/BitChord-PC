@@ -51,6 +51,7 @@ mod preset;
 mod providers;
 mod recommend;
 mod shader;
+mod sing;
 mod sources;
 mod spotify;
 mod sponsorblock;
@@ -63,6 +64,7 @@ mod transfer;
 mod translate;
 mod tray;
 mod turnstile;
+mod tv;
 mod ui;
 mod update;
 mod vault;
@@ -98,6 +100,8 @@ fn main() -> eframe::Result {
             unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
         }
     }
+    // Sing's worker (a copy of the app, started by Sing): it never returns.
+    sing::worker::run_if_asked();
     // Child-process modes for the webview windows (see login.rs / turnstile.rs).
     let mut args = std::env::args_os().skip(1);
     if let (Some(flag), Some(dir)) = (args.next(), args.next()) {

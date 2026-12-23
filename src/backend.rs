@@ -17,7 +17,11 @@ use crate::audio::{AudioCmd, AudioHandle};
 use crate::lyrics::{self, LyricsSet};
 use crate::model::{self, Card, Target, Thumb, Track, sized};
 use crate::stream::{self, Shared};
-use crate::{hires, innertube, jsc, providers, webmusic, ytdlp, ytm, ytmapi};
+use crate::jsc::Script;
+use crate::{hires, innertube, jsc, providers, tv, webmusic, ytdlp, ytm, ytmapi};
+
+/// Cached hook preview start offsets (ms) by video ID (`Aeri #1077`).
+static HOOKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
 
 #[allow(clippy::large_enum_variant)]
 pub enum Req {
@@ -166,6 +170,8 @@ pub enum Req {
     Subscribe { channel_id: String, on: bool },
     SetCookie(String),
     Logout,
+    /// Alt-hover 15-second chorus preview (`grapedjuice/ytm-rs` Aeri `#1077`).
+    HookPreview { track: Track, seq: u64 },
 }
 
 impl Req {
@@ -227,12 +233,13 @@ impl Req {
             Req::Subscribe { .. } => "Subscribe",
             Req::SetCookie(_) => "Sign in",
             Req::Logout => "Sign out",
+            Req::HookPreview { .. } => "Previewing hook",
         }
     }
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::Canvas { .. } | Req::SpotifyCanvas { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::SeedTaste | Req::BecauseYouLike { .. } | Req::MoreLike { .. } | Req::GenreRows { .. } | Req::NewFromArtists(_) | Req::DailyDiscover { .. } | Req::AllTimeHits | Req::CommunityPlaylists(_) | Req::ArtistVideos(_) | Req::MusicVideo(_) | Req::AutoRadio { .. } | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::Canvas { .. } | Req::SpotifyCanvas { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::SeedTaste | Req::BecauseYouLike { .. } | Req::MoreLike { .. } | Req::GenreRows { .. } | Req::NewFromArtists(_) | Req::DailyDiscover { .. } | Req::AllTimeHits | Req::CommunityPlaylists(_) | Req::ArtistVideos(_) | Req::MusicVideo(_) | Req::AutoRadio { .. } | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::HookPreview { .. })
     }
 }
 
@@ -969,6 +976,8 @@ pub struct Backend {
     /// Canvas answers per song (`None`: Spotify has none, or nobody's signed in),
     /// shedding the oldest when full rather than everything at once.
     canvas_cache: Arc<tokio::sync::Mutex<CanvasCache>>,
+    /// Whether the TV player (`Source::Tv`) is worth asking just now (`Aeri #1272`).
+    tv: Arc<std::sync::Mutex<tv::Record>>,
     /// Quality rung (0..=4) of the currently playing stream so upgrades only swap upward.
     current_rung: Arc<std::sync::atomic::AtomicU8>,
 }
@@ -1033,7 +1042,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), clean: Default::default(), visionos_hls: Arc::new(std::sync::atomic::AtomicBool::new(true)), hires: Default::default(), monochrome: Arc::new(providers::Monochrome::new()), jiosaavn: Arc::new(providers::JioSaavn::new()), sources: Arc::new(std::sync::RwLock::new(DEFAULT_SOURCES.to_vec())), atmos: Default::default(), disable_direct: Default::default(), reverted: Default::default(), songs: Default::default(), batch: Default::default(), canvas_spotify: Default::default(), canvas_cache: Default::default(), current_rung: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), clean: Default::default(), visionos_hls: Arc::new(std::sync::atomic::AtomicBool::new(true)), hires: Default::default(), monochrome: Arc::new(providers::Monochrome::new()), jiosaavn: Arc::new(providers::JioSaavn::new()), sources: Arc::new(std::sync::RwLock::new(DEFAULT_SOURCES.to_vec())), atmos: Default::default(), disable_direct: Default::default(), reverted: Default::default(), songs: Default::default(), batch: Default::default(), canvas_spotify: Default::default(), canvas_cache: Default::default(), tv: Default::default(), current_rung: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1109,6 +1118,7 @@ impl Backend {
         let epoch = self.api.switch_channel(page_id, epoch)?;
         *premium = Err(None);
         drop(premium);
+        *self.tv.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.warm_signed_in();
         log::info!("switched channel");
         Ok(epoch)
@@ -1117,6 +1127,7 @@ impl Backend {
     async fn forget_session(&self) {
         self.api.sign_out();
         *self.premium.lock().await = Err(None);
+        *self.tv.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         let profile = self.login_profile();
         let _ = tokio::task::spawn_blocking(move || crate::login::forget(&profile)).await;
     }
@@ -1689,6 +1700,7 @@ impl Backend {
                 Req::SetCookie(input) => {
                     self.set_cookie(&input).await?;
                     *self.premium.lock().await = Err(None);
+                    *self.tv.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
                     self.warm_signed_in();
                     log::info!("signed in");
                     Resp::LoggedIn(true)
@@ -1696,6 +1708,10 @@ impl Backend {
                 Req::Logout => {
                     self.forget_session().await;
                     Resp::LoggedIn(false)
+                }
+                Req::HookPreview { track, seq } => {
+                    self.hook_preview(track, seq).await;
+                    return Ok(None);
                 }
             }))
         }
@@ -2288,7 +2304,7 @@ impl Backend {
                     rt.spawn(async move {
                         // The player request needs the current signatureTimestamp, or YouTube
                         // leaves out the stats URL. Without a solver, try anyway as before.
-                        let sts = match this.jsc.player(&this.http()).await {
+                        let sts = match this.jsc.player(&this.http(), Script::Web).await {
                             Ok(p) => Some(p.sts),
                             Err(e) => {
                                 log::debug!("report play of {id} without signatureTimestamp: {e:#}");
@@ -2517,6 +2533,14 @@ impl Backend {
         // from HLS or other sources (see `grapedjuice/ytm-rs` PR #1290, `afcdc3c`).
         if source == Source::VisionOs && s.starts.is_none() {
             shared.mark_visionos_file();
+        }
+        // TV player streams give way quickly to yt-dlp if googlevideo refuses or fails them (`Aeri #1272`).
+        if source == Source::Tv {
+            shared.gives_way();
+            let tv = self.tv.clone();
+            shared.on_failed(move || {
+                tv.lock().unwrap_or_else(|e| e.into_inner()).refused(true, std::time::Instant::now());
+            });
         }
         let refresh = Some(self.refresher(source, video_id, s.format.clone(), track.cloned(), s.size));
         let (this, buffer) = (self.clone(), shared.clone());
@@ -2752,17 +2776,17 @@ impl Backend {
             anyhow::bail!("YouTube Music is switched off in Settings \u{203a} Music sources, and no source before it has the song");
         }
         if best
-            && !self.jsc.ready()
+            && !self.jsc.ready(Script::Web)
             && let Some(session) = self.api.account()
             && self.is_premium(&session).await
-            && let Err(e) = self.jsc.warm(&self.http()).await
+            && let Err(e) = self.jsc.warm(&self.http(), Script::Web).await
         {
             log::warn!("solver warm-up failed: {e:#}");
         }
         // High quality needs the signed-in player's solver. Until it's prepared (a new
         // install, a new player version: ~5 s or more), play standard quality at once.
         // Without Premium it's never prepared, and standard quality is all there is.
-        let solver_ready = self.jsc.ready();
+        let solver_ready = self.jsc.ready(Script::Web);
         if hq && !solver_ready && self.api.account().is_some() && !self.known_not_premium() {
             log::info!("{video_id}: solver not ready yet, standard quality for now");
             self.warm_signed_in();
@@ -2815,6 +2839,12 @@ impl Backend {
                     match self.resolve_from(Source::WebMusic, video_id, if best { stream::Format::Aac } else { stream::Format::Opus }, None).await {
                         Ok(s) => return Ok((Source::WebMusic, s)),
                         Err(e) => log::warn!("web music player failed ({e:#}); trying fallback"),
+                    }
+                } else if !self.tv.lock().unwrap_or_else(|e| e.into_inner()).resting(std::time::Instant::now()) {
+                    // Non-Premium TV player is much faster than yt-dlp when visionOS is blocked (`Aeri #1272`).
+                    match self.resolve_from(Source::Tv, video_id, if best { stream::Format::Aac } else { stream::Format::Opus }, None).await {
+                        Ok(s) => return Ok((Source::Tv, s)),
+                        Err(e) => log::warn!("TV player failed for {video_id} ({e:#}); trying fallback"),
                     }
                 }
                 // An episode of a podcast added by RSS: YouTube doesn't have its audio,
@@ -2915,6 +2945,7 @@ impl Backend {
                 }
             }
             Source::WebMusicAnon => self.webmusic_anon_stream(video_id, format == stream::Format::Opus).await?,
+            Source::Tv => self.run_tv(video_id, format == stream::Format::Opus).await?,
             Source::Feed => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
                 let feed = session.feed(&self.http(), &self.jsc, video_id).await?.ok_or_else(|| anyhow::anyhow!("not an RSS podcast episode"))?;
@@ -3145,16 +3176,130 @@ impl Backend {
         Ok(found.map(|video| ytm::MusicVideo { video, offset_ms: 0 }))
     }
 
+    /// Resolve, find the hook offset, and start a 15-second Alt-hover preview.
+    /// Ported from `grapedjuice/ytm-rs` (Aeri) PR `#1077` (`6a6d49b`).
+    async fn hook_preview(&self, track: Track, seq: u64) {
+        if self.audio.status.preview_seq.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        let shared = match self.open_stream(&track.id, false, Some(&track)).await {
+            Ok(s) => s,
+            Err(e) => {
+                log::info!("hook preview {}: {e:#}", track.id);
+                return;
+            }
+        };
+        if self.audio.status.preview_seq.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        let secs = track.duration.unwrap_or_else(|| (shared.duration_ms / 1000) as u32);
+        let at = if let Some(cached) = HOOKS.lock().unwrap_or_else(|e| e.into_inner()).get(&track.id).copied() {
+            cached
+        } else {
+            let lyrics = tokio::time::timeout(std::time::Duration::from_millis(1500), self.lyrics_for(&track)).await.ok();
+            let (at, found) = crate::hook::start(lyrics.as_deref(), None, &track.title, secs);
+            log::debug!("hook preview {}: {found:?} at {at} ms", track.id);
+            if lyrics.is_some() {
+                let mut hooks = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+                if hooks.len() >= 512 {
+                    hooks.clear();
+                }
+                hooks.insert(track.id.clone(), at);
+            }
+            at
+        };
+        if self.audio.status.preview_seq.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        let shared2 = shared.clone();
+        let decoder = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut d = stream::decoder(shared2, true)?;
+            if at > 0 {
+                let _ = rodio::Source::try_seek(&mut d, std::time::Duration::from_millis(at.into()));
+            }
+            Ok(d)
+        })
+        .await;
+        if self.audio.status.preview_seq.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        match decoder {
+            Ok(Ok(decoder)) => self.audio.send(AudioCmd::Preview { seq, decoder, shared }),
+            Ok(Err(e)) => log::info!("hook preview decode {}: {e:#}", track.id),
+            Err(e) => log::info!("hook preview join {}: {e:#}", track.id),
+        }
+    }
+
+    /// The TV player's stream of `video_id`, once YouTube lets it be fetched (`Aeri #1272`).
+    async fn run_tv(&self, video_id: &str, opus: bool) -> anyhow::Result<ResolvedStream> {
+        let prepared = self.jsc.prepared(Script::Tv);
+        if prepared.as_ref().is_none_or(|(_, old)| *old) {
+            self.warm_signed_in();
+        }
+        let (player, _) = prepared.ok_or_else(|| anyhow::anyhow!("its player script isn't prepared yet"))?;
+        let asked = std::time::Instant::now();
+        let found = self.tv_stream(&player, video_id, opus).await;
+        match &found {
+            Ok(_) => self.tv.lock().unwrap_or_else(|e| e.into_inner()).worked(asked),
+            Err(e) => {
+                let now = std::time::Instant::now();
+                if tv::turned_away(e) {
+                    self.tv.lock().unwrap_or_else(|e| e.into_inner()).refused(false, now);
+                } else if e.is::<tv::TimedOut>() {
+                    let (tv_rec, http) = (self.tv.clone(), self.http());
+                    self.rt.spawn(async move {
+                        if tv::online(&http).await {
+                            tv_rec.lock().unwrap_or_else(|e| e.into_inner()).refused(false, now);
+                        }
+                    });
+                }
+            }
+        }
+        let tv::Found { stream: s, user_agent, .. } = found?;
+        let _expires = ytdlp::expires(&s.url);
+        Ok(ResolvedStream {
+            media: stream::Media::File(s.url),
+            starts: None,
+            size: s.size,
+            duration_ms: s.duration_ms,
+            user_agent: user_agent.to_owned(),
+            loudness_db: s.loudness_db,
+            format: stream::Format::from_opus(s.opus),
+            info: None,
+            ranging: stream::Ranging::Query,
+            data: None,
+        })
+    }
+
+    async fn tv_stream(&self, player: &jsc::Player, video_id: &str, opus: bool) -> anyhow::Result<tv::Found> {
+        let limit = std::time::Duration::from_secs(if crate::proxy::active().resolve().is_some() { 15 } else { 5 });
+        let http = self.http();
+        let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
+        let ask = async {
+            let visitor = match &session.visitor_data {
+                Some(v) => v.clone(),
+                None => self.api.visitor_data(false).await?,
+            };
+            tv::audio_stream(&http, &session, &visitor, &self.jsc, player, video_id, opus).await
+        };
+        let found = tokio::time::timeout(limit, ask).await.map_err(|_| tv::TimedOut(limit))??;
+        let asked = std::time::Instant::now();
+        tv::wait_for_file(&http, &found.stream.url, found.user_agent, found.available_at).await?;
+        tv::opens(&http, &found.stream.url, found.user_agent, found.stream.size).await?;
+        log::info!("TV: {video_id} open after {} ms", asked.elapsed().as_millis());
+        Ok(found)
+    }
+
     /// Get the signed-in playback path ready in the background, so the first Premium-only
     /// or age-restricted song doesn't wait for the Premium check or the solver setup that
-    /// each new YouTube player version needs (~5 s, every few days).
+    /// each new YouTube player version needs (~5 s, every few days). Premium's web player
+    /// and the TV player, for the other accounts, each need a script of their own.
     pub fn warm_signed_in(&self) {
         let this = self.clone();
         self.rt.spawn(async move {
             let Some(session) = this.api.account() else { return };
-            if this.is_premium(&session).await
-                && let Err(e) = this.jsc.warm(&this.http()).await
-            {
+            let script = if this.is_premium(&session).await { Script::Web } else { Script::Tv };
+            if let Err(e) = this.jsc.warm(&this.http(), script).await {
                 log::warn!("solver warm-up failed: {e:#}");
             }
         });
@@ -3580,6 +3725,8 @@ enum Source {
     WebMusicAnon,
     /// An RSS podcast episode's file, which the web player finds without Premium.
     Feed,
+    /// YouTube's TV app, without Premium (`tv`): faster than yt-dlp (`Aeri #1272`).
+    Tv,
     YtDlp,
     /// The listener's own addon server (see `hires`).
     HiRes,
