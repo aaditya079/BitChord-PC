@@ -37,9 +37,9 @@
   const heroBtn = document.getElementById("hero-download-btn");
   const heroLabel = document.getElementById("hero-download-label");
 
-  const WIN_URL = "https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.8/bitchord-setup-2.7.8.exe";
-  const MAC_URL = "https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.8/bitchord-setup-2.7.8-macos-aarch64.dmg";
-  const LINUX_URL = "https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.8/bitchord-2.7.8-linux-x86_64.tar.gz";
+  const WIN_URL = "https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.9/bitchord-setup-2.7.9.exe";
+  const MAC_URL = "https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.9/bitchord-setup-2.7.9-macos-aarch64.dmg";
+  const LINUX_URL = "https://github.com/aaditya079/BitChord-PC/releases/download/v2.7.9/bitchord-2.7.9-linux-x86_64.tar.gz";
 
   if (isMac) {
     if (heroLabel) heroLabel.textContent = "Download for macOS";
