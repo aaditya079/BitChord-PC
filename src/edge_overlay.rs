@@ -1318,6 +1318,7 @@ mod windows_impl {
             }
 
             let aspect = w as f32 / h as f32;
+            let cr = (cfg.corner_radius.clamp(0.0, 40.0) / min_dim).clamp(0.0, 0.12);
             let tau = std::f32::consts::TAU;
             let inv_rim = 1.0 / rim.max(0.003);
             let inv_bloom = 1.0 / bloom.max(0.008);
@@ -1344,7 +1345,15 @@ mod windows_impl {
                     let u = (x as f32 + 0.5) * inv_w;
                     let dx_l = if left_on { u } else { 1e4 };
                     let dx_r = if right_on { 1.0 - u } else { 1e4 };
-                    let edge_dist = d_y.min(dx_l.min(dx_r) * aspect);
+                    let mut edge_dist = d_y.min(dx_l.min(dx_r) * aspect);
+                    if cr > 0.001 {
+                        let qx = (u - 0.5).abs() - (0.5 - cr / aspect);
+                        let qy = (v - 0.5).abs() - (0.5 - cr);
+                        if qx > 0.0 && qy > 0.0 {
+                            let corner_d = (qx * qx + qy * qy).sqrt() - cr;
+                            edge_dist = edge_dist.max(-corner_d);
+                        }
+                    }
                     if edge_dist > bloom * 4.2 {
                         return;
                     }
@@ -1506,7 +1515,16 @@ mod windows_impl {
 
             let b = crate::audio::spectrum::bands();
             let raw_bands = if redraw { [b.bass, b.mid, b.high, b.pulse] } else { [0.0; 4] };
-            state.step(cfg, raw_bands, dt);
+            if redraw {
+                state.step(cfg, raw_bands, dt);
+            } else {
+                // Static / paused frame: snap directly to target color & intensity so it
+                // never freezes dim on the first transition frame.
+                state.primary = cfg.primary;
+                state.secondary = if cfg.two_color { cfg.secondary } else { cfg.primary };
+                state.intensity = if cfg.enabled && !cfg.minimized { cfg.intensity.clamp(0.0, 1.0) } else { 0.0 };
+                state.bands = [0.0; 4];
+            }
             let time = shared_time();
 
             for s in &mut surfaces {

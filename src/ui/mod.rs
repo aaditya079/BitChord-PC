@@ -1738,7 +1738,12 @@ impl App {
             edge_edges: get("edge_edges").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             edge_taskbar_inset: get("edge_taskbar_inset").is_some_and(|v| v == "1"),
             edge_pause_fullscreen: get("edge_pause_fullscreen").is_some_and(|v| v == "1"),
-            edge_disabled_monitors: get("edge_disabled_monitors").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            edge_disabled_monitors: {
+                let disabled: Vec<String> = get("edge_disabled_monitors").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                let gains: std::collections::HashMap<String, f32> = get("edge_monitor_gains").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                crate::edge_overlay::set_monitor_overrides(disabled.clone(), gains);
+                disabled
+            },
             edge_monitor_gains: get("edge_monitor_gains").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             edge_custom_presets: get("edge_custom_presets").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             edge_new_preset_name: String::new(),
@@ -2412,10 +2417,6 @@ impl App {
             crate::edge_overlay::hex_to_rgb(&self.edge_secondary_hex).unwrap_or([0.85, 0.51, 0.33])
         };
         let test_beat_active = self.edge_test_beat_until.is_some_and(|t| std::time::Instant::now() < t);
-        crate::edge_overlay::set_monitor_overrides(
-            self.edge_disabled_monitors.clone(),
-            self.edge_monitor_gains.clone(),
-        );
         crate::edge_overlay::update(crate::edge_overlay::EdgeConfig {
             enabled: self.edge_glow_on,
             mode: self.edge_glow_mode,

@@ -2176,12 +2176,20 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                             } else if !app.edge_disabled_monitors.contains(&mon.id) {
                                 app.edge_disabled_monitors.push(mon.id.clone());
                             }
+                            crate::edge_overlay::set_monitor_overrides(
+                                app.edge_disabled_monitors.clone(),
+                                app.edge_monitor_gains.clone(),
+                            );
                             app.sync_edge_overlay();
                         }
                         if enabled {
                             ui.add_space(8.0);
                             let gain = app.edge_monitor_gains.entry(mon.id.clone()).or_insert(1.0);
                             if ui.add(egui::Slider::new(gain, 0.3..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                                crate::edge_overlay::set_monitor_overrides(
+                                    app.edge_disabled_monitors.clone(),
+                                    app.edge_monitor_gains.clone(),
+                                );
                                 app.sync_edge_overlay();
                             }
                         }
