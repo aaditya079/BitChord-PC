@@ -100,6 +100,7 @@ impl Default for EdgeFlags {
 }
 
 impl EdgeFlags {
+    #[allow(dead_code)]
     pub fn as_vec4(self) -> [f32; 4] {
         [
             if self.top { 1.0 } else { 0.0 },
@@ -464,6 +465,7 @@ void main() {
 /// WGSL vertex + fragment shader for the `wgpu` screen-edge lighting overlay.
 ///
 /// Kept mathematically aligned with [`EDGE_FRAG_GLSL`].
+#[allow(dead_code)]
 pub const EDGE_FRAG_WGSL: &str = r#"
 struct EdgeUniforms {
   resolution: vec2<f32>,
@@ -810,11 +812,20 @@ fn monitor_gain(id: &str) -> f32 {
         .clamp(0.3, 1.5)
 }
 
-/// Enumerate connected displays for per-monitor Bezel edge-glow controls.
+/// Enumerate connected displays for per-monitor Bezel edge-glow controls (cached for 2s).
 pub fn list_monitors() -> Vec<MonitorInfo> {
     #[cfg(windows)]
     {
-        windows_impl::enumerate_monitors()
+        static CACHE: OnceLock<Mutex<(Option<Instant>, Vec<MonitorInfo>)>> = OnceLock::new();
+        let slot = CACHE.get_or_init(|| Mutex::new((None, Vec::new())));
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let stale = guard.0.is_none_or(|t| t.elapsed().as_secs() >= 2);
+        if stale {
+            let fresh = windows_impl::enumerate_monitors();
+            guard.0 = Some(Instant::now());
+            guard.1 = fresh;
+        }
+        guard.1.clone()
     }
     #[cfg(not(windows))]
     {
@@ -832,7 +843,31 @@ fn current_config() -> EdgeConfig {
 
 /// Update the overlay configuration and start/wake the overlay thread as needed.
 pub fn update(cfg: EdgeConfig) {
-    *config_slot().lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    let changed = {
+        let mut slot = config_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let prev = *slot;
+        *slot = cfg;
+        prev.enabled != cfg.enabled
+            || prev.mode != cfg.mode
+            || prev.two_color != cfg.two_color
+            || prev.taskbar_inset != cfg.taskbar_inset
+            || prev.pause_on_fullscreen != cfg.pause_on_fullscreen
+            || prev.playing != cfg.playing
+            || prev.minimized != cfg.minimized
+            || prev.test_beat_active != cfg.test_beat_active
+            || prev.edges != cfg.edges
+            || (prev.intensity - cfg.intensity).abs() > 1e-3
+            || (prev.thickness - cfg.thickness).abs() > 1e-2
+            || (prev.glow_spread - cfg.glow_spread).abs() > 1e-3
+            || (prev.speed - cfg.speed).abs() > 1e-3
+            || (prev.corner_radius - cfg.corner_radius).abs() > 1e-2
+            || (prev.primary[0] - cfg.primary[0]).abs() > 1e-3
+            || (prev.primary[1] - cfg.primary[1]).abs() > 1e-3
+            || (prev.primary[2] - cfg.primary[2]).abs() > 1e-3
+            || (prev.secondary[0] - cfg.secondary[0]).abs() > 1e-3
+            || (prev.secondary[1] - cfg.secondary[1]).abs() > 1e-3
+            || (prev.secondary[2] - cfg.secondary[2]).abs() > 1e-3
+    };
 
     if wayland_blocked() {
         if cfg.enabled && !WAYLAND_LOGGED.swap(true, Ordering::Relaxed) {
@@ -850,8 +885,10 @@ pub fn update(cfg: EdgeConfig) {
         if cfg.enabled {
             STOP_REQ.store(false, Ordering::Relaxed);
             windows_impl::ensure_started();
-            windows_impl::wake();
-        } else if RUNNING.load(Ordering::Relaxed) {
+            if changed {
+                windows_impl::wake();
+            }
+        } else if changed && RUNNING.load(Ordering::Relaxed) {
             windows_impl::wake();
         }
     }
@@ -896,42 +933,52 @@ mod macos_impl {
 }
 
 // ---------------------------------------------------------------------------
-// Windows raw `tao` + `wgpu` overlay backend
+// Windows crash-proof layered DIB overlay backend (`UpdateLayeredWindow`)
 // ---------------------------------------------------------------------------
+// Avoids creating a second Vulkan/DX12/GL swapchain inside a background thread
+// (which conflicts with eframe's OpenGL context + `WS_EX_LAYERED` on Windows and
+// triggers driver freezes / `0xc000041d` callbacks). Instead, we render only the
+// thin screen-edge border pixels into a premultiplied 32-bit ARGB DIB section and
+// composite with `UpdateLayeredWindow`.
 
 #[cfg(windows)]
 mod windows_impl {
+    use std::ffi::c_void;
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use tao::dpi::{PhysicalPosition, PhysicalSize};
-    use tao::event::{Event, StartCause};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-    use tao::platform::windows::{EventLoopBuilderExtWindows, WindowBuilderExtWindows, WindowExtWindows};
-    use tao::window::{Window, WindowBuilder};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+        EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MONITORINFOEXW, MonitorFromPoint, ReleaseDC, SelectObject,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+        GetWindowRect, HWND_TOPMOST, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE,
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+        TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+    use windows::core::{BOOL, PCWSTR};
 
     use super::{
-        EDGE_FRAG_WGSL, EdgeConfig, RUNNING, STOP_REQ, TransitionState, current_config, shared_time, should_redraw,
+        EdgeConfig, GlowMode, RUNNING, STOP_REQ, TransitionState, current_config, ign,
+        lerp_oklch, linear_to_srgb, shared_time, should_redraw,
     };
 
-    #[derive(Clone, Copy, Debug)]
-    struct Wake;
+    static THREAD: OnceLock<Mutex<Option<std::thread::Thread>>> = OnceLock::new();
+    static CLASS_REG: OnceLock<()> = OnceLock::new();
 
-    static PROXY: OnceLock<Mutex<Option<EventLoopProxy<Wake>>>> = OnceLock::new();
-
-    fn proxy_slot() -> &'static Mutex<Option<EventLoopProxy<Wake>>> {
-        PROXY.get_or_init(|| Mutex::new(None))
+    fn thread_slot() -> &'static Mutex<Option<std::thread::Thread>> {
+        THREAD.get_or_init(|| Mutex::new(None))
     }
 
     pub fn wake() {
-        if let Some(p) = proxy_slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = p.send_event(Wake);
+        if let Some(t) = thread_slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            t.unpark();
         }
     }
 
@@ -939,132 +986,109 @@ mod windows_impl {
         if RUNNING.swap(true, Ordering::AcqRel) {
             return;
         }
-        let res = std::thread::Builder::new().name("edge-overlay".into()).spawn(run_thread);
+        let res = std::thread::Builder::new().name("edge-overlay".into()).spawn(|| {
+            let _ = std::panic::catch_unwind(run_thread);
+            *thread_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+            RUNNING.store(false, Ordering::Release);
+        });
         if let Err(e) = res {
             log::warn!("edge-overlay: failed to spawn thread: {e}");
             RUNNING.store(false, Ordering::Release);
         }
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct EdgeUniformBytes {
-        resolution: [f32; 2],
-        time: f32,
-        intensity: f32,
-        primary: [f32; 3],
-        mode: f32,
-        secondary: [f32; 3],
-        _pad: f32,
-        bands: [f32; 4],
-        edges: [f32; 4],
-        params: [f32; 4],
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    impl EdgeUniformBytes {
-        fn as_bytes(&self) -> Vec<u8> {
-            let vals = [
-                self.resolution[0],
-                self.resolution[1],
-                self.time,
-                self.intensity,
-                self.primary[0],
-                self.primary[1],
-                self.primary[2],
-                self.mode,
-                self.secondary[0],
-                self.secondary[1],
-                self.secondary[2],
-                self._pad,
-                self.bands[0],
-                self.bands[1],
-                self.bands[2],
-                self.bands[3],
-                self.edges[0],
-                self.edges[1],
-                self.edges[2],
-                self.edges[3],
-                self.params[0],
-                self.params[1],
-                self.params[2],
-                self.params[3],
-            ];
-            vals.iter().flat_map(|f| f.to_ne_bytes()).collect()
-        }
+    unsafe extern "system" fn overlay_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
-    struct MonitorSurface {
+    fn ensure_class_registered() {
+        CLASS_REG.get_or_init(|| {
+            let name = to_wide("BitChordBezelOverlay");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(overlay_wnd_proc),
+                lpszClassName: PCWSTR(name.as_ptr()),
+                ..Default::default()
+            };
+            unsafe {
+                let _ = RegisterClassW(&wc);
+            }
+        });
+    }
+
+    struct RawMonitor {
         id: String,
-        window: Arc<Window>,
-        surface: wgpu::Surface<'static>,
-        config: wgpu::SurfaceConfiguration,
-        uniform_buf: wgpu::Buffer,
-        bind_group: wgpu::BindGroup,
-        size: [f32; 2],
-        bounds: (i32, i32, i32, i32),
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        work_x: i32,
+        work_y: i32,
+        work_w: i32,
+        work_h: i32,
+        is_primary: bool,
     }
 
-    pub fn enumerate_monitors() -> Vec<super::MonitorInfo> {
-        use windows::core::BOOL;
-        use windows::Win32::Foundation::{LPARAM, RECT};
-        use windows::Win32::Graphics::Gdi::{
-            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
-        };
+    fn enumerate_raw_monitors() -> Vec<RawMonitor> {
         unsafe extern "system" fn cb(hm: HMONITOR, _hdc: HDC, _rc: *mut RECT, data: LPARAM) -> BOOL {
-            let out = unsafe { &mut *(data.0 as *mut Vec<super::MonitorInfo>) };
+            let out = unsafe { &mut *(data.0 as *mut Vec<RawMonitor>) };
             let mut info = MONITORINFOEXW::default();
             info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
             if unsafe { GetMonitorInfoW(hm, (&mut info as *mut MONITORINFOEXW).cast()).as_bool() } {
                 let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
                 let id = String::from_utf16_lossy(&info.szDevice[..len]);
                 let rc = info.monitorInfo.rcMonitor;
+                let wr = info.monitorInfo.rcWork;
                 let primary = (info.monitorInfo.dwFlags & 1) != 0;
-                let idx = out.len() + 1;
-                let name = if primary {
-                    format!("Display {idx} (Primary)")
-                } else {
-                    format!("Display {idx}")
-                };
-                out.push(super::MonitorInfo {
+                out.push(RawMonitor {
                     id,
-                    name,
-                    width: (rc.right - rc.left).max(0) as u32,
-                    height: (rc.bottom - rc.top).max(0) as u32,
+                    x: rc.left,
+                    y: rc.top,
+                    w: (rc.right - rc.left).max(1),
+                    h: (rc.bottom - rc.top).max(1),
+                    work_x: wr.left,
+                    work_y: wr.top,
+                    work_w: (wr.right - wr.left).max(1),
+                    work_h: (wr.bottom - wr.top).max(1),
                     is_primary: primary,
                 });
             }
             BOOL(1)
         }
-        let mut out: Vec<super::MonitorInfo> = Vec::new();
+        let mut out: Vec<RawMonitor> = Vec::new();
         unsafe {
             let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut out as *mut _ as isize));
         }
         out
     }
 
-    fn monitor_work_rect(x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::Graphics::Gdi::{
-            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-        };
-        let pt = POINT { x: x + w / 2, y: y + h / 2 };
-        unsafe {
-            let hm = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(hm, &mut mi).as_bool() {
-                let wr = mi.rcWork;
-                return (wr.left, wr.top, (wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
-            }
-        }
-        (x, y, w, h)
+    pub fn enumerate_monitors() -> Vec<super::MonitorInfo> {
+        enumerate_raw_monitors()
+            .into_iter()
+            .enumerate()
+            .map(|(idx, m)| super::MonitorInfo {
+                id: m.id,
+                name: if m.is_primary {
+                    format!("Display {} (Primary)", idx + 1)
+                } else {
+                    format!("Display {}", idx + 1)
+                },
+                width: m.w as u32,
+                height: m.h as u32,
+                is_primary: m.is_primary,
+            })
+            .collect()
     }
 
     fn is_monitor_fullscreen(bounds: (i32, i32, i32, i32)) -> bool {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
         unsafe {
             let fg = GetForegroundWindow();
             if fg.0.is_null() {
@@ -1079,295 +1103,357 @@ mod windows_impl {
         }
     }
 
-    struct GpuState {
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        pipeline: wgpu::RenderPipeline,
-        layout: wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-        alpha_mode: wgpu::CompositeAlphaMode,
+    struct StripSurface {
+        id: String,
+        hwnd: HWND,
+        mem_dc: HDC,
+        bmp: HGDIOBJ,
+        bits: *mut u32,
+        w: i32,
+        h: i32,
+        x: i32,
+        y: i32,
+        bounds: (i32, i32, i32, i32),
+        visible: bool,
     }
 
-    fn init_gpu(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Option<GpuState> {
-        let rt = tokio::runtime::Builder::new_current_thread().build().ok()?;
-        let adapter = rt
-            .block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: Some(surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            }))
-            .ok()?;
-        let (device, queue) = rt
-            .block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("edge-overlay"),
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
-                ..Default::default()
-            }))
+    impl Drop for StripSurface {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.hwnd.0.is_null() {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                if !self.bmp.0.is_null() {
+                    let _ = DeleteObject(self.bmp);
+                }
+                if !self.mem_dc.0.is_null() {
+                    let _ = DeleteDC(self.mem_dc);
+                }
+            }
+        }
+    }
+
+    impl StripSurface {
+        fn create(mon: &RawMonitor, taskbar_inset: bool) -> Option<Self> {
+            let (x, y, w, h) = if taskbar_inset {
+                (mon.work_x, mon.work_y, mon.work_w, mon.work_h)
+            } else {
+                (mon.x, mon.y, mon.w, mon.h)
+            };
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            ensure_class_registered();
+            let class_name = to_wide("BitChordBezelOverlay");
+            let title = to_wide("BitChord Bezel");
+            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    ex,
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    WS_POPUP,
+                    x,
+                    y,
+                    w,
+                    h,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
             .ok()?;
 
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .or_else(|| caps.formats.first().copied())?;
-        let alpha_mode = [
-            wgpu::CompositeAlphaMode::PreMultiplied,
-            wgpu::CompositeAlphaMode::PostMultiplied,
-            wgpu::CompositeAlphaMode::Auto,
-            wgpu::CompositeAlphaMode::Opaque,
-        ]
-        .into_iter()
-        .find(|m| caps.alpha_modes.contains(m))
-        .unwrap_or(wgpu::CompositeAlphaMode::Opaque);
+            let screen_dc = unsafe { GetDC(None) };
+            let mem_dc = unsafe { CreateCompatibleDC(Some(screen_dc)) };
+            unsafe {
+                let _ = ReleaseDC(None, screen_dc);
+            }
+            if mem_dc.0.is_null() {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return None;
+            }
 
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("edge-overlay shader"),
-            source: wgpu::ShaderSource::Wgsl(EDGE_FRAG_WGSL.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("edge-overlay layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
                 },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("edge-overlay pipeline layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("edge-overlay pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Some(GpuState { device, queue, pipeline, layout, format, alpha_mode })
-    }
+                ..Default::default()
+            };
+            let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+            let bmp = unsafe {
+                CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
+            };
+            let Ok(hbm) = bmp else {
+                unsafe {
+                    let _ = DeleteDC(mem_dc);
+                    let _ = DestroyWindow(hwnd);
+                }
+                return None;
+            };
+            if bits_ptr.is_null() {
+                unsafe {
+                    let _ = DeleteObject(hbm.into());
+                    let _ = DeleteDC(mem_dc);
+                    let _ = DestroyWindow(hwnd);
+                }
+                return None;
+            }
+            unsafe {
+                let _ = SelectObject(mem_dc, hbm.into());
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
 
-    fn apply_click_through_and_bounds(window: &Window, x: i32, y: i32, w: i32, h: i32) {
-        let hwnd = HWND(window.hwnd() as *mut std::ffi::c_void);
-        // SAFETY: valid top-level HWND created on this thread; applies toolwindow,
-        // no-activate, layered, and click-through flags before showing at exact bounds.
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let flags = WS_EX_TOOLWINDOW.0 as isize
-                | WS_EX_NOACTIVATE.0 as isize
-                | WS_EX_TRANSPARENT.0 as isize
-                | WS_EX_LAYERED.0 as isize;
-            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | flags);
-            let _ = SetWindowPos(
+            Some(Self {
+                id: mon.id.clone(),
                 hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
+                mem_dc,
+                bmp: hbm.into(),
+                bits: bits_ptr.cast::<u32>(),
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-            );
+                x,
+                y,
+                bounds: (mon.x, mon.y, mon.w, mon.h),
+                visible: true,
+            })
+        }
+
+        fn set_visible(&mut self, vis: bool) {
+            if self.visible == vis {
+                return;
+            }
+            self.visible = vis;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if vis { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+        }
+
+        fn render(&mut self, cfg: EdgeConfig, state: &TransitionState, time: f32, gain: f32) {
+            let w = self.w as usize;
+            let h = self.h as usize;
+            let total = w * h;
+            // SAFETY: DIB section is allocated for `w * h` u32 BGRA pixels.
+            let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, total) };
+            pixels.fill(0);
+
+            let min_dim = (self.w.min(self.h) as f32).max(1.0);
+            let thick = cfg.thickness.clamp(2.0, 48.0) / min_dim;
+            let spread = cfg.glow_spread.clamp(0.1, 1.0);
+            let speed = cfg.speed.clamp(0.2, 2.5);
+            let t = time * speed;
+            let bass = state.bands[0].clamp(0.0, 1.0);
+            let mid = state.bands[1].clamp(0.0, 1.0);
+            let high = state.bands[2].clamp(0.0, 1.0);
+            let pulse = state.bands[3].clamp(0.0, 1.0);
+            let eff_intensity = (state.intensity * gain).clamp(0.0, 1.0);
+            if eff_intensity < 0.005 {
+                self.present();
+                return;
+            }
+
+            let mut rim = thick * (0.75 + bass * 1.45 + pulse * 0.85);
+            let mut bloom = thick * (2.6 + spread * 4.2 + bass * 3.5);
+            match cfg.mode {
+                GlowMode::Ambient => {
+                    rim = thick * (0.9 + 0.35 * (t * 0.4).sin());
+                    bloom = thick * (3.2 + spread * 4.0);
+                }
+                GlowMode::Pulse => {
+                    rim = thick * (0.6 + bass * 1.8 + pulse * 1.3);
+                    bloom = thick * (2.4 + spread * 4.0 + pulse * 4.2);
+                }
+                GlowMode::Static => {
+                    rim = thick * 0.85;
+                    bloom = thick * (2.6 + spread * 3.6);
+                }
+                GlowMode::Breathe => {
+                    let b = 0.5 + 0.5 * (t * 0.85).sin();
+                    let eased = b * b * (3.0 - 2.0 * b);
+                    rim = thick * (0.6 + eased * 1.15);
+                    bloom = thick * (2.0 + spread * (2.2 + eased * 3.6));
+                }
+                GlowMode::Spectral | GlowMode::Cyclic => {}
+            }
+
+            // Maximum distance where glow contributes > 1/255 alpha; skip the empty interior!
+            let max_d_px = ((bloom * 4.2 * min_dim).ceil() as usize).clamp(8, (w.min(h) / 2).max(8));
+            let top_on = cfg.edges.top;
+            let right_on = cfg.edges.right;
+            let bottom_on = cfg.edges.bottom;
+            let left_on = cfg.edges.left;
+            if !top_on && !right_on && !bottom_on && !left_on {
+                self.present();
+                return;
+            }
+
+            let aspect = w as f32 / h as f32;
+            let tau = std::f32::consts::TAU;
+            let inv_rim = 1.0 / rim.max(0.003);
+            let inv_bloom = 1.0 / bloom.max(0.008);
+            let halo_w = 0.28 + spread * 0.28;
+            let inv_w = 1.0 / w as f32;
+            let inv_h = 1.0 / h as f32;
+
+            // Precompute 64-entry OKLCH perimeter palette so per-pixel work is ultra cheap.
+            let mut lut = [[0.0f32; 3]; 64];
+            for (i, entry) in lut.iter_mut().enumerate() {
+                let phase = 0.5 + 0.5 * ((i as f32 / 64.0) * tau + t * 0.28 + mid * 0.8).sin();
+                *entry = lerp_oklch(state.primary, state.secondary, phase);
+            }
+
+            for y in 0..h {
+                let in_tb = (top_on && y < max_d_px) || (bottom_on && y >= h.saturating_sub(max_d_px));
+                let v = (y as f32 + 0.5) * inv_h;
+                let dy_top = if top_on { v } else { 1e4 };
+                let dy_bot = if bottom_on { 1.0 - v } else { 1e4 };
+                let d_y = dy_top.min(dy_bot);
+                let row_off = y * w;
+
+                let draw_x = |x: usize, row: &mut [u32]| {
+                    let u = (x as f32 + 0.5) * inv_w;
+                    let dx_l = if left_on { u } else { 1e4 };
+                    let dx_r = if right_on { 1.0 - u } else { 1e4 };
+                    let edge_dist = d_y.min(dx_l.min(dx_r) * aspect);
+                    if edge_dist > bloom * 4.2 {
+                        return;
+                    }
+                    let theta = (v - 0.5).atan2(u - 0.5) / tau + 0.5;
+                    let mut shimmer = 0.0f32;
+                    let lobes = match cfg.mode {
+                        GlowMode::Spectral => {
+                            let la = (0.5 + 0.5 * (theta * tau * 3.0 - t * 1.15).sin()).powf(2.2);
+                            let lb = (0.5 + 0.5 * (theta * tau * 2.0 + t * 0.68 + 1.4).sin()).powf(2.6);
+                            let floor_v = 0.08 + bass * 0.18;
+                            shimmer = (0.5 + 0.5 * (theta * tau * 17.0 - t * 4.2).sin()) * high * 0.22;
+                            (floor_v + (0.45 + mid * 0.95) * (0.62 * la + 0.38 * lb)).clamp(0.0, 1.4)
+                        }
+                        GlowMode::Ambient => 0.72 * (0.65 + 0.35 * (t * 0.55 + theta * tau).sin()),
+                        GlowMode::Pulse => 0.22 + bass * 0.65 + pulse * 0.85,
+                        GlowMode::Static => 0.55,
+                        GlowMode::Cyclic => {
+                            let a1 = (0.5 + 0.5 * (theta * tau - t * 1.05).sin()).powf(3.0);
+                            let a2 = (0.5 + 0.5 * (theta * tau - t * 1.05 + std::f32::consts::PI).sin()).powf(3.0);
+                            shimmer = 0.08 * (0.5 + 0.5 * (theta * tau * 9.0 - t * 2.5).sin());
+                            (0.14 + 0.92 * a1.max(a2 * 0.8)).clamp(0.0, 1.2)
+                        }
+                        GlowMode::Breathe => {
+                            let b = 0.5 + 0.5 * (t * 0.85).sin();
+                            let eased = b * b * (3.0 - 2.0 * b);
+                            0.28 + eased * 0.72
+                        }
+                    };
+                    let core = (-edge_dist * inv_rim).exp();
+                    let halo = (-edge_dist * inv_bloom).exp() * halo_w;
+                    let mask = ((core + halo) * lobes + core * shimmer).clamp(0.0, 1.0);
+                    let alpha = (mask * eff_intensity).clamp(0.0, 0.92);
+                    if alpha < 0.004 {
+                        return;
+                    }
+                    let lut_i = ((theta * 64.0) as usize) & 63;
+                    let base = lut[lut_i];
+                    let gain_c = 0.9 + 0.35 * core + 0.2 * pulse;
+                    let dither = (ign(x as f32, y as f32) - 0.5) / 255.0;
+                    let r = (linear_to_srgb((base[0] * gain_c).clamp(0.0, 1.0)) + dither).clamp(0.0, 1.0);
+                    let g = (linear_to_srgb((base[1] * gain_c).clamp(0.0, 1.0)) + dither).clamp(0.0, 1.0);
+                    let b = (linear_to_srgb((base[2] * gain_c).clamp(0.0, 1.0)) + dither).clamp(0.0, 1.0);
+                    let a_u8 = (alpha * 255.0).round() as u32;
+                    let r_u8 = (r * alpha * 255.0).round() as u32;
+                    let g_u8 = (g * alpha * 255.0).round() as u32;
+                    let b_u8 = (b * alpha * 255.0).round() as u32;
+                    row[x] = (a_u8 << 24) | (r_u8 << 16) | (g_u8 << 8) | b_u8;
+                };
+
+                let row = &mut pixels[row_off..row_off + w];
+                if in_tb {
+                    for x in 0..w {
+                        draw_x(x, row);
+                    }
+                } else {
+                    if left_on {
+                        for x in 0..max_d_px.min(w) {
+                            draw_x(x, row);
+                        }
+                    }
+                    if right_on {
+                        let start = w.saturating_sub(max_d_px);
+                        for x in start..w {
+                            draw_x(x, row);
+                        }
+                    }
+                }
+            }
+            self.present();
+        }
+
+        fn present(&self) {
+            let pt_dst = POINT { x: self.x, y: self.y };
+            let sz = SIZE { cx: self.w, cy: self.h };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            unsafe {
+                let screen_dc = GetDC(None);
+                let _ = UpdateLayeredWindow(
+                    self.hwnd,
+                    Some(screen_dc),
+                    Some(&pt_dst),
+                    Some(&sz),
+                    Some(self.mem_dc),
+                    Some(&pt_src),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+                let _ = ReleaseDC(None, screen_dc);
+            }
         }
     }
 
-    fn render_surface(gpu: &GpuState, ms: &mut MonitorSurface, cfg: EdgeConfig, state: &TransitionState, time: f32, gain: f32) {
-        let u = EdgeUniformBytes {
-            resolution: ms.size,
-            time,
-            intensity: (state.intensity * gain).clamp(0.0, 1.0),
-            primary: state.primary,
-            mode: cfg.mode.as_index(),
-            secondary: state.secondary,
-            _pad: 0.0,
-            bands: state.bands,
-            edges: cfg.edges.as_vec4(),
-            params: [cfg.thickness, cfg.glow_spread, cfg.speed, cfg.corner_radius],
-        };
-        gpu.queue.write_buffer(&ms.uniform_buf, 0, &u.as_bytes());
-
-        let frame = match ms.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(tex) | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                ms.surface.configure(&gpu.device, &ms.config);
-                return;
+    fn drain_messages() {
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return,
-        };
-
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("edge-overlay") });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("edge-overlay pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&gpu.pipeline);
-            pass.set_bind_group(0, &ms.bind_group, &[]);
-            pass.draw(0..3, 0..1);
         }
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        gpu.queue.present(frame);
     }
 
     fn run_thread() {
-        let event_loop = EventLoopBuilder::<Wake>::with_user_event().with_any_thread(true).build();
-        *proxy_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(event_loop.create_proxy());
-
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = crate::renderer::overlay_backends();
-        let instance = wgpu::Instance::new(desc);
-
-        let mut gpu: Option<GpuState> = None;
-        let mut surfaces: Vec<MonitorSurface> = Vec::new();
-        let mut visible = false;
+        *thread_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current());
+        let mut surfaces: Vec<StripSurface> = Vec::new();
         let mut state = TransitionState::default();
         let mut last_tick = Instant::now();
-        let mut settled_static = false;
         let mut last_taskbar_inset = false;
+        let mut settled_static = false;
 
-        let build_surfaces = move |el: &tao::event_loop::EventLoopWindowTarget<Wake>,
-                                   gpu: &mut Option<GpuState>,
-                                   surfaces: &mut Vec<MonitorSurface>,
-                                   taskbar_inset: bool| {
-            surfaces.clear();
-            let mon_infos = enumerate_monitors();
-            for (idx, mon) in el.available_monitors().enumerate() {
-                let pos: PhysicalPosition<i32> = mon.position();
-                let sz: PhysicalSize<u32> = mon.size();
-                if sz.width == 0 || sz.height == 0 {
-                    continue;
-                }
-                let id = mon_infos
-                    .get(idx)
-                    .map(|m| m.id.clone())
-                    .or_else(|| mon.name())
-                    .unwrap_or_else(|| format!("display-{}", idx + 1));
-                let (bx, by, bw, bh) = if taskbar_inset {
-                    monitor_work_rect(pos.x, pos.y, sz.width as i32, sz.height as i32)
-                } else {
-                    (pos.x, pos.y, sz.width as i32, sz.height as i32)
-                };
-                let Ok(win) = WindowBuilder::new()
-                    .with_title("BitChord Edge Glow")
-                    .with_visible(false)
-                    .with_decorations(false)
-                    .with_transparent(true)
-                    .with_always_on_top(true)
-                    .with_skip_taskbar(true)
-                    .with_position(PhysicalPosition::new(bx, by))
-                    .with_inner_size(PhysicalSize::new(bw as u32, bh as u32))
-                    .build(el)
-                else {
-                    continue;
-                };
-                let win = Arc::new(win);
-                let Ok(surface) = instance.create_surface(win.clone()) else {
-                    continue;
-                };
-                if gpu.is_none() {
-                    *gpu = init_gpu(&instance, &surface);
-                }
-                let Some(g) = gpu.as_ref() else {
-                    break;
-                };
-                let config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: g.format,
-                    color_space: wgpu::SurfaceColorSpace::default(),
-                    width: bw as u32,
-                    height: bh as u32,
-                    present_mode: wgpu::PresentMode::Fifo,
-                    alpha_mode: g.alpha_mode,
-                    view_formats: vec![],
-                    desired_maximum_frame_latency: 1,
-                };
-                surface.configure(&g.device, &config);
-                let uniform_buf = g.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("edge-overlay uniforms"),
-                    size: 96,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let bind_group = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("edge-overlay bind group"),
-                    layout: &g.layout,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
-                });
-                // Apply bounds and WS_EX_* click-through flags before showing!
-                apply_click_through_and_bounds(&win, bx, by, bw, bh);
-                surfaces.push(MonitorSurface {
-                    id,
-                    window: win,
-                    surface,
-                    config,
-                    uniform_buf,
-                    bind_group,
-                    size: [bw as f32, bh as f32],
-                    bounds: (pos.x, pos.y, sz.width as i32, sz.height as i32),
-                });
-            }
-        };
-
-        event_loop.run(move |event, elwt, control_flow| {
+        loop {
+            drain_messages();
             if STOP_REQ.load(Ordering::Relaxed) {
-                for s in &surfaces {
-                    s.window.set_visible(false);
-                }
                 surfaces.clear();
-                *proxy_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
-                RUNNING.store(false, Ordering::Release);
-                *control_flow = ControlFlow::Exit;
-                return;
-            }
-
-            let wake_now = matches!(
-                event,
-                Event::NewEvents(StartCause::Init)
-                    | Event::NewEvents(StartCause::ResumeTimeReached { .. })
-                    | Event::UserEvent(Wake)
-            );
-            if !wake_now {
-                return;
+                break;
             }
 
             let cfg = current_config();
@@ -1376,39 +1462,33 @@ mod windows_impl {
             last_tick = now;
 
             if !cfg.enabled || cfg.minimized {
-                if visible {
-                    for s in &surfaces {
-                        s.window.set_visible(false);
-                    }
-                    visible = false;
+                for s in &mut surfaces {
+                    s.set_visible(false);
                 }
                 settled_static = false;
-                *control_flow = ControlFlow::Wait;
-                return;
+                std::thread::park_timeout(Duration::from_millis(200));
+                continue;
             }
 
             if surfaces.is_empty() || last_taskbar_inset != cfg.taskbar_inset {
                 last_taskbar_inset = cfg.taskbar_inset;
-                build_surfaces(elwt, &mut gpu, &mut surfaces, cfg.taskbar_inset);
-                if surfaces.is_empty() {
-                    log::warn!("edge-overlay: no overlay surfaces created; pausing");
-                    *control_flow = ControlFlow::Wait;
-                    return;
-                }
-                visible = true;
-            } else if !visible {
-                for s in &surfaces {
-                    if !super::monitor_disabled(&s.id) {
-                        s.window.set_visible(true);
+                surfaces.clear();
+                for mon in enumerate_raw_monitors() {
+                    if let Some(s) = StripSurface::create(&mon, cfg.taskbar_inset) {
+                        surfaces.push(s);
                     }
                 }
-                visible = true;
+                if surfaces.is_empty() {
+                    std::thread::park_timeout(Duration::from_millis(500));
+                    continue;
+                }
+                settled_static = false;
             }
 
             let redraw = should_redraw(cfg);
             if !redraw && settled_static {
-                *control_flow = ControlFlow::Wait;
-                return;
+                std::thread::park_timeout(Duration::from_millis(120));
+                continue;
             }
 
             let b = crate::audio::spectrum::bands();
@@ -1416,28 +1496,40 @@ mod windows_impl {
             state.step(cfg, raw_bands, dt);
             let time = shared_time();
 
-            if let Some(g) = gpu.as_ref() {
-                for s in &mut surfaces {
-                    let hidden = super::monitor_disabled(&s.id)
-                        || (cfg.pause_on_fullscreen && is_monitor_fullscreen(s.bounds));
-                    if hidden {
-                        s.window.set_visible(false);
-                        continue;
-                    }
-                    s.window.set_visible(true);
-                    let gain = super::monitor_gain(&s.id);
-                    render_surface(g, s, cfg, &state, time, gain);
+            for s in &mut surfaces {
+                let hidden = super::monitor_disabled(&s.id)
+                    || (cfg.pause_on_fullscreen && is_monitor_fullscreen(s.bounds));
+                if hidden {
+                    s.set_visible(false);
+                    continue;
                 }
+                s.set_visible(true);
+                let gain = super::monitor_gain(&s.id);
+                s.render(cfg, &state, time, gain);
             }
 
             if redraw {
                 settled_static = false;
-                *control_flow = ControlFlow::WaitUntil(now + Duration::from_millis(16));
+                // ~30 fps is silky smooth for soft ambient glow and super light on CPU.
+                let elapsed = now.elapsed();
+                let target = Duration::from_millis(33);
+                if elapsed < target {
+                    std::thread::park_timeout(target - elapsed);
+                }
             } else {
                 settled_static = true;
-                *control_flow = ControlFlow::Wait;
+                std::thread::park_timeout(Duration::from_millis(120));
             }
-        });
+        }
+    }
+
+    // Keep MonitorFromPoint import used only when needed.
+    #[allow(dead_code)]
+    fn _unused_monitor_check() {
+        let _ = (MONITOR_DEFAULTTONEAREST, std::mem::size_of::<MONITORINFO>());
+        unsafe {
+            let _ = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST);
+        }
     }
 }
 

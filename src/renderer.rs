@@ -53,6 +53,7 @@ pub fn backends() -> wgpu::Backends {
 }
 
 /// Backend selection for the screen-edge overlay surface, aligned with [`backends`].
+#[allow(dead_code)]
 pub fn overlay_backends() -> wgpu::Backends {
     backends()
 }
