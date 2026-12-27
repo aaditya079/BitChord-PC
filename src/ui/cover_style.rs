@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Ui, pos2, vec2};
 
-/// Edge length of the cached RGB sample grid.
-pub const GRID_SIZE: usize = 32;
+/// Edge length of the cached RGB sample grid (matches Bezel's crisp sampling resolution).
+pub const GRID_SIZE: usize = 48;
 
-/// Maximum number of decoded grids kept in memory (32×32×3 ≈ 3 KB each).
+/// Maximum number of decoded grids kept in memory (48×48×3 ≈ 6.9 KB each).
 const MAX_CACHE_ENTRIES: usize = 24;
 
 /// How long to wait before retrying a failed cover download/decode.

@@ -180,12 +180,19 @@ pub struct EdgeConfig {
     pub primary: [f32; 3],
     pub secondary: [f32; 3],
     pub intensity: f32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub thickness: f32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub glow_spread: f32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub speed: f32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub corner_radius: f32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub edges: EdgeFlags,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub taskbar_inset: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub pause_on_fullscreen: bool,
     pub playing: bool,
     pub minimized: bool,
@@ -758,6 +765,7 @@ fn exp_smooth(dt: f32, rate: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 static CONFIG: OnceLock<Mutex<EdgeConfig>> = OnceLock::new();
+#[cfg_attr(not(windows), allow(dead_code))]
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP_REQ: AtomicBool = AtomicBool::new(false);
 static WAYLAND_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -765,7 +773,9 @@ static MONITOR_OVERRIDES: OnceLock<Mutex<MonitorOverrides>> = OnceLock::new();
 
 #[derive(Default, Clone)]
 struct MonitorOverrides {
+    #[cfg_attr(not(windows), allow(dead_code))]
     disabled: Vec<String>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     gains: std::collections::HashMap<String, f32>,
 }
 
@@ -778,6 +788,7 @@ pub fn set_monitor_overrides(disabled: Vec<String>, gains: std::collections::Has
     *overrides_slot().lock().unwrap_or_else(|e| e.into_inner()) = MonitorOverrides { disabled, gains };
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn monitor_disabled(id: &str) -> bool {
     overrides_slot()
         .lock()
@@ -787,6 +798,7 @@ fn monitor_disabled(id: &str) -> bool {
         .any(|d| d == id)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn monitor_gain(id: &str) -> f32 {
     overrides_slot()
         .lock()
