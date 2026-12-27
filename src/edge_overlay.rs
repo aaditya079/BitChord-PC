@@ -21,18 +21,29 @@ pub enum GlowMode {
     #[default]
     Spectral,
     Ambient,
+    Cyclic,
+    Breathe,
     Pulse,
     Static,
 }
 
 #[allow(dead_code)]
 impl GlowMode {
-    pub const ALL: [Self; 4] = [Self::Spectral, Self::Ambient, Self::Pulse, Self::Static];
+    pub const ALL: [Self; 6] = [
+        Self::Spectral,
+        Self::Ambient,
+        Self::Cyclic,
+        Self::Breathe,
+        Self::Pulse,
+        Self::Static,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Spectral => "Spectral",
+            Self::Spectral => "Music Sync",
             Self::Ambient => "Ambient",
+            Self::Cyclic => "Cyclic",
+            Self::Breathe => "Breathe",
             Self::Pulse => "Pulse",
             Self::Static => "Static",
         }
@@ -42,6 +53,8 @@ impl GlowMode {
         match self {
             Self::Spectral => "spectral",
             Self::Ambient => "ambient",
+            Self::Cyclic => "cyclic",
+            Self::Breathe => "breathe",
             Self::Pulse => "pulse",
             Self::Static => "static",
         }
@@ -50,8 +63,11 @@ impl GlowMode {
     pub fn from_key(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "ambient" => Self::Ambient,
+            "cyclic" => Self::Cyclic,
+            "breathe" => Self::Breathe,
             "pulse" => Self::Pulse,
             "static" => Self::Static,
+            "musicsync" | "music_sync" | "spectral" => Self::Spectral,
             _ => Self::Spectral,
         }
     }
@@ -62,8 +78,95 @@ impl GlowMode {
             Self::Ambient => 1.0,
             Self::Pulse => 2.0,
             Self::Static => 3.0,
+            Self::Cyclic => 4.0,
+            Self::Breathe => 5.0,
         }
     }
+}
+
+/// Which monitor edges emit glow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EdgeFlags {
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub left: bool,
+}
+
+impl Default for EdgeFlags {
+    fn default() -> Self {
+        Self { top: true, right: true, bottom: true, left: true }
+    }
+}
+
+impl EdgeFlags {
+    pub fn as_vec4(self) -> [f32; 4] {
+        [
+            if self.top { 1.0 } else { 0.0 },
+            if self.right { 1.0 } else { 0.0 },
+            if self.bottom { 1.0 } else { 0.0 },
+            if self.left { 1.0 } else { 0.0 },
+        ]
+    }
+}
+
+/// Built-in AuraEdge mood preset.
+#[derive(Clone, Copy, Debug)]
+pub struct MoodPreset {
+    #[allow(dead_code)]
+    pub id: &'static str,
+    pub name: &'static str,
+    pub primary_hex: &'static str,
+    pub secondary_hex: &'static str,
+    pub two_color: bool,
+}
+
+pub const MOOD_PRESETS: [MoodPreset; 6] = [
+    MoodPreset { id: "warm-vinyl", name: "Warm Vinyl", primary_hex: "#f5e1b8", secondary_hex: "#d98254", two_color: true },
+    MoodPreset { id: "rose-pulse", name: "Rose Pulse", primary_hex: "#f45b7a", secondary_hex: "#7c3aed", two_color: true },
+    MoodPreset { id: "aurora", name: "Aurora", primary_hex: "#38bdf8", secondary_hex: "#34d399", two_color: true },
+    MoodPreset { id: "cyber-neon", name: "Cyber Neon", primary_hex: "#00f0ff", secondary_hex: "#ff2a85", two_color: true },
+    MoodPreset { id: "velvet-crimson", name: "Velvet Crimson", primary_hex: "#e11d48", secondary_hex: "#9333ea", two_color: true },
+    MoodPreset { id: "pure-halo", name: "Pure Halo", primary_hex: "#ffffff", secondary_hex: "#cbd5e1", two_color: false },
+];
+
+/// User-saved custom mood preset persisted in `app.ron`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CustomMoodPreset {
+    pub id: String,
+    pub name: String,
+    pub primary_hex: String,
+    pub secondary_hex: String,
+    pub two_color: bool,
+}
+
+/// Parse `#RRGGBB` into normalized `[r, g, b]` in `0.0..=1.0`.
+pub fn hex_to_rgb(hex: &str) -> Option<[f32; 3]> {
+    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()? as f32 / 255.0;
+    Some([r, g, b])
+}
+
+/// Format normalized `[r, g, b]` as `#RRGGBB`.
+pub fn rgb_to_hex(rgb: [f32; 3]) -> String {
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", to_u8(rgb[0]), to_u8(rgb[1]), to_u8(rgb[2]))
+}
+
+/// Display metadata surfaced in `Settings › Appearance › Displays`.
+#[derive(Clone, Debug)]
+pub struct MonitorInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    #[allow(dead_code)]
+    pub is_primary: bool,
 }
 
 /// Configuration snapshot pushed from the UI thread to the overlay thread.
@@ -73,11 +176,20 @@ pub struct EdgeConfig {
     pub mode: GlowMode,
     #[allow(dead_code)]
     pub auto_colors: bool,
+    pub two_color: bool,
     pub primary: [f32; 3],
     pub secondary: [f32; 3],
     pub intensity: f32,
+    pub thickness: f32,
+    pub glow_spread: f32,
+    pub speed: f32,
+    pub corner_radius: f32,
+    pub edges: EdgeFlags,
+    pub taskbar_inset: bool,
+    pub pause_on_fullscreen: bool,
     pub playing: bool,
     pub minimized: bool,
+    pub test_beat_active: bool,
 }
 
 impl Default for EdgeConfig {
@@ -86,11 +198,20 @@ impl Default for EdgeConfig {
             enabled: false,
             mode: GlowMode::Spectral,
             auto_colors: true,
-            primary: [0.95, 0.35, 0.55],
-            secondary: [0.35, 0.55, 0.98],
-            intensity: 0.85,
+            two_color: true,
+            primary: [0.96, 0.88, 0.72],
+            secondary: [0.85, 0.51, 0.33],
+            intensity: 0.92,
+            thickness: 16.0,
+            glow_spread: 0.72,
+            speed: 1.0,
+            corner_radius: 16.0,
+            edges: EdgeFlags::default(),
+            taskbar_inset: false,
+            pause_on_fullscreen: false,
             playing: false,
             minimized: false,
+            test_beat_active: false,
         }
     }
 }
@@ -105,9 +226,21 @@ pub fn shared_time() -> f32 {
 
 /// Whether the overlay should continue actively redrawing frames.
 ///
-/// Redrawing pauses when disabled, not playing, minimized, or in [`GlowMode::Static`].
+/// Redrawing pauses when disabled, minimized, or in [`GlowMode::Static`] (unless a
+/// synthetic test beat is playing). Ambient/Cyclic/Breathe modes animate gently even
+/// when paused; music-reactive modes animate while playing or during a test beat.
 pub fn should_redraw(cfg: EdgeConfig) -> bool {
-    cfg.enabled && cfg.playing && !cfg.minimized && cfg.mode != GlowMode::Static
+    if !cfg.enabled || cfg.minimized {
+        return false;
+    }
+    if cfg.test_beat_active {
+        return true;
+    }
+    match cfg.mode {
+        GlowMode::Static => false,
+        GlowMode::Ambient | GlowMode::Cyclic | GlowMode::Breathe => true,
+        GlowMode::Spectral | GlowMode::Pulse => cfg.playing,
+    }
 }
 
 /// Whether global screen-edge overlay positioning is blocked by a Wayland session.
@@ -151,6 +284,8 @@ uniform float u_mode;
 uniform vec3 u_primary;
 uniform vec3 u_secondary;
 uniform vec4 u_bands; // x=bass, y=mid, z=high, w=pulse
+uniform vec4 u_edges; // x=top, y=right, z=bottom, w=left
+uniform vec4 u_params; // x=thickness_px, y=glow_spread, z=speed, w=corner_radius_px
 IN vec2 v_uv;
 #if NEW_SHADER_INTERFACE
 out vec4 frag_color;
@@ -224,10 +359,23 @@ float ign(vec2 px) {
 
 void main() {
   vec2 res = max(u_resolution, vec2(1.0));
+  float min_dim = max(min(res.x, res.y), 1.0);
+  float thick = max(u_params.x, 2.0) / min_dim;
+  float spread = clamp(u_params.y, 0.1, 1.0);
+  float speed = clamp(u_params.z, 0.2, 2.5);
+  float t = u_time * speed;
+
+  // Per-edge distance masking so disabled edges smoothly fade out.
+  float d_top = mix(1e4, v_uv.y, u_edges.x);
+  float d_right = mix(1e4, 1.0 - v_uv.x, u_edges.y);
+  float d_bottom = mix(1e4, 1.0 - v_uv.y, u_edges.z);
+  float d_left = mix(1e4, v_uv.x, u_edges.w);
   float aspect = res.x / res.y;
-  float edge_x = min(v_uv.x, 1.0 - v_uv.x) * aspect;
-  float edge_y = min(v_uv.y, 1.0 - v_uv.y);
-  float edge_dist = min(edge_x, edge_y);
+  float edge_dist = min(min(d_top, d_bottom), min(d_left, d_right) * aspect);
+  if (edge_dist > 100.0) {
+    FRAG = vec4(0.0);
+    return;
+  }
 
   float theta = atan(v_uv.y - 0.5, v_uv.x - 0.5) / TAU + 0.5;
   float bass = clamp(u_bands.x, 0.0, 1.0);
@@ -236,41 +384,64 @@ void main() {
   float pulse = clamp(u_bands.w, 0.0, 1.0);
 
   // Perceptual Oklab/OKLCH gradient around the monitor perimeter.
-  float color_phase = 0.5 + 0.5 * sin(theta * TAU + u_time * 0.28 + mid * 0.8);
+  float color_phase = 0.5 + 0.5 * sin(theta * TAU + t * 0.28 + mid * 0.8);
   vec3 tint_lin = lerp_oklch(u_primary, u_secondary, color_phase);
 
-  float rim = 0.012 + bass * 0.048 + pulse * 0.025;
-  float bloom = 0.055 + bass * 0.145;
+  float rim = thick * (0.75 + bass * 1.45 + pulse * 0.85);
+  float bloom = thick * (2.6 + spread * 4.2 + bass * 3.5);
   float lobes = 1.0;
   float shimmer = 0.0;
 
   if (u_mode < 0.5) {
-    // Spectral: asymmetric mid traveling lobes with low dark floor + high shimmer.
-    float lobe_a = pow(0.5 + 0.5 * sin(theta * TAU * 3.0 - u_time * 1.15), 2.2);
-    float lobe_b = pow(0.5 + 0.5 * sin(theta * TAU * 2.0 + u_time * 0.68 + 1.4), 2.6);
+    // Music Sync (Spectral): asymmetric mid traveling lobes with low dark floor + high shimmer.
+    float lobe_a = pow(0.5 + 0.5 * sin(theta * TAU * 3.0 - t * 1.15), 2.2);
+    float lobe_b = pow(0.5 + 0.5 * sin(theta * TAU * 2.0 + t * 0.68 + 1.4), 2.6);
     float floor_v = 0.08 + bass * 0.18;
     lobes = clamp(floor_v + (0.45 + mid * 0.95) * (0.62 * lobe_a + 0.38 * lobe_b), 0.0, 1.4);
-    shimmer = (0.5 + 0.5 * sin(theta * TAU * 17.0 - u_time * 4.2)) * high * 0.22;
+    shimmer = (0.5 + 0.5 * sin(theta * TAU * 17.0 - t * 4.2)) * high * 0.22;
   } else if (u_mode < 1.5) {
     // Ambient: gentle breathing wash.
-    float breath = 0.65 + 0.35 * sin(u_time * 0.55 + theta * TAU);
-    rim = 0.018 + 0.012 * sin(u_time * 0.4);
-    bloom = 0.085;
+    float breath = 0.65 + 0.35 * sin(t * 0.55 + theta * TAU);
+    rim = thick * (0.9 + 0.35 * sin(t * 0.4));
+    bloom = thick * (3.2 + spread * 4.0);
     lobes = 0.72 * breath;
   } else if (u_mode < 2.5) {
     // Pulse: calm rim that surges with onset energy.
-    rim = 0.010 + bass * 0.055 + pulse * 0.040;
-    bloom = 0.045 + pulse * 0.17;
+    rim = thick * (0.6 + bass * 1.8 + pulse * 1.3);
+    bloom = thick * (2.4 + spread * 4.0 + pulse * 4.2);
     lobes = 0.22 + bass * 0.65 + pulse * 0.85;
-  } else {
+  } else if (u_mode < 3.5) {
     // Static: subtle steady border wash.
-    rim = 0.016;
-    bloom = 0.065;
+    rim = thick * 0.85;
+    bloom = thick * (2.6 + spread * 3.6);
     lobes = 0.55;
+  } else if (u_mode < 4.5) {
+    // Cyclic: rotating dual-arc chasing comet around the perimeter.
+    float arc1 = pow(0.5 + 0.5 * sin(theta * TAU - t * 1.05), 3.0);
+    float arc2 = pow(0.5 + 0.5 * sin(theta * TAU - t * 1.05 + 3.14159265), 3.0);
+    lobes = clamp(0.14 + 0.92 * max(arc1, arc2 * 0.8), 0.0, 1.2);
+    shimmer = 0.08 * (0.5 + 0.5 * sin(theta * TAU * 9.0 - t * 2.5));
+  } else {
+    // Breathe: slow calm sinusoidal expansion and dimming.
+    float b = 0.5 + 0.5 * sin(t * 0.85);
+    float eased = b * b * (3.0 - 2.0 * b);
+    rim = thick * (0.6 + eased * 1.15);
+    bloom = thick * (2.0 + spread * (2.2 + eased * 3.6));
+    lobes = 0.28 + eased * 0.72;
   }
 
-  float core = exp(-edge_dist / max(rim, 0.004));
-  float halo = exp(-edge_dist / max(bloom, 0.01)) * 0.42;
+  // Subtle corner radius softening.
+  float cr = clamp(u_params.w / min_dim, 0.0, 0.12);
+  if (cr > 0.001) {
+    vec2 q = abs(v_uv - 0.5) - (0.5 - vec2(cr / aspect, cr));
+    float corner_d = length(max(q, 0.0)) - cr;
+    if (q.x > 0.0 && q.y > 0.0) {
+      edge_dist = max(edge_dist, -corner_d);
+    }
+  }
+
+  float core = exp(-edge_dist / max(rim, 0.003));
+  float halo = exp(-edge_dist / max(bloom, 0.008)) * (0.28 + spread * 0.28);
   float mask = clamp((core + halo) * lobes + core * shimmer, 0.0, 1.0);
   float alpha = clamp(mask * u_intensity, 0.0, 0.92);
 
@@ -296,6 +467,8 @@ struct EdgeUniforms {
   secondary: vec3<f32>,
   _pad: f32,
   bands: vec4<f32>, // x=bass, y=mid, z=high, w=pulse
+  edges: vec4<f32>, // x=top, y=right, z=bottom, w=left
+  params: vec4<f32>, // x=thickness_px, y=glow_spread, z=speed, w=corner_radius_px
 };
 
 @group(0) @binding(0) var<uniform> u: EdgeUniforms;
@@ -380,10 +553,21 @@ fn ign(px: vec2<f32>) -> f32 {
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let res = max(u.resolution, vec2<f32>(1.0));
+  let min_dim = max(min(res.x, res.y), 1.0);
+  let thick = max(u.params.x, 2.0) / min_dim;
+  let spread = clamp(u.params.y, 0.1, 1.0);
+  let speed = clamp(u.params.z, 0.2, 2.5);
+  let t = u.time * speed;
+
   let aspect = res.x / res.y;
-  let edge_x = min(in.uv.x, 1.0 - in.uv.x) * aspect;
-  let edge_y = min(in.uv.y, 1.0 - in.uv.y);
-  let edge_dist = min(edge_x, edge_y);
+  let d_top = select(10000.0, in.uv.y, u.edges.x > 0.5);
+  let d_right = select(10000.0, 1.0 - in.uv.x, u.edges.y > 0.5);
+  let d_bottom = select(10000.0, 1.0 - in.uv.y, u.edges.z > 0.5);
+  let d_left = select(10000.0, in.uv.x, u.edges.w > 0.5);
+  var edge_dist = min(min(d_top, d_bottom), min(d_left, d_right) * aspect);
+  if (edge_dist > 100.0) {
+    return vec4<f32>(0.0);
+  }
 
   let theta = atan2(in.uv.y - 0.5, in.uv.x - 0.5) / TAU + 0.5;
   let bass = clamp(u.bands.x, 0.0, 1.0);
@@ -391,37 +575,57 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let high = clamp(u.bands.z, 0.0, 1.0);
   let pulse = clamp(u.bands.w, 0.0, 1.0);
 
-  let color_phase = 0.5 + 0.5 * sin(theta * TAU + u.time * 0.28 + mid * 0.8);
+  let color_phase = 0.5 + 0.5 * sin(theta * TAU + t * 0.28 + mid * 0.8);
   let tint_lin = lerp_oklch(u.primary, u.secondary, color_phase);
 
-  var rim = 0.012 + bass * 0.048 + pulse * 0.025;
-  var bloom = 0.055 + bass * 0.145;
+  var rim = thick * (0.75 + bass * 1.45 + pulse * 0.85);
+  var bloom = thick * (2.6 + spread * 4.2 + bass * 3.5);
   var lobes = 1.0;
   var shimmer = 0.0;
 
   if (u.mode < 0.5) {
-    let lobe_a = pow(0.5 + 0.5 * sin(theta * TAU * 3.0 - u.time * 1.15), 2.2);
-    let lobe_b = pow(0.5 + 0.5 * sin(theta * TAU * 2.0 + u.time * 0.68 + 1.4), 2.6);
+    let lobe_a = pow(0.5 + 0.5 * sin(theta * TAU * 3.0 - t * 1.15), 2.2);
+    let lobe_b = pow(0.5 + 0.5 * sin(theta * TAU * 2.0 + t * 0.68 + 1.4), 2.6);
     let floor_v = 0.08 + bass * 0.18;
     lobes = clamp(floor_v + (0.45 + mid * 0.95) * (0.62 * lobe_a + 0.38 * lobe_b), 0.0, 1.4);
-    shimmer = (0.5 + 0.5 * sin(theta * TAU * 17.0 - u.time * 4.2)) * high * 0.22;
+    shimmer = (0.5 + 0.5 * sin(theta * TAU * 17.0 - t * 4.2)) * high * 0.22;
   } else if (u.mode < 1.5) {
-    let breath = 0.65 + 0.35 * sin(u.time * 0.55 + theta * TAU);
-    rim = 0.018 + 0.012 * sin(u.time * 0.4);
-    bloom = 0.085;
+    let breath = 0.65 + 0.35 * sin(t * 0.55 + theta * TAU);
+    rim = thick * (0.9 + 0.35 * sin(t * 0.4));
+    bloom = thick * (3.2 + spread * 4.0);
     lobes = 0.72 * breath;
   } else if (u.mode < 2.5) {
-    rim = 0.010 + bass * 0.055 + pulse * 0.040;
-    bloom = 0.045 + pulse * 0.17;
+    rim = thick * (0.6 + bass * 1.8 + pulse * 1.3);
+    bloom = thick * (2.4 + spread * 4.0 + pulse * 4.2);
     lobes = 0.22 + bass * 0.65 + pulse * 0.85;
-  } else {
-    rim = 0.016;
-    bloom = 0.065;
+  } else if (u.mode < 3.5) {
+    rim = thick * 0.85;
+    bloom = thick * (2.6 + spread * 3.6);
     lobes = 0.55;
+  } else if (u.mode < 4.5) {
+    let arc1 = pow(0.5 + 0.5 * sin(theta * TAU - t * 1.05), 3.0);
+    let arc2 = pow(0.5 + 0.5 * sin(theta * TAU - t * 1.05 + 3.14159265), 3.0);
+    lobes = clamp(0.14 + 0.92 * max(arc1, arc2 * 0.8), 0.0, 1.2);
+    shimmer = 0.08 * (0.5 + 0.5 * sin(theta * TAU * 9.0 - t * 2.5));
+  } else {
+    let b = 0.5 + 0.5 * sin(t * 0.85);
+    let eased = b * b * (3.0 - 2.0 * b);
+    rim = thick * (0.6 + eased * 1.15);
+    bloom = thick * (2.0 + spread * (2.2 + eased * 3.6));
+    lobes = 0.28 + eased * 0.72;
   }
 
-  let core = exp(-edge_dist / max(rim, 0.004));
-  let halo = exp(-edge_dist / max(bloom, 0.01)) * 0.42;
+  let cr = clamp(u.params.w / min_dim, 0.0, 0.12);
+  if (cr > 0.001) {
+    let q = abs(in.uv - vec2<f32>(0.5)) - (vec2<f32>(0.5) - vec2<f32>(cr / aspect, cr));
+    let corner_d = length(max(q, vec2<f32>(0.0))) - cr;
+    if (q.x > 0.0 && q.y > 0.0) {
+      edge_dist = max(edge_dist, -corner_d);
+    }
+  }
+
+  let core = exp(-edge_dist / max(rim, 0.003));
+  let halo = exp(-edge_dist / max(bloom, 0.008)) * (0.28 + spread * 0.28);
   let mask = clamp((core + halo) * lobes + core * shimmer, 0.0, 1.0);
   let alpha = clamp(mask * u.intensity, 0.0, 0.92);
 
@@ -534,8 +738,9 @@ impl TransitionState {
         let color_k = exp_smooth(dt, 4.0);
         let target_i = if cfg.enabled && !cfg.minimized { cfg.intensity.clamp(0.0, 1.0) } else { 0.0 };
         let inten_k = exp_smooth(dt, 8.0);
+        let target_sec = if cfg.two_color { cfg.secondary } else { cfg.primary };
         self.primary = lerp_oklch(self.primary, cfg.primary, color_k);
-        self.secondary = lerp_oklch(self.secondary, cfg.secondary, color_k);
+        self.secondary = lerp_oklch(self.secondary, target_sec, color_k);
         self.intensity += (target_i - self.intensity) * inten_k;
         for (cur, &tgt) in self.bands.iter_mut().zip(raw_bands.iter()) {
             let rate = if tgt > *cur { 22.0 } else { 7.5 };
@@ -556,6 +761,54 @@ static CONFIG: OnceLock<Mutex<EdgeConfig>> = OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP_REQ: AtomicBool = AtomicBool::new(false);
 static WAYLAND_LOGGED: AtomicBool = AtomicBool::new(false);
+static MONITOR_OVERRIDES: OnceLock<Mutex<MonitorOverrides>> = OnceLock::new();
+
+#[derive(Default, Clone)]
+struct MonitorOverrides {
+    disabled: Vec<String>,
+    gains: std::collections::HashMap<String, f32>,
+}
+
+fn overrides_slot() -> &'static Mutex<MonitorOverrides> {
+    MONITOR_OVERRIDES.get_or_init(|| Mutex::new(MonitorOverrides::default()))
+}
+
+/// Update per-monitor enable/disable list and brightness gain multipliers.
+pub fn set_monitor_overrides(disabled: Vec<String>, gains: std::collections::HashMap<String, f32>) {
+    *overrides_slot().lock().unwrap_or_else(|e| e.into_inner()) = MonitorOverrides { disabled, gains };
+}
+
+fn monitor_disabled(id: &str) -> bool {
+    overrides_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .disabled
+        .iter()
+        .any(|d| d == id)
+}
+
+fn monitor_gain(id: &str) -> f32 {
+    overrides_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .gains
+        .get(id)
+        .copied()
+        .unwrap_or(1.0)
+        .clamp(0.3, 1.5)
+}
+
+/// Enumerate connected displays for per-monitor Bezel edge-glow controls.
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    #[cfg(windows)]
+    {
+        windows_impl::enumerate_monitors()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
 
 fn config_slot() -> &'static Mutex<EdgeConfig> {
     CONFIG.get_or_init(|| Mutex::new(EdgeConfig::default()))
@@ -692,6 +945,8 @@ mod windows_impl {
         secondary: [f32; 3],
         _pad: f32,
         bands: [f32; 4],
+        edges: [f32; 4],
+        params: [f32; 4],
     }
 
     impl EdgeUniformBytes {
@@ -713,18 +968,103 @@ mod windows_impl {
                 self.bands[1],
                 self.bands[2],
                 self.bands[3],
+                self.edges[0],
+                self.edges[1],
+                self.edges[2],
+                self.edges[3],
+                self.params[0],
+                self.params[1],
+                self.params[2],
+                self.params[3],
             ];
             vals.iter().flat_map(|f| f.to_ne_bytes()).collect()
         }
     }
 
     struct MonitorSurface {
+        id: String,
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         uniform_buf: wgpu::Buffer,
         bind_group: wgpu::BindGroup,
         size: [f32; 2],
+        bounds: (i32, i32, i32, i32),
+    }
+
+    pub fn enumerate_monitors() -> Vec<super::MonitorInfo> {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{LPARAM, RECT};
+        use windows::Win32::Graphics::Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+        };
+        unsafe extern "system" fn cb(hm: HMONITOR, _hdc: HDC, _rc: *mut RECT, data: LPARAM) -> BOOL {
+            let out = unsafe { &mut *(data.0 as *mut Vec<super::MonitorInfo>) };
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(hm, (&mut info as *mut MONITORINFOEXW).cast()).as_bool() } {
+                let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+                let id = String::from_utf16_lossy(&info.szDevice[..len]);
+                let rc = info.monitorInfo.rcMonitor;
+                let primary = (info.monitorInfo.dwFlags & 1) != 0;
+                let idx = out.len() + 1;
+                let name = if primary {
+                    format!("Display {idx} (Primary)")
+                } else {
+                    format!("Display {idx}")
+                };
+                out.push(super::MonitorInfo {
+                    id,
+                    name,
+                    width: (rc.right - rc.left).max(0) as u32,
+                    height: (rc.bottom - rc.top).max(0) as u32,
+                    is_primary: primary,
+                });
+            }
+            BOOL(1)
+        }
+        let mut out: Vec<super::MonitorInfo> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut out as *mut _ as isize));
+        }
+        out
+    }
+
+    fn monitor_work_rect(x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        };
+        let pt = POINT { x: x + w / 2, y: y + h / 2 };
+        unsafe {
+            let hm = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hm, &mut mi).as_bool() {
+                let wr = mi.rcWork;
+                return (wr.left, wr.top, (wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
+            }
+        }
+        (x, y, w, h)
+    }
+
+    fn is_monitor_fullscreen(bounds: (i32, i32, i32, i32)) -> bool {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            let mut rc = RECT::default();
+            if GetWindowRect(fg, &mut rc).is_err() {
+                return false;
+            }
+            let (mx, my, mw, mh) = bounds;
+            rc.left <= mx + 2 && rc.top <= my + 2 && rc.right >= mx + mw - 2 && rc.bottom >= my + mh - 2
+        }
     }
 
     struct GpuState {
@@ -844,16 +1184,18 @@ mod windows_impl {
         }
     }
 
-    fn render_surface(gpu: &GpuState, ms: &mut MonitorSurface, cfg: EdgeConfig, state: &TransitionState, time: f32) {
+    fn render_surface(gpu: &GpuState, ms: &mut MonitorSurface, cfg: EdgeConfig, state: &TransitionState, time: f32, gain: f32) {
         let u = EdgeUniformBytes {
             resolution: ms.size,
             time,
-            intensity: state.intensity,
+            intensity: (state.intensity * gain).clamp(0.0, 1.0),
             primary: state.primary,
             mode: cfg.mode.as_index(),
             secondary: state.secondary,
             _pad: 0.0,
             bands: state.bands,
+            edges: cfg.edges.as_vec4(),
+            params: [cfg.thickness, cfg.glow_spread, cfg.speed, cfg.corner_radius],
         };
         gpu.queue.write_buffer(&ms.uniform_buf, 0, &u.as_bytes());
 
@@ -909,17 +1251,30 @@ mod windows_impl {
         let mut state = TransitionState::default();
         let mut last_tick = Instant::now();
         let mut settled_static = false;
+        let mut last_taskbar_inset = false;
 
         let build_surfaces = move |el: &tao::event_loop::EventLoopWindowTarget<Wake>,
                                    gpu: &mut Option<GpuState>,
-                                   surfaces: &mut Vec<MonitorSurface>| {
+                                   surfaces: &mut Vec<MonitorSurface>,
+                                   taskbar_inset: bool| {
             surfaces.clear();
-            for mon in el.available_monitors() {
+            let mon_infos = enumerate_monitors();
+            for (idx, mon) in el.available_monitors().enumerate() {
                 let pos: PhysicalPosition<i32> = mon.position();
                 let sz: PhysicalSize<u32> = mon.size();
                 if sz.width == 0 || sz.height == 0 {
                     continue;
                 }
+                let id = mon_infos
+                    .get(idx)
+                    .map(|m| m.id.clone())
+                    .or_else(|| mon.name())
+                    .unwrap_or_else(|| format!("display-{}", idx + 1));
+                let (bx, by, bw, bh) = if taskbar_inset {
+                    monitor_work_rect(pos.x, pos.y, sz.width as i32, sz.height as i32)
+                } else {
+                    (pos.x, pos.y, sz.width as i32, sz.height as i32)
+                };
                 let Ok(win) = WindowBuilder::new()
                     .with_title("BitChord Edge Glow")
                     .with_visible(false)
@@ -927,8 +1282,8 @@ mod windows_impl {
                     .with_transparent(true)
                     .with_always_on_top(true)
                     .with_skip_taskbar(true)
-                    .with_position(pos)
-                    .with_inner_size(sz)
+                    .with_position(PhysicalPosition::new(bx, by))
+                    .with_inner_size(PhysicalSize::new(bw as u32, bh as u32))
                     .build(el)
                 else {
                     continue;
@@ -947,8 +1302,8 @@ mod windows_impl {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     format: g.format,
                     color_space: wgpu::SurfaceColorSpace::default(),
-                    width: sz.width,
-                    height: sz.height,
+                    width: bw as u32,
+                    height: bh as u32,
                     present_mode: wgpu::PresentMode::Fifo,
                     alpha_mode: g.alpha_mode,
                     view_formats: vec![],
@@ -957,7 +1312,7 @@ mod windows_impl {
                 surface.configure(&g.device, &config);
                 let uniform_buf = g.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("edge-overlay uniforms"),
-                    size: 64,
+                    size: 96,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -967,14 +1322,16 @@ mod windows_impl {
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
                 });
                 // Apply bounds and WS_EX_* click-through flags before showing!
-                apply_click_through_and_bounds(&win, pos.x, pos.y, sz.width as i32, sz.height as i32);
+                apply_click_through_and_bounds(&win, bx, by, bw, bh);
                 surfaces.push(MonitorSurface {
+                    id,
                     window: win,
                     surface,
                     config,
                     uniform_buf,
                     bind_group,
-                    size: [sz.width as f32, sz.height as f32],
+                    size: [bw as f32, bh as f32],
+                    bounds: (pos.x, pos.y, sz.width as i32, sz.height as i32),
                 });
             }
         };
@@ -1018,8 +1375,9 @@ mod windows_impl {
                 return;
             }
 
-            if surfaces.is_empty() {
-                build_surfaces(elwt, &mut gpu, &mut surfaces);
+            if surfaces.is_empty() || last_taskbar_inset != cfg.taskbar_inset {
+                last_taskbar_inset = cfg.taskbar_inset;
+                build_surfaces(elwt, &mut gpu, &mut surfaces, cfg.taskbar_inset);
                 if surfaces.is_empty() {
                     log::warn!("edge-overlay: no overlay surfaces created; pausing");
                     *control_flow = ControlFlow::Wait;
@@ -1028,7 +1386,9 @@ mod windows_impl {
                 visible = true;
             } else if !visible {
                 for s in &surfaces {
-                    s.window.set_visible(true);
+                    if !super::monitor_disabled(&s.id) {
+                        s.window.set_visible(true);
+                    }
                 }
                 visible = true;
             }
@@ -1046,7 +1406,15 @@ mod windows_impl {
 
             if let Some(g) = gpu.as_ref() {
                 for s in &mut surfaces {
-                    render_surface(g, s, cfg, &state, time);
+                    let hidden = super::monitor_disabled(&s.id)
+                        || (cfg.pause_on_fullscreen && is_monitor_fullscreen(s.bounds));
+                    if hidden {
+                        s.window.set_visible(false);
+                        continue;
+                    }
+                    s.window.set_visible(true);
+                    let gain = super::monitor_gain(&s.id);
+                    render_surface(g, s, cfg, &state, time, gain);
                 }
             }
 
@@ -1103,7 +1471,10 @@ mod tests {
         assert!(!should_redraw(EdgeConfig { playing: false, ..base }));
         assert!(!should_redraw(EdgeConfig { minimized: true, ..base }));
         assert!(!should_redraw(EdgeConfig { mode: GlowMode::Static, ..base }));
-        assert!(should_redraw(EdgeConfig { mode: GlowMode::Ambient, ..base }));
+        assert!(should_redraw(EdgeConfig { mode: GlowMode::Static, test_beat_active: true, ..base }));
+        assert!(should_redraw(EdgeConfig { mode: GlowMode::Ambient, playing: false, ..base }));
+        assert!(should_redraw(EdgeConfig { mode: GlowMode::Cyclic, playing: false, ..base }));
+        assert!(should_redraw(EdgeConfig { mode: GlowMode::Breathe, playing: false, ..base }));
         assert!(should_redraw(EdgeConfig { mode: GlowMode::Pulse, ..base }));
     }
 

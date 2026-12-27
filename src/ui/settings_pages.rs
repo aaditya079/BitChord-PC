@@ -1899,25 +1899,30 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         }
         divider(ui);
         let edge_desc = if crate::edge_overlay::wayland_blocked() {
-            "Per-monitor ambient edge lighting overlay. Note: Wayland unsupported for global overlay positioning."
+            "Bezel per-monitor ambient edge lighting overlay. Note: Wayland unsupported for global overlay positioning."
         } else {
-            "Lumn-style per-monitor screen-edge lighting synchronized with album art and live audio."
+            "Bezel per-monitor screen-edge lighting synchronized with album art and live audio (Ctrl+Alt+G to toggle, Ctrl+Alt+P for lyrics)."
         };
-        setting_row(ui, "Edge glow", Some(edge_desc), |ui| {
-            if toggle(ui, &mut app.edge_glow_on, "Edge glow").changed() {
+        setting_row(ui, "Bezel edge glow", Some(edge_desc), |ui| {
+            if ui.button("Test Beat").clicked() {
+                crate::audio::spectrum::trigger_test_beat();
+                app.edge_test_beat_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+                app.sync_edge_overlay();
+            }
+            if toggle(ui, &mut app.edge_glow_on, "Bezel edge glow").changed() {
                 app.sync_edge_overlay();
             }
         });
         if app.edge_glow_on {
             divider(ui);
-            setting_row(ui, "Edge glow mode", Some("Spectral traveling lobes, ambient wash, beat pulse, or static border."), |ui| {
+            setting_row(ui, "Animation mode", Some("Music Sync traveling lobes, Ambient wash, Cyclic comet, Breathe, Pulse, or Static border."), |ui| {
                 let mut pick = None;
-                let btn = dropdown_button(ui, super::glow_mode_label(app.edge_glow_mode), 160.0, "Edge glow mode");
+                let btn = dropdown_button(ui, super::glow_mode_label(app.edge_glow_mode), 160.0, "Bezel glow mode");
                 egui::Popup::menu(&btn).show(|ui| {
                     ui.set_width(160.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     ui.add_space(4.0);
-                    for m in super::GLOW_MODES {
+                    for m in crate::edge_overlay::GlowMode::ALL {
                         if option_row(ui, super::glow_mode_label(m), m == app.edge_glow_mode).clicked() {
                             pick = Some(m);
                             ui.close();
@@ -1931,11 +1936,192 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
-            setting_row(ui, "Auto album colors", Some("Derive edge glow colors automatically from the playing cover art."), |ui| {
+            setting_row(ui, "Auto album colors", Some("Derive Bezel colors automatically from the playing cover art."), |ui| {
                 if toggle(ui, &mut app.edge_auto_colors, "Auto album colors").changed() {
                     app.sync_edge_overlay();
                 }
             });
+            divider(ui);
+            setting_row(ui, "Gradient", Some("Blend two colors around the perimeter or keep a single unified hue."), |ui| {
+                let label = if app.edge_two_color { "2 Colors" } else { "1 Color" };
+                let btn = dropdown_button(ui, label, 130.0, "Bezel gradient mode");
+                let mut pick = None;
+                egui::Popup::menu(&btn).show(|ui| {
+                    ui.set_width(130.0);
+                    ui.add_space(4.0);
+                    if option_row(ui, "2 Colors", app.edge_two_color).clicked() {
+                        pick = Some(true);
+                        ui.close();
+                    }
+                    if option_row(ui, "1 Color", !app.edge_two_color).clicked() {
+                        pick = Some(false);
+                        ui.close();
+                    }
+                    ui.add_space(4.0);
+                });
+                if let Some(v) = pick {
+                    app.edge_two_color = v;
+                    app.sync_edge_overlay();
+                }
+            });
+            divider(ui);
+            setting_row(ui, "Mood presets", Some("Built-in Bezel palettes plus your saved custom presets."), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for p in crate::edge_overlay::MOOD_PRESETS {
+                        let active = !app.edge_auto_colors
+                            && app.edge_primary_hex.eq_ignore_ascii_case(p.primary_hex)
+                            && app.edge_secondary_hex.eq_ignore_ascii_case(p.secondary_hex)
+                            && app.edge_two_color == p.two_color;
+                        if ui.selectable_label(active, p.name).clicked() {
+                            app.edge_auto_colors = false;
+                            app.edge_primary_hex = p.primary_hex.to_owned();
+                            app.edge_secondary_hex = p.secondary_hex.to_owned();
+                            app.edge_two_color = p.two_color;
+                            app.sync_edge_overlay();
+                        }
+                    }
+                    let mut remove_id: Option<String> = None;
+                    for cp in app.edge_custom_presets.clone() {
+                        let active = !app.edge_auto_colors
+                            && app.edge_primary_hex.eq_ignore_ascii_case(&cp.primary_hex)
+                            && app.edge_secondary_hex.eq_ignore_ascii_case(&cp.secondary_hex)
+                            && app.edge_two_color == cp.two_color;
+                        if ui.selectable_label(active, &cp.name).clicked() {
+                            app.edge_auto_colors = false;
+                            app.edge_primary_hex = cp.primary_hex.clone();
+                            app.edge_secondary_hex = cp.secondary_hex.clone();
+                            app.edge_two_color = cp.two_color;
+                            app.sync_edge_overlay();
+                        }
+                        if ui.small_button("×").on_hover_text("Delete custom preset").clicked() {
+                            remove_id = Some(cp.id.clone());
+                        }
+                    }
+                    if let Some(id) = remove_id {
+                        app.edge_custom_presets.retain(|p| p.id != id);
+                    }
+                });
+            });
+            if !app.edge_auto_colors {
+                divider(ui);
+                setting_row(ui, "Colors & save preset", Some("Pick primary/secondary colors or save the current palette as a preset."), |ui| {
+                    ui.horizontal(|ui| {
+                        let mut p_rgb = crate::edge_overlay::hex_to_rgb(&app.edge_primary_hex).unwrap_or([0.96, 0.88, 0.72]);
+                        let mut p_col = [p_rgb[0], p_rgb[1], p_rgb[2]];
+                        if ui.color_edit_button_rgb(&mut p_col).changed() {
+                            p_rgb = p_col;
+                            app.edge_primary_hex = crate::edge_overlay::rgb_to_hex(p_rgb);
+                            app.sync_edge_overlay();
+                        }
+                        if app.edge_two_color {
+                            let mut s_rgb = crate::edge_overlay::hex_to_rgb(&app.edge_secondary_hex).unwrap_or([0.85, 0.51, 0.33]);
+                            let mut s_col = [s_rgb[0], s_rgb[1], s_rgb[2]];
+                            if ui.color_edit_button_rgb(&mut s_col).changed() {
+                                s_rgb = s_col;
+                                app.edge_secondary_hex = crate::edge_overlay::rgb_to_hex(s_rgb);
+                                app.sync_edge_overlay();
+                            }
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut app.edge_new_preset_name).desired_width(110.0).hint_text("Preset name..."));
+                        if ui.button("Save Current").clicked() {
+                            let name = app.edge_new_preset_name.trim();
+                            let name = if name.is_empty() {
+                                format!("Custom {}", app.edge_custom_presets.len() + 1)
+                            } else {
+                                name.to_owned()
+                            };
+                            let id = format!("custom-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+                            app.edge_custom_presets.push(crate::edge_overlay::CustomMoodPreset {
+                                id,
+                                name,
+                                primary_hex: app.edge_primary_hex.clone(),
+                                secondary_hex: app.edge_secondary_hex.clone(),
+                                two_color: app.edge_two_color,
+                            });
+                            app.edge_new_preset_name.clear();
+                        }
+                    });
+                });
+            }
+            divider(ui);
+            setting_row(ui, "Active edges", Some("Choose which screen edges emit Bezel lighting."), |ui| {
+                ui.horizontal(|ui| {
+                    let mut changed = false;
+                    changed |= ui.toggle_value(&mut app.edge_edges.top, "Top").changed();
+                    changed |= ui.toggle_value(&mut app.edge_edges.right, "Right").changed();
+                    changed |= ui.toggle_value(&mut app.edge_edges.bottom, "Bottom").changed();
+                    changed |= ui.toggle_value(&mut app.edge_edges.left, "Left").changed();
+                    if changed {
+                        app.sync_edge_overlay();
+                    }
+                });
+            });
+            divider(ui);
+            setting_row(ui, "Thickness", Some("Rim width in pixels."), |ui| {
+                if ui.add(egui::Slider::new(&mut app.edge_thickness, 2.0..=48.0).suffix(" px")).changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+            setting_row(ui, "Glow spread", Some("Soft outer bloom radius."), |ui| {
+                if ui.add(egui::Slider::new(&mut app.edge_glow_spread, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+            setting_row(ui, "Opacity", Some("Overall edge glow brightness."), |ui| {
+                if ui.add(egui::Slider::new(&mut app.edge_opacity, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+            if app.edge_glow_mode != crate::edge_overlay::GlowMode::Static {
+                setting_row(ui, "Speed", Some("Animation playback rate."), |ui| {
+                    if ui.add(egui::Slider::new(&mut app.edge_speed, 0.2..=2.5).suffix("×")).changed() {
+                        app.sync_edge_overlay();
+                    }
+                });
+            }
+            setting_row(ui, "Corner radius", Some("Soften the corners of the light frame."), |ui| {
+                if ui.add(egui::Slider::new(&mut app.edge_corner_radius, 0.0..=40.0).suffix(" px")).changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+            divider(ui);
+            setting_row(ui, "Taskbar-aware bottom edge", Some("Inset the bottom glow above the Windows taskbar."), |ui| {
+                if toggle(ui, &mut app.edge_taskbar_inset, "Taskbar-aware bottom edge").changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+            setting_row(ui, "Pause in fullscreen", Some("Hide glow on displays running a fullscreen game or video."), |ui| {
+                if toggle(ui, &mut app.edge_pause_fullscreen, "Pause in fullscreen").changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+            let monitors = crate::edge_overlay::list_monitors();
+            if !monitors.is_empty() {
+                divider(ui);
+                for mon in monitors {
+                    let mut enabled = !app.edge_disabled_monitors.contains(&mon.id);
+                    let desc = format!("{} × {}", mon.width, mon.height);
+                    setting_row(ui, &mon.name, Some(&desc), |ui| {
+                        ui.horizontal(|ui| {
+                            if enabled {
+                                let gain = app.edge_monitor_gains.entry(mon.id.clone()).or_insert(1.0);
+                                if ui.add(egui::Slider::new(gain, 0.3..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                                    app.sync_edge_overlay();
+                                }
+                            }
+                            if toggle(ui, &mut enabled, &mon.name).changed() {
+                                if enabled {
+                                    app.edge_disabled_monitors.retain(|d| d != &mon.id);
+                                } else if !app.edge_disabled_monitors.contains(&mon.id) {
+                                    app.edge_disabled_monitors.push(mon.id.clone());
+                                }
+                                app.sync_edge_overlay();
+                            }
+                        });
+                    });
+                }
+            }
         }
         divider(ui);
         setting_row(ui, "Cover style", Some("Stylised cover art treatment in Now Playing (halftone dots, LED matrix, ASCII, or cross-stitch)."), |ui| {

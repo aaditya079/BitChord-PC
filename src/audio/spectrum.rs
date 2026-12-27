@@ -51,6 +51,41 @@ static GLOBAL_HIGH: AtomicU32 = AtomicU32::new(0);
 static GLOBAL_PULSE: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_SAMPLE_RATE: AtomicU32 = AtomicU32::new(44_100);
 static BANDS_TTL: AtomicU8 = AtomicU8::new(0);
+static TEST_BEAT_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// Milliseconds since `TEST_BEAT_EPOCH` when the synthetic test beat fired (`0` = none).
+static TEST_BEAT_START_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Triggers a synthetic decaying beat pulse (~650 ms) so users can preview
+/// edge glow, cover reactivity, and shader response even while paused.
+pub fn trigger_test_beat() {
+    let epoch = TEST_BEAT_EPOCH.get_or_init(std::time::Instant::now);
+    let now_ms = epoch.elapsed().as_millis().max(1) as u32;
+    TEST_BEAT_START_MS.store(now_ms, Ordering::Relaxed);
+}
+
+#[inline]
+fn test_beat_envelope() -> Bands {
+    let start_ms = TEST_BEAT_START_MS.load(Ordering::Relaxed);
+    if start_ms == 0 {
+        return Bands::default();
+    }
+    let Some(epoch) = TEST_BEAT_EPOCH.get() else {
+        return Bands::default();
+    };
+    let now_ms = epoch.elapsed().as_millis() as u32;
+    let dt_s = now_ms.saturating_sub(start_ms) as f32 / 1000.0;
+    if dt_s >= 0.75 {
+        TEST_BEAT_START_MS.store(0, Ordering::Relaxed);
+        return Bands::default();
+    }
+    let decay = (-dt_s / 0.17).exp();
+    Bands {
+        bass: decay.clamp(0.0, 1.0),
+        mid: (decay * 0.70).clamp(0.0, 1.0),
+        high: (decay * 0.45).clamp(0.0, 1.0),
+        pulse: ((-dt_s / 0.12).exp()).clamp(0.0, 1.0),
+    }
+}
 
 /// Returns the latest lock-free 3-band + pulse DSP snapshot (`0.0..=1.0`).
 ///
@@ -60,11 +95,12 @@ static BANDS_TTL: AtomicU8 = AtomicU8::new(0);
 #[inline]
 pub fn bands() -> Bands {
     BANDS_TTL.store(25, Ordering::Relaxed);
+    let tb = test_beat_envelope();
     Bands {
-        bass: f32::from_bits(GLOBAL_BASS.load(Ordering::Relaxed)),
-        mid: f32::from_bits(GLOBAL_MID.load(Ordering::Relaxed)),
-        high: f32::from_bits(GLOBAL_HIGH.load(Ordering::Relaxed)),
-        pulse: f32::from_bits(GLOBAL_PULSE.load(Ordering::Relaxed)),
+        bass: f32::from_bits(GLOBAL_BASS.load(Ordering::Relaxed)).max(tb.bass),
+        mid: f32::from_bits(GLOBAL_MID.load(Ordering::Relaxed)).max(tb.mid),
+        high: f32::from_bits(GLOBAL_HIGH.load(Ordering::Relaxed)).max(tb.high),
+        pulse: f32::from_bits(GLOBAL_PULSE.load(Ordering::Relaxed)).max(tb.pulse),
     }
 }
 

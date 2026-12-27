@@ -89,21 +89,27 @@ pub enum LyricMode {
     #[default]
     Classic,
     Constellation,
+    Subtitle,
+    Plain,
 }
 
 impl LyricMode {
-    pub const ALL: [Self; 2] = [Self::Classic, Self::Constellation];
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Constellation, Self::Subtitle, Self::Plain];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Classic => "classic",
             Self::Constellation => "constellation",
+            Self::Subtitle => "subtitle",
+            Self::Plain => "plain",
         }
     }
 
     pub fn from_key(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "constellation" => Self::Constellation,
+            "subtitle" => Self::Subtitle,
+            "plain" => Self::Plain,
             _ => Self::Classic,
         }
     }
@@ -112,45 +118,22 @@ impl LyricMode {
         match self {
             Self::Classic => "Classic",
             Self::Constellation => "Constellation",
+            Self::Subtitle => "Subtitle",
+            Self::Plain => "Plain",
         }
     }
 }
 
-pub(super) const GLOW_MODES: [crate::edge_overlay::GlowMode; 4] = [
-    crate::edge_overlay::GlowMode::Spectral,
-    crate::edge_overlay::GlowMode::Ambient,
-    crate::edge_overlay::GlowMode::Pulse,
-    crate::edge_overlay::GlowMode::Static,
-];
-
 pub(super) fn glow_mode_label(m: crate::edge_overlay::GlowMode) -> &'static str {
-    use crate::edge_overlay::GlowMode;
-    match m {
-        GlowMode::Spectral => "Spectral",
-        GlowMode::Ambient => "Ambient",
-        GlowMode::Pulse => "Pulse",
-        GlowMode::Static => "Static",
-    }
+    m.label()
 }
 
 pub(super) fn glow_mode_key(m: crate::edge_overlay::GlowMode) -> &'static str {
-    use crate::edge_overlay::GlowMode;
-    match m {
-        GlowMode::Spectral => "spectral",
-        GlowMode::Ambient => "ambient",
-        GlowMode::Pulse => "pulse",
-        GlowMode::Static => "static",
-    }
+    m.key()
 }
 
 pub(super) fn glow_mode_from_key(s: &str) -> crate::edge_overlay::GlowMode {
-    use crate::edge_overlay::GlowMode;
-    match s.trim().to_ascii_lowercase().as_str() {
-        "ambient" => GlowMode::Ambient,
-        "pulse" => GlowMode::Pulse,
-        "static" => GlowMode::Static,
-        _ => GlowMode::Spectral,
-    }
+    crate::edge_overlay::GlowMode::from_key(s)
 }
 
 pub(super) const SYNC_OFFSET_MIN_MS: i32 = -10_000;
@@ -1043,12 +1026,30 @@ pub struct App {
     desktop_lyrics_locked: bool,
     /// Optional WLED UDP target (`host:port`) for live DRGB room sync.
     wled_addr: String,
-    /// Lumn-style screen-edge lighting overlay settings.
+    /// Bezel screen-edge lighting overlay settings.
     edge_glow_on: bool,
     edge_glow_mode: crate::edge_overlay::GlowMode,
     edge_auto_colors: bool,
-    /// Now-playing lyrics display mode (Classic karaoke vs Constellation starfield).
+    edge_two_color: bool,
+    edge_primary_hex: String,
+    edge_secondary_hex: String,
+    edge_thickness: f32,
+    edge_glow_spread: f32,
+    edge_opacity: f32,
+    edge_speed: f32,
+    edge_corner_radius: f32,
+    edge_edges: crate::edge_overlay::EdgeFlags,
+    edge_taskbar_inset: bool,
+    edge_pause_fullscreen: bool,
+    edge_disabled_monitors: Vec<String>,
+    edge_monitor_gains: std::collections::HashMap<String, f32>,
+    edge_custom_presets: Vec<crate::edge_overlay::CustomMoodPreset>,
+    edge_new_preset_name: String,
+    edge_test_beat_until: Option<std::time::Instant>,
+    /// Now-playing lyrics display mode (Classic / Constellation / Subtitle / Plain).
     lyric_mode: LyricMode,
+    /// Pure-black high-contrast background in lyrics/constellation view.
+    high_contrast_lyrics: bool,
     /// Stylised cover art treatment in Now Playing.
     cover_style: cover_style::CoverStyle,
     /// Global Bluetooth/device lyric sync offset in milliseconds (`-10_000..=10_000`).
@@ -1722,7 +1723,24 @@ impl App {
             edge_glow_on: get("edge_glow_on").is_some_and(|v| v == "1"),
             edge_glow_mode: get("edge_glow_mode").map_or_else(Default::default, |v| glow_mode_from_key(&v)),
             edge_auto_colors: get("edge_auto_colors").is_none_or(|v| v == "1"),
+            edge_two_color: get("edge_two_color").is_none_or(|v| v == "1"),
+            edge_primary_hex: get("edge_primary_hex").filter(|s| crate::edge_overlay::hex_to_rgb(s).is_some()).unwrap_or_else(|| "#f5e1b8".to_owned()),
+            edge_secondary_hex: get("edge_secondary_hex").filter(|s| crate::edge_overlay::hex_to_rgb(s).is_some()).unwrap_or_else(|| "#d98254".to_owned()),
+            edge_thickness: get("edge_thickness").and_then(|v| v.parse::<f32>().ok()).unwrap_or(16.0).clamp(2.0, 48.0),
+            edge_glow_spread: get("edge_glow_spread").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.72).clamp(0.1, 1.0),
+            edge_opacity: get("edge_opacity").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.92).clamp(0.1, 1.0),
+            edge_speed: get("edge_speed").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.2, 2.5),
+            edge_corner_radius: get("edge_corner_radius").and_then(|v| v.parse::<f32>().ok()).unwrap_or(16.0).clamp(0.0, 40.0),
+            edge_edges: get("edge_edges").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            edge_taskbar_inset: get("edge_taskbar_inset").is_some_and(|v| v == "1"),
+            edge_pause_fullscreen: get("edge_pause_fullscreen").is_some_and(|v| v == "1"),
+            edge_disabled_monitors: get("edge_disabled_monitors").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            edge_monitor_gains: get("edge_monitor_gains").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            edge_custom_presets: get("edge_custom_presets").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            edge_new_preset_name: String::new(),
+            edge_test_beat_until: None,
             lyric_mode: get("lyric_mode").map_or_else(Default::default, |v| LyricMode::from_key(&v)),
+            high_contrast_lyrics: get("high_contrast_lyrics").is_some_and(|v| v == "1"),
             cover_style: get("cover_style").map_or_else(Default::default, |v| cover_style::CoverStyle::from_key(&v)),
             lyric_sync_offset_ms: get("lyric_sync_offset_ms")
                 .and_then(|v| v.parse::<i32>().ok())
@@ -2365,7 +2383,7 @@ impl App {
         }
     }
 
-    /// Push the current playback, accent colors, and overlay settings to `edge_overlay`.
+    /// Push the current playback, accent colors, and Bezel overlay settings to `edge_overlay`.
     pub(super) fn sync_edge_overlay(&self) {
         let primary = if self.edge_auto_colors {
             [
@@ -2374,9 +2392,11 @@ impl App {
                 self.accent.b() as f32 / 255.0,
             ]
         } else {
-            [0.45, 0.55, 1.0]
+            crate::edge_overlay::hex_to_rgb(&self.edge_primary_hex).unwrap_or([0.96, 0.88, 0.72])
         };
-        let secondary = if self.edge_auto_colors {
+        let secondary = if !self.edge_two_color {
+            primary
+        } else if self.edge_auto_colors {
             let shifted = self.cover_colours().map(|a| a.accent).unwrap_or(self.accent);
             let boost = theme::lerp_color(shifted, Color32::WHITE, 0.18);
             [
@@ -2385,17 +2405,31 @@ impl App {
                 boost.g() as f32 / 255.0,
             ]
         } else {
-            [0.85, 0.35, 0.75]
+            crate::edge_overlay::hex_to_rgb(&self.edge_secondary_hex).unwrap_or([0.85, 0.51, 0.33])
         };
+        let test_beat_active = self.edge_test_beat_until.is_some_and(|t| std::time::Instant::now() < t);
+        crate::edge_overlay::set_monitor_overrides(
+            self.edge_disabled_monitors.clone(),
+            self.edge_monitor_gains.clone(),
+        );
         crate::edge_overlay::update(crate::edge_overlay::EdgeConfig {
             enabled: self.edge_glow_on,
             mode: self.edge_glow_mode,
             auto_colors: self.edge_auto_colors,
+            two_color: self.edge_two_color,
             primary,
             secondary,
-            intensity: 0.85,
+            intensity: self.edge_opacity.clamp(0.1, 1.0),
+            thickness: self.edge_thickness.clamp(2.0, 48.0),
+            glow_spread: self.edge_glow_spread.clamp(0.1, 1.0),
+            speed: self.edge_speed.clamp(0.2, 2.5),
+            corner_radius: self.edge_corner_radius.clamp(0.0, 40.0),
+            edges: self.edge_edges,
+            taskbar_inset: self.edge_taskbar_inset,
+            pause_on_fullscreen: self.edge_pause_fullscreen,
             playing: self.playing(),
             minimized: self.window_hidden,
+            test_beat_active,
         });
     }
 
@@ -3084,7 +3118,30 @@ impl eframe::App for App {
         storage.set_string("edge_glow_on", b(self.edge_glow_on));
         storage.set_string("edge_glow_mode", glow_mode_key(self.edge_glow_mode).to_owned());
         storage.set_string("edge_auto_colors", b(self.edge_auto_colors));
+        storage.set_string("edge_two_color", b(self.edge_two_color));
+        storage.set_string("edge_primary_hex", self.edge_primary_hex.clone());
+        storage.set_string("edge_secondary_hex", self.edge_secondary_hex.clone());
+        storage.set_string("edge_thickness", format!("{:.1}", self.edge_thickness));
+        storage.set_string("edge_glow_spread", format!("{:.2}", self.edge_glow_spread));
+        storage.set_string("edge_opacity", format!("{:.2}", self.edge_opacity));
+        storage.set_string("edge_speed", format!("{:.2}", self.edge_speed));
+        storage.set_string("edge_corner_radius", format!("{:.1}", self.edge_corner_radius));
+        if let Ok(s) = serde_json::to_string(&self.edge_edges) {
+            storage.set_string("edge_edges", s);
+        }
+        storage.set_string("edge_taskbar_inset", b(self.edge_taskbar_inset));
+        storage.set_string("edge_pause_fullscreen", b(self.edge_pause_fullscreen));
+        if let Ok(s) = serde_json::to_string(&self.edge_disabled_monitors) {
+            storage.set_string("edge_disabled_monitors", s);
+        }
+        if let Ok(s) = serde_json::to_string(&self.edge_monitor_gains) {
+            storage.set_string("edge_monitor_gains", s);
+        }
+        if let Ok(s) = serde_json::to_string(&self.edge_custom_presets) {
+            storage.set_string("edge_custom_presets", s);
+        }
         storage.set_string("lyric_mode", self.lyric_mode.key().to_owned());
+        storage.set_string("high_contrast_lyrics", b(self.high_contrast_lyrics));
         storage.set_string("cover_style", self.cover_style.key().to_owned());
         storage.set_string("lyric_sync_offset_ms", self.lyric_sync_offset_ms.clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS).to_string());
         // Background test runs mustn't change the listener's sources or per-song picks.

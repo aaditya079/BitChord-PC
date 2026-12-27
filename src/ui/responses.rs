@@ -100,6 +100,19 @@ impl App {
                     self.set_eq();
                     self.toast(format!("EQ: {}", presets[next].0));
                 }
+                crate::hotkeys::GlobalKey::ToggleEdgeGlow => {
+                    self.edge_glow_on = !self.edge_glow_on;
+                    self.sync_edge_overlay();
+                    self.toast(if self.edge_glow_on { "Bezel edge glow on" } else { "Bezel edge glow off" });
+                }
+                crate::hotkeys::GlobalKey::ToggleLyricsView => {
+                    if self.np_open && self.np_tab == super::NpTab::Lyrics {
+                        self.np_open = false;
+                    } else {
+                        self.np_open = true;
+                        self.np_tab = super::NpTab::Lyrics;
+                    }
+                }
             }
         }
         let connect_cmds: Vec<crate::connect::ConnectCmd> = self.connect.as_ref().map_or_else(Vec::new, |c| {

@@ -1357,6 +1357,9 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
     let pos = app.lyric_clock.tick(pos, playing, now, app.audio.status.speed() as f64);
     let t = pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word)
         + app.lyric_sync_offset_ms as f64 / 1000.0;
+    if app.high_contrast_lyrics {
+        ui.painter().rect_filled(rect, 12.0, Color32::BLACK);
+    }
     if app.lyric_mode == super::LyricMode::Constellation {
         let pos_ms = (t * 1000.0).round() as i32;
         let pulse = crate::audio::spectrum::bands().pulse;
@@ -1381,6 +1384,75 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
                 super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
             }
         }
+        return;
+    }
+    if app.lyric_mode == super::LyricMode::Subtitle {
+        let pos_ms = (t * 1000.0).round() as i32;
+        let active_idx = lyrics.lines.iter().rposition(|l| l.start <= pos_ms && !l.text.trim().is_empty());
+        let font_choice = theme::font_choice();
+        let active_size = (26.0 * app.lyric_prefs.text_scale.clamp(0.7, 1.6)).round();
+        let dim_size = (16.0 * app.lyric_prefs.text_scale.clamp(0.7, 1.6)).round();
+        let center_x = rect.center().x;
+        let base_y = rect.bottom() - (rect.height() * 0.24).clamp(48.0, 140.0);
+        if let Some(idx) = active_idx {
+            let line = &lyrics.lines[idx];
+            if idx > 0 && !lyrics.lines[idx - 1].text.trim().is_empty() {
+                ui.painter().text(
+                    pos2(center_x, base_y - active_size * 1.65),
+                    egui::Align2::CENTER_CENTER,
+                    &lyrics.lines[idx - 1].text,
+                    theme::lyric_font(&font_choice, crate::preset::Weight::Regular, dim_size),
+                    Color32::from_white_alpha(95),
+                );
+            }
+            let fg = if app.high_contrast_lyrics { Color32::WHITE } else { accent };
+            ui.painter().text(
+                pos2(center_x, base_y),
+                egui::Align2::CENTER_CENTER,
+                &line.text,
+                theme::lyric_font(&font_choice, crate::preset::Weight::Bold, active_size),
+                fg,
+            );
+            if idx + 1 < lyrics.lines.len() && !lyrics.lines[idx + 1].text.trim().is_empty() {
+                ui.painter().text(
+                    pos2(center_x, base_y + active_size * 1.5),
+                    egui::Align2::CENTER_CENTER,
+                    &lyrics.lines[idx + 1].text,
+                    theme::lyric_font(&font_choice, crate::preset::Weight::Regular, dim_size),
+                    Color32::from_white_alpha(115),
+                );
+            }
+        }
+        if playing {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(80));
+        }
+        return;
+    }
+    if app.lyric_mode == super::LyricMode::Plain {
+        let font_choice = theme::font_choice();
+        let font_size = (18.0 * app.lyric_prefs.text_scale.clamp(0.7, 1.6)).round();
+        let fg = if app.high_contrast_lyrics { Color32::WHITE } else { theme::text() };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        egui::ScrollArea::vertical()
+            .id_salt("plain-lyrics-scroll")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                ui.add_space(16.0);
+                for l in &lyrics.lines {
+                    let txt = l.text.trim();
+                    if txt.is_empty() {
+                        ui.add_space(10.0);
+                        continue;
+                    }
+                    ui.label(
+                        egui::RichText::new(txt)
+                            .font(theme::lyric_font(&font_choice, crate::preset::Weight::Regular, font_size))
+                            .color(fg),
+                    );
+                    ui.add_space(6.0);
+                }
+                ui.add_space(24.0);
+            });
         return;
     }
     let (roman, trans) = decorations(
@@ -2181,9 +2253,9 @@ fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
             ui.add_space(4.0);
 
-            menu_caption(ui, "EDGE GLOW");
+            menu_caption(ui, "BEZEL EDGE GLOW");
             let mut glow_on = app.edge_glow_on;
-            switch_row(ui, "Edge glow", &mut glow_on);
+            switch_row(ui, "Edge glow (Ctrl+Alt+G)", &mut glow_on);
             if glow_on != app.edge_glow_on {
                 app.edge_glow_on = glow_on;
                 app.sync_edge_overlay();
@@ -2198,12 +2270,12 @@ fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
                     );
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for m in super::GLOW_MODES {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for m in crate::edge_overlay::GlowMode::ALL {
                     let on = app.edge_glow_mode == m;
-                    if mini_text(ui, super::glow_mode_label(m), on, "Edge glow mode").clicked() {
+                    if mini_text(ui, super::glow_mode_label(m), on, "Bezel glow mode").clicked() {
                         app.edge_glow_mode = m;
                         app.sync_edge_overlay();
                     }
@@ -2215,12 +2287,20 @@ fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
                 app.edge_auto_colors = auto_col;
                 app.sync_edge_overlay();
             }
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                if mini_text(ui, "Test Beat", false, "Pulse Bezel glow and cover art").clicked() {
+                    crate::audio::spectrum::trigger_test_beat();
+                    app.edge_test_beat_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+                    app.sync_edge_overlay();
+                }
+            });
 
             menu_divider(ui);
             menu_caption(ui, "LYRICS");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for m in super::LyricMode::ALL {
                     let on = app.lyric_mode == m;
                     if mini_text(ui, m.label(), on, "Lyric mode").clicked() {
@@ -2228,6 +2308,9 @@ fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
                     }
                 }
             });
+            let mut hc = app.high_contrast_lyrics;
+            switch_row(ui, "High contrast black", &mut hc);
+            app.high_contrast_lyrics = hc;
 
             // Sync offset: -0.2s / reset / +0.2s Bluetooth nudge.
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
