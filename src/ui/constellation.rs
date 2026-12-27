@@ -1,4 +1,4 @@
-//! Verci-style Constellation Lyrics renderer.
+//! Bezel Constellation Lyrics renderer.
 //!
 //! Draws synced lyrics purely with `egui::Painter` as an interactive starfield:
 //! - Persistent 2–3 line view: the previous line remains dimmed (~18% opacity) in its
@@ -428,7 +428,7 @@ fn with_alpha(c: Color32, alpha_01: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// Public entry point for rendering Verci-style constellation lyrics inside `rect`.
+/// Public entry point for rendering Bezel constellation lyrics inside `rect`.
 ///
 /// Returns `Some(target_ms)` when the listener clicks a word/star node to seek.
 #[allow(clippy::too_many_arguments)]

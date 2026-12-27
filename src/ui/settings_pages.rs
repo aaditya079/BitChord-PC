@@ -2041,6 +2041,12 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                             });
                             app.edge_new_preset_name.clear();
                         }
+                        if !app.edge_custom_presets.is_empty()
+                            && ui.button("Copy JSON").on_hover_text("Copy custom presets JSON to clipboard").clicked()
+                            && let Ok(json) = serde_json::to_string_pretty(&app.edge_custom_presets)
+                        {
+                            ui.ctx().copy_text(json);
+                        }
                     });
                 });
             }

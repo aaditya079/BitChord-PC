@@ -1386,6 +1386,36 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         }
         return;
     }
+    if app.lyric_mode == super::LyricMode::Typewriter {
+        let pos_ms = (t * 1000.0).round() as i32;
+        let active_idx = lyrics.lines.iter().rposition(|l| l.start <= pos_ms && !l.text.trim().is_empty());
+        let font_choice = theme::font_choice();
+        let active_size = (28.0 * app.lyric_prefs.text_scale.clamp(0.7, 1.6)).round();
+        let fg = if app.high_contrast_lyrics { Color32::WHITE } else { accent };
+        if let Some(idx) = active_idx {
+            let line = &lyrics.lines[idx];
+            let next_start = lyrics.lines.get(idx + 1).map(|l| l.start).unwrap_or(line.start + 3500);
+            let span = (next_start.saturating_sub(line.start)).clamp(800, 5500) as f32;
+            let progress = ((pos_ms.saturating_sub(line.start)) as f32 / span).clamp(0.0, 1.0);
+            let chars: Vec<char> = line.text.chars().collect();
+            let shown_len = ((chars.len() as f32 * (progress * 1.15).min(1.0)).ceil() as usize).clamp(1, chars.len().max(1));
+            let mut shown: String = chars.into_iter().take(shown_len).collect();
+            if ((now * 2.0) as i32) % 2 == 0 {
+                shown.push('|');
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                shown,
+                theme::lyric_font(&font_choice, crate::preset::Weight::Bold, active_size),
+                fg,
+            );
+        }
+        if playing {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(50));
+        }
+        return;
+    }
     if app.lyric_mode == super::LyricMode::Subtitle {
         let pos_ms = (t * 1000.0).round() as i32;
         let active_idx = lyrics.lines.iter().rposition(|l| l.start <= pos_ms && !l.text.trim().is_empty());

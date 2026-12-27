@@ -1,4 +1,4 @@
-//! Lumn-style screen-edge lighting overlay driven by raw `tao` borderless
+//! Bezel screen-edge lighting overlay driven by raw `tao` borderless
 //! click-through windows and a `wgpu` surface (never `eframe` secondary viewports).
 //!
 //! Includes dual GLSL ([`EDGE_FRAG_GLSL`]) and WGSL ([`EDGE_FRAG_WGSL`]) shaders with:
@@ -110,7 +110,7 @@ impl EdgeFlags {
     }
 }
 
-/// Built-in AuraEdge mood preset.
+/// Built-in Bezel mood preset.
 #[derive(Clone, Copy, Debug)]
 pub struct MoodPreset {
     #[allow(dead_code)]

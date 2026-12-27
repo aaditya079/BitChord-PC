@@ -89,17 +89,19 @@ pub enum LyricMode {
     #[default]
     Classic,
     Constellation,
+    Typewriter,
     Subtitle,
     Plain,
 }
 
 impl LyricMode {
-    pub const ALL: [Self; 4] = [Self::Classic, Self::Constellation, Self::Subtitle, Self::Plain];
+    pub const ALL: [Self; 5] = [Self::Classic, Self::Constellation, Self::Typewriter, Self::Subtitle, Self::Plain];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Classic => "classic",
             Self::Constellation => "constellation",
+            Self::Typewriter => "typewriter",
             Self::Subtitle => "subtitle",
             Self::Plain => "plain",
         }
@@ -108,6 +110,7 @@ impl LyricMode {
     pub fn from_key(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "constellation" => Self::Constellation,
+            "typewriter" => Self::Typewriter,
             "subtitle" => Self::Subtitle,
             "plain" => Self::Plain,
             _ => Self::Classic,
@@ -118,6 +121,7 @@ impl LyricMode {
         match self {
             Self::Classic => "Classic",
             Self::Constellation => "Constellation",
+            Self::Typewriter => "Typewriter",
             Self::Subtitle => "Subtitle",
             Self::Plain => "Plain",
         }
