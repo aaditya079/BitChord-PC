@@ -2394,11 +2394,12 @@ impl App {
 
     /// Push the current playback, accent colors, and Bezel overlay settings to `edge_overlay`.
     pub(super) fn sync_edge_overlay(&self) {
+        let cover_accent = self.cover_colours().map(|a| a.accent).unwrap_or(self.accent);
         let primary = if self.edge_auto_colors {
             [
-                self.accent.r() as f32 / 255.0,
-                self.accent.g() as f32 / 255.0,
-                self.accent.b() as f32 / 255.0,
+                cover_accent.r() as f32 / 255.0,
+                cover_accent.g() as f32 / 255.0,
+                cover_accent.b() as f32 / 255.0,
             ]
         } else {
             crate::edge_overlay::hex_to_rgb(&self.edge_primary_hex).unwrap_or([0.96, 0.88, 0.72])
@@ -2406,13 +2407,19 @@ impl App {
         let secondary = if !self.edge_two_color {
             primary
         } else if self.edge_auto_colors {
-            let shifted = self.cover_colours().map(|a| a.accent).unwrap_or(self.accent);
-            let boost = theme::lerp_color(shifted, Color32::WHITE, 0.18);
-            [
-                boost.b() as f32 / 255.0,
-                boost.r() as f32 / 255.0,
-                boost.g() as f32 / 255.0,
-            ]
+            // Derive a harmonious secondary color in OKLCH (+38 deg hue shift for vivid covers,
+            // calm subtle darker tint for monochrome covers) instead of channel-swapping or washing to white.
+            let lin = primary.map(crate::edge_overlay::srgb_to_linear);
+            let mut lch = crate::edge_overlay::oklab_to_oklch(crate::edge_overlay::linear_to_oklab(lin));
+            if lch[1] < 0.03 {
+                lch[0] = (lch[0] * 0.72).clamp(0.18, 0.85);
+            } else {
+                lch[0] = (lch[0] * 0.90).clamp(0.25, 0.90);
+                lch[1] = (lch[1] * 1.12).clamp(0.0, 0.34);
+                lch[2] += 0.66; // ~38 degrees around OKLCH hue circle
+            }
+            crate::edge_overlay::oklab_to_linear(crate::edge_overlay::oklch_to_oklab(lch))
+                .map(crate::edge_overlay::linear_to_srgb)
         } else {
             crate::edge_overlay::hex_to_rgb(&self.edge_secondary_hex).unwrap_or([0.85, 0.51, 0.33])
         };

@@ -979,7 +979,7 @@ mod windows_impl {
 
     use super::{
         EdgeConfig, GlowMode, RUNNING, STOP_REQ, TransitionState, current_config, ign,
-        lerp_oklch, linear_to_srgb, shared_time, should_redraw,
+        lerp_oklch, shared_time, should_redraw,
     };
 
     static THREAD: OnceLock<Mutex<Option<std::thread::Thread>>> = OnceLock::new();
@@ -1326,7 +1326,7 @@ mod windows_impl {
             let inv_w = 1.0 / w as f32;
             let inv_h = 1.0 / h as f32;
 
-            // Precompute 64-entry OKLCH perimeter palette so per-pixel work is ultra cheap.
+            // Precompute 64-entry OKLCH perimeter palette (already sRGB — do NOT gamma-encode twice!).
             let mut lut = [[0.0f32; 3]; 64];
             for (i, entry) in lut.iter_mut().enumerate() {
                 let phase = 0.5 + 0.5 * ((i as f32 / 64.0) * tau + t * 0.28 + mid * 0.8).sin();
@@ -1384,18 +1384,21 @@ mod windows_impl {
                     };
                     let core = (-edge_dist * inv_rim).exp();
                     let halo = (-edge_dist * inv_bloom).exp() * halo_w;
-                    let mask = ((core + halo) * lobes + core * shimmer).clamp(0.0, 1.0);
-                    let alpha = (mask * eff_intensity).clamp(0.0, 0.92);
+                    // Smooth ambient curve so the rim stays rich & silky instead of clipping hard.
+                    let raw_mask = (core * 0.68 + halo * 0.58) * lobes + core * shimmer;
+                    let mask = raw_mask.clamp(0.0, 1.0);
+                    let alpha = (mask * eff_intensity * 0.66).clamp(0.0, 0.68);
                     if alpha < 0.004 {
                         return;
                     }
                     let lut_i = ((theta * 64.0) as usize) & 63;
                     let base = lut[lut_i];
-                    let gain_c = 0.9 + 0.35 * core + 0.2 * pulse;
+                    let gain_c = 0.88 + 0.16 * core + 0.12 * pulse;
                     let dither = (ign(x as f32, y as f32) - 0.5) / 255.0;
-                    let r = (linear_to_srgb((base[0] * gain_c).clamp(0.0, 1.0)) + dither).clamp(0.0, 1.0);
-                    let g = (linear_to_srgb((base[1] * gain_c).clamp(0.0, 1.0)) + dither).clamp(0.0, 1.0);
-                    let b = (linear_to_srgb((base[2] * gain_c).clamp(0.0, 1.0)) + dither).clamp(0.0, 1.0);
+                    // `lut` is already sRGB (output of `lerp_oklch`); do not call `linear_to_srgb` again.
+                    let r = (base[0] * gain_c + dither).clamp(0.0, 1.0);
+                    let g = (base[1] * gain_c + dither).clamp(0.0, 1.0);
+                    let b = (base[2] * gain_c + dither).clamp(0.0, 1.0);
                     let a_u8 = (alpha * 255.0).round() as u32;
                     let r_u8 = (r * alpha * 255.0).round() as u32;
                     let g_u8 = (g * alpha * 255.0).round() as u32;
