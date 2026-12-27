@@ -322,7 +322,12 @@ impl Client {
 
     /// The cached set for a song, if it's still around.
     pub fn cached_for(&self, video_id: &str) -> Option<std::sync::Arc<LyricsSet>> {
-        self.recent.lock().unwrap().iter().find(|(id, _)| id == video_id).map(|(_, set)| std::sync::Arc::clone(set))
+        self.recent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(id, _)| id == video_id)
+            .map(|(_, set)| std::sync::Arc::clone(set))
     }
 
     /// Every source's lyrics for a song: the Better Lyrics stream, Unison, lrc.red,
@@ -393,12 +398,15 @@ impl Client {
         sources.extend(paxsenix);
         sources.extend(lyricsplus);
         sources.extend(genius);
+        if !sources.iter().any(|l| l.provider == Provider::LrclibSynced) {
+            sources.extend(self.fetch_lrclib_fallback(q).await);
+        }
         if sources.is_empty() {
             return Ok(std::sync::Arc::new(LyricsSet::default()));
         }
         sources.sort_by_key(|l| Provider::ALL.iter().position(|p| *p == l.provider));
         let set = std::sync::Arc::new(LyricsSet { sources });
-        let mut recent = self.recent.lock().unwrap();
+        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
         if recent.len() == RECENT {
             recent.pop_front();
         }
@@ -504,14 +512,19 @@ impl Client {
         if let Some(t) = slot.as_ref().filter(|t| !force_new && jwt_seconds_left(t) > 60) {
             return Ok(t.clone());
         }
-        if self.challenge_failed.lock().unwrap().is_some_and(|at| at.elapsed() < CHALLENGE_RETRY) {
+        if self
+            .challenge_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < CHALLENGE_RETRY)
+        {
             anyhow::bail!("lyrics verification failed recently; retrying later");
         }
         let profile = self.webview_profile.clone();
         let turnstile = match tokio::task::spawn_blocking(move || crate::turnstile::obtain(profile)).await? {
             Ok(t) => t,
             Err(e) => {
-                *self.challenge_failed.lock().unwrap() = Some(std::time::Instant::now());
+                *self.challenge_failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                 return Err(e);
             }
         };
@@ -578,6 +591,185 @@ static CREDITS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 static GENIUS_NOISE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s*[(\[]\s*(?:from|feat\.?|ft\.?|featuring|with|prod\.?|produced by|official|lyrical|video|audio|remix|music video|visualizer|mv|hd|4k|hq|full song)[^)\]]*[)\]]|\s*\b(?:official\s+(?:music\s+)?(?:video|audio)|lyrical(?:\s+video)?|full\s+song|4k\s+video|hd\s+video|music\s+video)\b").unwrap()
 });
+
+/// Normalizes a song title and artist for fallback LRCLIB lookups by stripping
+/// featured-artist credits, packaging tags (`[Official Video]`, `(Lyrics)`),
+/// remaster/edition qualifiers (`- Remastered 2011`, `(Deluxe)`), and `- Topic`.
+pub fn normalized_lrclib_query(song: &str, artist: &str) -> (String, String) {
+    static LRCLIB_STRIP: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        vec![
+            Regex::new(r"(?i)\s*[(\[]\s*(?:feat|ft|featuring|with)\b[^)\]]*[)\]]").unwrap(),
+            Regex::new(r"(?i)\s+(?:feat|ft|featuring)\.?\s+.*$").unwrap(),
+            Regex::new(r"(?i)\s*[(\[]\s*(?:official\s*)?(?:music\s*)?(?:video|audio|visuali[sz]er|lyrics?\s*video|lyrics?|m/?v|hd|hq|4k|full\s*song)\s*[)\]]").unwrap(),
+            Regex::new(r"(?i)\s*[(\[]\s*official\s*[)\]]").unwrap(),
+            Regex::new(r"(?i)\s*[(\[]\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|deluxe|expanded|anniversary|special|bonus|radio|single|album|explicit|clean)(?:\s+(?:edition|version|ver\.?|mix|edit|\d{4}))*[^)\]]*[)\]]").unwrap(),
+            Regex::new(r"(?i)\s*[-–—]\s*(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?\s*$").unwrap(),
+            Regex::new(r"(?i)\s*[-–—]\s*(?:live|acoustic|radio\s+edit|single\s+version|mono|stereo)(?:\s+.*)?$").unwrap(),
+        ]
+    });
+    let mut title = song.trim().to_owned();
+    for r in LRCLIB_STRIP.iter() {
+        title = r.replace_all(&title, " ").into_owned();
+    }
+    let title = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches([',', '-', '–', '—'])
+        .trim()
+        .to_owned();
+    let title = if title.is_empty() { song.trim().to_owned() } else { title };
+    let artist = artist
+        .trim()
+        .strip_suffix(" - Topic")
+        .unwrap_or(artist.trim())
+        .trim()
+        .to_owned();
+    (title, artist)
+}
+
+/// Ordered, deduplicated `(title, artist)` query candidates for LRCLIB:
+/// exact trimmed pair first, then normalized fallback, then primary artist only.
+pub fn lrclib_query_variants(song: &str, artist: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::with_capacity(3);
+    let exact = (song.trim().to_owned(), artist.trim().to_owned());
+    if !exact.0.is_empty() {
+        out.push(exact.clone());
+    }
+    let norm = normalized_lrclib_query(song, artist);
+    if !norm.0.is_empty() && !out.iter().any(|q| q.0.eq_ignore_ascii_case(&norm.0) && q.1.eq_ignore_ascii_case(&norm.1)) {
+        out.push(norm.clone());
+    }
+    if let Some(primary) = norm
+        .1
+        .split([',', '&', '×'])
+        .next()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&norm.1))
+    {
+        let cand = (norm.0.clone(), primary.to_owned());
+        if !out.iter().any(|q| q.0.eq_ignore_ascii_case(&cand.0) && q.1.eq_ignore_ascii_case(&cand.1)) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+/// Maximum number of entries kept by [`DiskLyricsCache`].
+#[allow(dead_code)]
+pub const MAX_CACHE_ENTRIES: usize = 256;
+
+/// Bounded disk-backed LRU cache for serialized lyrics payloads.
+/// Uses atomic temp-file + rename writes and evicts least-recently-used entries
+/// whenever the entry count exceeds `max_entries`.
+#[allow(dead_code)]
+pub struct DiskLyricsCache {
+    dir: PathBuf,
+    max_entries: usize,
+    /// Maps sanitized entry key to a monotonically increasing access sequence.
+    index: HashMap<String, u64>,
+    seq: u64,
+}
+
+#[allow(dead_code)]
+impl DiskLyricsCache {
+    pub fn new(dir: PathBuf) -> Self {
+        Self::with_limit(dir, MAX_CACHE_ENTRIES)
+    }
+
+    pub fn with_limit(dir: PathBuf, max_entries: usize) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let index_path = dir.join("index.json");
+        let index: HashMap<String, u64> = std::fs::read_to_string(&index_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let seq = index.values().copied().max().unwrap_or(0);
+        Self { dir, max_entries: max_entries.max(1), index, seq }
+    }
+
+    fn sanitize_key(key: &str) -> String {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in key.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    }
+
+    fn entry_path(&self, skey: &str) -> PathBuf {
+        self.dir.join(format!("{skey}.cache"))
+    }
+
+    fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    fn persist_index(&self) {
+        if let Ok(json) = serde_json::to_vec(&self.index) {
+            let _ = Self::atomic_write(&self.dir.join("index.json"), &json);
+        }
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.index.len() > self.max_entries {
+            let Some(oldest_key) = self
+                .index
+                .iter()
+                .min_by_key(|(_, seq)| *seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.index.remove(&oldest_key);
+            let _ = std::fs::remove_file(self.entry_path(&oldest_key));
+        }
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<String> {
+        let skey = Self::sanitize_key(key);
+        if !self.index.contains_key(&skey) {
+            return None;
+        }
+        let path = self.entry_path(&skey);
+        let data = match std::fs::read_to_string(&path) {
+            Ok(d) => d,
+            Err(_) => {
+                self.index.remove(&skey);
+                self.persist_index();
+                return None;
+            }
+        };
+        self.seq = self.seq.saturating_add(1);
+        self.index.insert(skey, self.seq);
+        self.persist_index();
+        Some(data)
+    }
+
+    pub fn put(&mut self, key: &str, payload: &str) {
+        let skey = Self::sanitize_key(key);
+        let path = self.entry_path(&skey);
+        if Self::atomic_write(&path, payload.as_bytes()).is_ok() {
+            self.seq = self.seq.saturating_add(1);
+            self.index.insert(skey, self.seq);
+            self.evict_if_needed();
+            self.persist_index();
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+}
 
 /// The cleaned title and artist the outside providers are asked with.
 fn lyrics_search_terms(q: &Query<'_>) -> (String, String) {
@@ -785,10 +977,50 @@ impl Client {
         Ok(vec![])
     }
 
+    /// Direct LRCLIB fallback with exact-then-normalized title/artist queries.
+    async fn fetch_lrclib_fallback(&self, q: &Query<'_>) -> Vec<Lyrics> {
+        if q.song.trim().is_empty() {
+            return vec![];
+        }
+        let dur_ms = q.duration.unwrap_or(0).saturating_mul(1000).min(i32::MAX as u32) as i32;
+        for (title, artist) in lrclib_query_variants(q.song, q.artist) {
+            let mut params = vec![("track_name", title), ("artist_name", artist)];
+            if let Some(d) = q.duration.filter(|d| *d > 0) {
+                params.push(("duration", d.to_string()));
+            }
+            let Ok(resp) = self
+                .http
+                .get("https://lrclib.net/api/get")
+                .query(&params)
+                .header(reqwest::header::USER_AGENT, LRCRED_UA)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(v) = resp.json::<Value>().await else { continue };
+            if let Some(synced) = v["syncedLyrics"].as_str().filter(|s| !s.trim().is_empty())
+                && let Some(l) = Lyrics::new(Provider::LrclibSynced, parse_lrc(synced, dur_ms), None, lrc_songwriters(synced))
+            {
+                return vec![l];
+            }
+            if let Some(plain) = v["plainLyrics"].as_str().filter(|s| !s.trim().is_empty())
+                && let Some(l) = Lyrics::new(Provider::LrclibPlain, parse_plain(plain), None, vec![])
+            {
+                return vec![l];
+            }
+        }
+        vec![]
+    }
+
     /// A set that grew sources after `fetch` cached it (YouTube's own arrive after):
     /// swap it in, so replays keep them.
     pub fn replace_cached(&self, video_id: &str, set: std::sync::Arc<LyricsSet>) {
-        let mut recent = self.recent.lock().unwrap();
+        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = recent.iter_mut().find(|(id, _)| id == video_id) {
             slot.1 = set;
         }
@@ -1618,7 +1850,6 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
             continue;
         }
         let times: Vec<i32> = ls.iter().map(|(_, t)| lrc_time(t)).collect();
-        let (c, u) = (*times.iter().min().unwrap(), *times.iter().max().unwrap());
         let g = remove_ranges(a, &ls).trim().to_owned();
         // `[bg: …]` at the end of the line.
         let (main, bg) = match g.rfind("[bg:") {
@@ -1649,7 +1880,7 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
                 } else {
                     let d = lrc_time(seg);
                     if let (Some(p), Some(last)) = (prev, parts.last_mut()) {
-                        last.dur = d - p;
+                        last.dur = d.saturating_sub(p).max(0);
                     }
                     parts.push(Part { start: d, dur: 0, text: String::new(), bg: is_bg });
                     prev = Some(d);
@@ -1664,33 +1895,63 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
         if is_credit_line(&plain) {
             continue;
         }
-        lines.push(Line { start: c, dur: u - c, text: b.trim().to_owned(), parts, ..Default::default() });
+        let line_text = b.trim().to_owned();
+        let base_start = times.first().copied().unwrap_or(0);
+        // Multi-timestamp lines (`[00:12.00][00:45.00]Lyric`) emit one line per stamp,
+        // shifting word-level part timestamps relative to each occurrence.
+        for (idx, &t) in times.iter().enumerate() {
+            let line_parts = if parts.is_empty() {
+                Vec::new()
+            } else if idx == 0 || t == base_start {
+                parts.clone()
+            } else {
+                let delta = t.saturating_sub(base_start);
+                parts
+                    .iter()
+                    .map(|p| Part {
+                        start: p.start.saturating_add(delta),
+                        dur: p.dur,
+                        text: p.text.clone(),
+                        bg: p.bg,
+                    })
+                    .collect()
+            };
+            lines.push(Line {
+                start: t,
+                dur: 0,
+                text: line_text.clone(),
+                parts: line_parts,
+                ..Default::default()
+            });
+        }
     }
+    lines.sort_by_key(|l| l.start);
     let n = lines.len();
     for l in 0..n {
         if l + 1 < n {
             let next_start = lines[l + 1].start;
             let a = &mut lines[l];
             if a.dur == 0 {
-                a.dur = (next_start - a.start).max(0);
+                a.dur = next_start.saturating_sub(a.start).max(0);
             }
             if !a.parts.is_empty() {
                 let mut c = next_start;
                 for f in &a.parts {
                     c = c.max(f.start);
                 }
-                let last = a.parts.last_mut().unwrap();
-                last.dur = (next_start - last.start).max(0);
-                a.dur = (c - a.start).max(0);
+                if let Some(last) = a.parts.last_mut() {
+                    last.dur = next_start.saturating_sub(last.start).max(0);
+                }
+                a.dur = c.saturating_sub(a.start).max(0);
             }
         } else {
             let a = &mut lines[l];
-            let i = song_ms - a.start;
+            let i = song_ms.saturating_sub(a.start);
             if a.dur == 0 && i > 0 {
                 a.dur = i;
             }
             if let Some(last) = a.parts.last_mut() {
-                let u = song_ms - last.start;
+                let u = song_ms.saturating_sub(last.start);
                 if u > 0 {
                     last.dur = u;
                 }
@@ -1698,11 +1959,19 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
         }
     }
     if let Some(off) = meta.get("offset") {
-        let off = (off.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as i32;
+        let trimmed = off.trim();
+        // Standard LRC specifies `[offset:...]` as integer milliseconds (`[offset:+500]`,
+        // `[offset:-250]`), whereas Better Lyrics sometimes emits fractional seconds (`[offset:+0.5]`).
+        let off_ms: i32 = if trimmed.contains('.') {
+            let secs = trimmed.parse::<f64>().unwrap_or(0.0);
+            (secs * 1000.0).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+        } else {
+            trimmed.parse::<i64>().unwrap_or(0).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+        };
         for a in &mut lines {
-            a.start -= off;
+            a.start = a.start.saturating_sub(off_ms);
             for p in &mut a.parts {
-                p.start -= off;
+                p.start = p.start.saturating_sub(off_ms);
             }
         }
     }
@@ -2454,5 +2723,111 @@ mod tests {
 <tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.0" end="2.0">&lol2;</p></div></body></tt>"#;
         let t = parse_ttml(xxe, 0);
         assert!(t.lines.is_empty(), "DTD/XXE payload must be rejected");
+    }
+
+    #[test]
+    fn enhanced_lrc_three_digit_ms_timestamps() {
+        let l = parse_lrc(
+            "[00:01.250]<00:01.250>Starlight <00:01.755>glows <00:02.125>bright<00:02.625>\n[00:05.000]Next",
+            10_000,
+        );
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].start, 1250);
+        assert_eq!(l[0].text, "Starlight glows bright");
+        assert_eq!(l[0].parts.len(), 4);
+        assert_eq!(l[0].parts[0].start, 1250);
+        assert_eq!(l[0].parts[0].dur, 505);
+        assert_eq!(l[0].parts[1].start, 1755);
+        assert_eq!(l[0].parts[1].dur, 370);
+        assert_eq!(l[0].parts[2].start, 2125);
+        assert_eq!(l[0].parts[2].dur, 500);
+    }
+
+    #[test]
+    fn lrc_multi_timestamp_lines_emit_sorted_entries() {
+        let l = parse_lrc(
+            "[00:12.00][00:45.00]Some lyric\n[00:25.00]Middle line",
+            60_000,
+        );
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].start, 12_000);
+        assert_eq!(l[0].text, "Some lyric");
+        assert_eq!(l[0].dur, 13_000);
+        assert_eq!(l[1].start, 25_000);
+        assert_eq!(l[1].text, "Middle line");
+        assert_eq!(l[1].dur, 20_000);
+        assert_eq!(l[2].start, 45_000);
+        assert_eq!(l[2].text, "Some lyric");
+        assert_eq!(l[2].dur, 15_000);
+    }
+
+    #[test]
+    fn lrc_multi_timestamp_enhanced_shifts_parts() {
+        let l = parse_lrc(
+            "[00:10.00][00:30.00]<00:10.00>Hello <00:10.50>world<00:11.00>\n[00:40.00]End",
+            50_000,
+        );
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].start, 10_000);
+        assert_eq!(l[0].parts[0].start, 10_000);
+        assert_eq!(l[1].start, 30_000);
+        assert_eq!(l[1].parts[0].start, 30_000);
+        assert_eq!(l[1].parts[1].start, 30_500);
+    }
+
+    #[test]
+    fn lrc_offset_ms_positive_negative_and_saturating() {
+        let pos = parse_lrc("[offset:+500]\n[00:05.00]Hello\n[00:07.00]World", 10_000);
+        assert_eq!(pos[0].start, 4500);
+        assert_eq!(pos[1].start, 6500);
+
+        let neg = parse_lrc("[offset:-250]\n[00:05.00]Hello", 10_000);
+        assert_eq!(neg[0].start, 5250);
+
+        let sat = parse_lrc("[offset:9999999999999]\n[00:05.00]Hello", 10_000);
+        assert_eq!(sat[0].start, 5000i32.saturating_sub(i32::MAX));
+    }
+
+    #[test]
+    fn lrclib_normalized_fallback_queries() {
+        let (t, a) = normalized_lrclib_query(
+            "Starboy (feat. Daft Punk) [Official Video]",
+            "The Weeknd - Topic",
+        );
+        assert_eq!(t, "Starboy");
+        assert_eq!(a, "The Weeknd");
+
+        let (t2, a2) = normalized_lrclib_query(
+            "Time - Remastered 2011",
+            "Pink Floyd",
+        );
+        assert_eq!(t2, "Time");
+        assert_eq!(a2, "Pink Floyd");
+
+        let variants = lrclib_query_variants(
+            "Midnight City (feat. Someone) - 2019 Remaster [Lyrics]",
+            "M83, Guest",
+        );
+        assert_eq!(variants[0].0, "Midnight City (feat. Someone) - 2019 Remaster [Lyrics]");
+        assert_eq!(variants[1], ("Midnight City".to_owned(), "M83, Guest".to_owned()));
+        assert_eq!(variants[2], ("Midnight City".to_owned(), "M83".to_owned()));
+    }
+
+    #[test]
+    fn disk_lyrics_cache_lru_eviction() {
+        let dir = std::env::temp_dir().join(format!("bitchord_lru_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cache = DiskLyricsCache::with_limit(dir.clone(), 2);
+        cache.put("a", "alpha");
+        cache.put("b", "beta");
+        assert_eq!(cache.len(), 2);
+        // Touch "a" so "b" becomes least recently used.
+        assert_eq!(cache.get("a").as_deref(), Some("alpha"));
+        cache.put("c", "gamma");
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get("b"), None);
+        assert_eq!(cache.get("a").as_deref(), Some("alpha"));
+        assert_eq!(cache.get("c").as_deref(), Some("gamma"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

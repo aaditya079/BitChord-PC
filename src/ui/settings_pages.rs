@@ -1898,6 +1898,86 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             });
         }
         divider(ui);
+        let edge_desc = if crate::edge_overlay::wayland_blocked() {
+            "Per-monitor ambient edge lighting overlay. Note: Wayland unsupported for global overlay positioning."
+        } else {
+            "Lumn-style per-monitor screen-edge lighting synchronized with album art and live audio."
+        };
+        setting_row(ui, "Edge glow", Some(edge_desc), |ui| {
+            if toggle(ui, &mut app.edge_glow_on, "Edge glow").changed() {
+                app.sync_edge_overlay();
+            }
+        });
+        if app.edge_glow_on {
+            divider(ui);
+            setting_row(ui, "Edge glow mode", Some("Spectral traveling lobes, ambient wash, beat pulse, or static border."), |ui| {
+                let mut pick = None;
+                let btn = dropdown_button(ui, super::glow_mode_label(app.edge_glow_mode), 160.0, "Edge glow mode");
+                egui::Popup::menu(&btn).show(|ui| {
+                    ui.set_width(160.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for m in super::GLOW_MODES {
+                        if option_row(ui, super::glow_mode_label(m), m == app.edge_glow_mode).clicked() {
+                            pick = Some(m);
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+                if let Some(m) = pick {
+                    app.edge_glow_mode = m;
+                    app.sync_edge_overlay();
+                }
+            });
+            divider(ui);
+            setting_row(ui, "Auto album colors", Some("Derive edge glow colors automatically from the playing cover art."), |ui| {
+                if toggle(ui, &mut app.edge_auto_colors, "Auto album colors").changed() {
+                    app.sync_edge_overlay();
+                }
+            });
+        }
+        divider(ui);
+        setting_row(ui, "Cover style", Some("Stylised cover art treatment in Now Playing (halftone dots, LED matrix, ASCII, or cross-stitch)."), |ui| {
+            let mut pick = None;
+            let btn = dropdown_button(ui, app.cover_style.label(), 160.0, "Cover style");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(160.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for st in super::cover_style::CoverStyle::ALL {
+                    if option_row(ui, st.label(), st == app.cover_style).clicked() {
+                        pick = Some(st);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+            if let Some(st) = pick {
+                app.cover_style = st;
+            }
+        });
+        divider(ui);
+        setting_row(ui, "Lyric mode", Some("Classic scrolling karaoke lyrics or Constellation starfield layout in Now Playing."), |ui| {
+            let mut pick = None;
+            let btn = dropdown_button(ui, app.lyric_mode.label(), 160.0, "Lyric mode");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(160.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for m in super::LyricMode::ALL {
+                    if option_row(ui, m.label(), m == app.lyric_mode).clicked() {
+                        pick = Some(m);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+            if let Some(m) = pick {
+                app.lyric_mode = m;
+            }
+        });
+        divider(ui);
         setting_row(ui, "Animated covers", Some("Where Apple Music has a clip for a song or its album, the cover moves in Now playing and on the album page, looping while the music plays and holding still when it's paused. Finding them sends each song's title and artist to Apple Music, remembered on disk so each song asks once."), |ui| {
             if toggle(ui, &mut app.animated_covers, "Animated covers").changed() {
                 app.visual = theme::VisualPreset::Custom;

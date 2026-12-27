@@ -52,6 +52,11 @@ pub fn backends() -> wgpu::Backends {
     if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN }
 }
 
+/// Backend selection for the screen-edge overlay surface, aligned with [`backends`].
+pub fn overlay_backends() -> wgpu::Backends {
+    backends()
+}
+
 /// eframe's wgpu settings: only [`backends`], so "Vulkan" never quietly means DX12 or GL.
 /// And memory over speed (#154): wgpu's default sets aside big blocks of video memory up
 /// front, and eframe's keeps three window-sized images in flight. At a Retina window's

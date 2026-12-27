@@ -21,6 +21,7 @@ uniform float u_scale;
 uniform float u_saturation;
 uniform float u_dim;
 uniform vec2 u_resolution;
+uniform vec4 u_bands;
 IN vec2 v_uv;
 #if NEW_SHADER_INTERFACE
 out vec4 frag_color;
@@ -85,15 +86,17 @@ void main() {
   float n3 = snoise(uv * 0.9 + vec2(t * 1.2, -t) + vec2(100.0, 0.0));
   float n4 = snoise(uv * 0.9 + vec2(-t, t * 1.1) + vec2(0.0, 100.0));
   vec2 warp = vec2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
-  vec2 w = clamp(uv + warp * u_intensity, 0.0, 1.0);
+  float bass = clamp(u_bands.x, 0.0, 1.0);
+  float pulse = clamp(u_bands.w, 0.0, 1.0);
+  vec2 w = clamp(uv + warp * (u_intensity + bass * 0.04), 0.0, 1.0);
 
   vec3 color = mix(kawase(u_b, w), kawase(u_a, w), u_blend);
 
   vec2 c = v_uv - 0.5;
   color *= 1.0 - dot(c, c) * 0.3;
   float gray = dot(color, vec3(0.299, 0.587, 0.114));
-  color = mix(vec3(gray), color, u_saturation);
-  color *= u_dim;
+  color = mix(vec3(gray), color, u_saturation + pulse * 0.06);
+  color *= u_dim * (1.0 + pulse * 0.05);
   // Dither to hide banding in the smooth gradients.
   color += (hash(vec3(floor(v_uv * u_resolution), floor(u_time * 30.0))) - 0.5) / 255.0 * 1.5;
   FRAG = vec4(color, 1.0);
@@ -121,6 +124,7 @@ struct U {
   saturation: f32,
   dim: f32,
   resolution: vec2<f32>,
+  bands: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex_a: texture_2d<f32>;
@@ -198,15 +202,17 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let n3 = snoise(uv * 0.9 + vec2<f32>(t * 1.2, -t) + vec2<f32>(100.0, 0.0));
   let n4 = snoise(uv * 0.9 + vec2<f32>(-t, t * 1.1) + vec2<f32>(0.0, 100.0));
   let warp = vec2<f32>(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
-  let w = clamp(uv + warp * u.intensity, vec2<f32>(0.0), vec2<f32>(1.0));
+  let bass = clamp(u.bands.x, 0.0, 1.0);
+  let pulse = clamp(u.bands.w, 0.0, 1.0);
+  let w = clamp(uv + warp * (u.intensity + bass * 0.04), vec2<f32>(0.0), vec2<f32>(1.0));
 
   var color = mix(kawase(tex_b, w), kawase(tex_a, w), u.blend);
 
   let c = in.uv - 0.5;
   color = color * (1.0 - dot(c, c) * 0.3);
   let gray = dot(color, vec3<f32>(0.299, 0.587, 0.114));
-  color = mix(vec3<f32>(gray), color, u.saturation);
-  color = color * u.dim;
+  color = mix(vec3<f32>(gray), color, u.saturation + pulse * 0.06);
+  color = color * u.dim * (1.0 + pulse * 0.05);
   color = color + (hash(vec3<f32>(floor(in.uv * u.resolution), floor(u.time * 30.0))) - 0.5) / 255.0 * 1.5;
   return vec4<f32>(color, 1.0);
 }
@@ -231,11 +237,17 @@ struct Gl {
     /// Index of the texture holding the current art.
     cur: usize,
     /// Uniform locations, looked up once: u_a, u_b, u_blend, u_time, u_intensity,
-    /// u_scale, u_saturation, u_dim, u_resolution.
-    loc: [Option<glow::UniformLocation>; 9],
+    /// u_scale, u_saturation, u_dim, u_resolution, u_bands.
+    loc: [Option<glow::UniformLocation>; 10],
 }
 
-const UNIFORMS: [&str; 9] = ["u_a", "u_b", "u_blend", "u_time", "u_intensity", "u_scale", "u_saturation", "u_dim", "u_resolution"];
+const UNIFORMS: [&str; 10] = ["u_a", "u_b", "u_blend", "u_time", "u_intensity", "u_scale", "u_saturation", "u_dim", "u_resolution", "u_bands"];
+
+/// Current 3-band spectral snapshot + onset pulse packed for shader uniforms.
+pub fn bands_uniform() -> [f32; 4] {
+    let b = crate::audio::spectrum::bands();
+    [b.bass, b.mid, b.high, b.pulse]
+}
 
 /// The wgpu side, kept in egui-wgpu's callback resources.
 struct Wgpu {
@@ -261,7 +273,7 @@ impl Background {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("background"), source: wgpu::ShaderSource::Wgsl(WGSL.into()) });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("background uniforms"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -428,7 +440,7 @@ impl Background {
                 }
                 gl.use_program(Some(s.program));
                 gl.bind_vertex_array(Some(s.vao));
-                let [a, b, blend, time, intensity, scale, saturation, dim, resolution] = s.loc.each_ref();
+                let [a, b, blend, time, intensity, scale, saturation, dim, resolution, bands] = s.loc.each_ref();
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(s.tex[s.cur]));
                 gl.uniform_1_i32(a.as_ref(), 0);
@@ -444,6 +456,8 @@ impl Background {
                 gl.uniform_1_f32(dim.as_ref(), p.dim);
                 let vp = info.viewport_in_pixels();
                 gl.uniform_2_f32(resolution.as_ref(), vp.width_px as f32, vp.height_px as f32);
+                let [bass, mid, high, pulse] = bands_uniform();
+                gl.uniform_4_f32(bands.as_ref(), bass, mid, high, pulse);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
         });
@@ -486,7 +500,8 @@ impl eframe::egui_wgpu::CallbackTrait for WgpuPaint {
         }
         let p = &self.p;
         let px = self.rect.size() * screen.pixels_per_point;
-        let u = [p.blend, p.time, p.intensity, p.scale, p.saturation, p.dim, px.x, px.y];
+        let [bass, mid, high, pulse] = bands_uniform();
+        let u = [p.blend, p.time, p.intensity, p.scale, p.saturation, p.dim, px.x, px.y, bass, mid, high, pulse];
         queue.write_buffer(&s.uniforms, 0, &u.iter().flat_map(|f| f.to_ne_bytes()).collect::<Vec<u8>>());
         Vec::new()
     }

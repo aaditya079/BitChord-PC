@@ -6,6 +6,8 @@
 mod account;
 mod actions;
 mod collections;
+mod constellation;
+mod cover_style;
 mod desktop_lyrics;
 mod comments;
 mod dev;
@@ -80,6 +82,79 @@ pub struct SongSound {
 
 pub use playback::ShuffleMode;
 pub use queue::Repeat;
+
+/// Now-playing lyrics display mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LyricMode {
+    #[default]
+    Classic,
+    Constellation,
+}
+
+impl LyricMode {
+    pub const ALL: [Self; 2] = [Self::Classic, Self::Constellation];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Constellation => "constellation",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "constellation" => Self::Constellation,
+            _ => Self::Classic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Constellation => "Constellation",
+        }
+    }
+}
+
+pub(super) const GLOW_MODES: [crate::edge_overlay::GlowMode; 4] = [
+    crate::edge_overlay::GlowMode::Spectral,
+    crate::edge_overlay::GlowMode::Ambient,
+    crate::edge_overlay::GlowMode::Pulse,
+    crate::edge_overlay::GlowMode::Static,
+];
+
+pub(super) fn glow_mode_label(m: crate::edge_overlay::GlowMode) -> &'static str {
+    use crate::edge_overlay::GlowMode;
+    match m {
+        GlowMode::Spectral => "Spectral",
+        GlowMode::Ambient => "Ambient",
+        GlowMode::Pulse => "Pulse",
+        GlowMode::Static => "Static",
+    }
+}
+
+pub(super) fn glow_mode_key(m: crate::edge_overlay::GlowMode) -> &'static str {
+    use crate::edge_overlay::GlowMode;
+    match m {
+        GlowMode::Spectral => "spectral",
+        GlowMode::Ambient => "ambient",
+        GlowMode::Pulse => "pulse",
+        GlowMode::Static => "static",
+    }
+}
+
+pub(super) fn glow_mode_from_key(s: &str) -> crate::edge_overlay::GlowMode {
+    use crate::edge_overlay::GlowMode;
+    match s.trim().to_ascii_lowercase().as_str() {
+        "ambient" => GlowMode::Ambient,
+        "pulse" => GlowMode::Pulse,
+        "static" => GlowMode::Static,
+        _ => GlowMode::Spectral,
+    }
+}
+
+pub(super) const SYNC_OFFSET_MIN_MS: i32 = -10_000;
+pub(super) const SYNC_OFFSET_MAX_MS: i32 = 10_000;
 
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum Page {
@@ -968,6 +1043,18 @@ pub struct App {
     desktop_lyrics_locked: bool,
     /// Optional WLED UDP target (`host:port`) for live DRGB room sync.
     wled_addr: String,
+    /// Lumn-style screen-edge lighting overlay settings.
+    edge_glow_on: bool,
+    edge_glow_mode: crate::edge_overlay::GlowMode,
+    edge_auto_colors: bool,
+    /// Now-playing lyrics display mode (Classic karaoke vs Constellation starfield).
+    lyric_mode: LyricMode,
+    /// Stylised cover art treatment in Now Playing.
+    cover_style: cover_style::CoverStyle,
+    /// Global Bluetooth/device lyric sync offset in milliseconds (`-10_000..=10_000`).
+    lyric_sync_offset_ms: i32,
+    /// Non-persisted layout/animation state for Constellation lyrics.
+    constellation_state: constellation::ConstellationState,
     lyric_prefs: lyric_prefs::Prefs,
     lyric_view: karaoke::View,
     lyric_clock: lyric_prefs::Clock,
@@ -1632,6 +1719,16 @@ impl App {
                 crate::lighting::set_wled_addr(&addr);
                 addr
             },
+            edge_glow_on: get("edge_glow_on").is_some_and(|v| v == "1"),
+            edge_glow_mode: get("edge_glow_mode").map_or_else(Default::default, |v| glow_mode_from_key(&v)),
+            edge_auto_colors: get("edge_auto_colors").is_none_or(|v| v == "1"),
+            lyric_mode: get("lyric_mode").map_or_else(Default::default, |v| LyricMode::from_key(&v)),
+            cover_style: get("cover_style").map_or_else(Default::default, |v| cover_style::CoverStyle::from_key(&v)),
+            lyric_sync_offset_ms: get("lyric_sync_offset_ms")
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0)
+                .clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS),
+            constellation_state: constellation::ConstellationState::default(),
             lyric_prefs: lyric_prefs::Prefs::load(&get),
             lyric_view: Default::default(),
             lyric_clock: Default::default(),
@@ -2268,6 +2365,40 @@ impl App {
         }
     }
 
+    /// Push the current playback, accent colors, and overlay settings to `edge_overlay`.
+    pub(super) fn sync_edge_overlay(&self) {
+        let primary = if self.edge_auto_colors {
+            [
+                self.accent.r() as f32 / 255.0,
+                self.accent.g() as f32 / 255.0,
+                self.accent.b() as f32 / 255.0,
+            ]
+        } else {
+            [0.45, 0.55, 1.0]
+        };
+        let secondary = if self.edge_auto_colors {
+            let shifted = self.cover_colours().map(|a| a.accent).unwrap_or(self.accent);
+            let boost = theme::lerp_color(shifted, Color32::WHITE, 0.18);
+            [
+                boost.b() as f32 / 255.0,
+                boost.r() as f32 / 255.0,
+                boost.g() as f32 / 255.0,
+            ]
+        } else {
+            [0.85, 0.35, 0.75]
+        };
+        crate::edge_overlay::update(crate::edge_overlay::EdgeConfig {
+            enabled: self.edge_glow_on,
+            mode: self.edge_glow_mode,
+            auto_colors: self.edge_auto_colors,
+            primary,
+            secondary,
+            intensity: 0.85,
+            playing: self.playing(),
+            minimized: self.window_hidden,
+        });
+    }
+
     /// Apply a community theme preset safely without touching `win_glass_surface`
     /// or the Desktop Lyrics colorkey overlay.
     pub(super) fn apply_preset(&mut self, p: &crate::preset::CommunityPreset, ctx: Option<&egui::Context>) {
@@ -2445,6 +2576,7 @@ impl eframe::App for App {
             }
         }
         self.sync_discord(ctx);
+        self.sync_edge_overlay();
         self.sync_song_notification(ctx);
         self.sync_lastfm();
         self.sync_pano(ctx);
@@ -2949,6 +3081,12 @@ impl eframe::App for App {
         storage.set_string("desktop_lyrics", b(self.desktop_lyrics));
         storage.set_string("desktop_lyrics_locked", b(self.desktop_lyrics_locked));
         storage.set_string("wled_addr", self.wled_addr.clone());
+        storage.set_string("edge_glow_on", b(self.edge_glow_on));
+        storage.set_string("edge_glow_mode", glow_mode_key(self.edge_glow_mode).to_owned());
+        storage.set_string("edge_auto_colors", b(self.edge_auto_colors));
+        storage.set_string("lyric_mode", self.lyric_mode.key().to_owned());
+        storage.set_string("cover_style", self.cover_style.key().to_owned());
+        storage.set_string("lyric_sync_offset_ms", self.lyric_sync_offset_ms.clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS).to_string());
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);
@@ -2977,6 +3115,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        crate::edge_overlay::stop();
         self.settle_now();
         if let (Some(bg), Some(gl)) = (&self.bg, gl) {
             bg.destroy(gl);

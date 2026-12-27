@@ -317,6 +317,14 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
         named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
     };
+    let r = corner(ui, pos2(area.right() - 152.0, area.bottom() - 20.0), "quick-settings", "Quick settings");
+    let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
+    let qs_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+    ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(if qs_open { 0.22 } else { 0.09 + 0.07 * h }));
+    for dx in [-5.0, 0.0, 5.0] {
+        ui.painter().circle_filled(r.rect.center() + vec2(dx, 0.0), 1.7, if qs_open { accent } else { ink(h) });
+    }
+    quick_settings_popover(app, ui, &r);
     let r = corner(ui, pos2(area.right() - 108.0, area.bottom() - 20.0), "sing", "Sing (Karaoke mode)");
     let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
     let sing_on = app.audio.karaoke();
@@ -880,7 +888,27 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         widgets::soft_shadow(ui, art, radius.min(255.0), 60.0, cs.shadow.min(1.0));
     }
     let tint = Color32::from_gray((cs.brightness.clamp(0.1, 1.0) * 255.0) as u8);
-    if round {
+    let styled_url = track.thumbs.iter().max_by_key(|t| t.width).map(|t| t.url.as_str()).unwrap_or("");
+    let pulse = crate::audio::spectrum::bands().pulse;
+    let hover_pos = ui.input(|i| i.pointer.hover_pos()).filter(|p| art.contains(*p));
+    let styled_drawn = app.cover_style != super::cover_style::CoverStyle::Original
+        && super::cover_style::draw(ui, art, radius, app.cover_style, styled_url, &app.backend, pulse, hover_pos);
+    if styled_drawn {
+        if round && cs.shape == Shape::Record {
+            let p = ui.painter();
+            for i in 1..6 {
+                p.circle_stroke(art.center(), side / 2.0 * (0.42 + i as f32 * 0.1), egui::Stroke::new(1.0, theme::shade(0.18)));
+            }
+            p.circle_filled(art.center(), side * 0.09, theme::shade(0.35));
+            p.circle_filled(art.center(), side * 0.022, Color32::from_rgb(10, 10, 12));
+        }
+        if cs.brightness < 0.99 {
+            ui.painter().rect_filled(art, cr, theme::shade(1.0 - cs.brightness));
+        }
+        if app.playing() {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+        }
+    } else if round {
         // Reduce motion (Settings › Appearance) stops the spin, not the shape.
         if cs.shape == Shape::Record && app.playing() && !app.reduce_motion {
             let dt = ui.input(|i| i.stable_dt).min(0.1) as f64;
@@ -1327,7 +1355,34 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         None => app.audio.status.position_smooth().as_secs_f64() - app.audio.status.latency().as_secs_f64(),
     };
     let pos = app.lyric_clock.tick(pos, playing, now, app.audio.status.speed() as f64);
-    let t = pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word);
+    let t = pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word)
+        + app.lyric_sync_offset_ms as f64 / 1000.0;
+    if app.lyric_mode == super::LyricMode::Constellation {
+        let pos_ms = (t * 1000.0).round() as i32;
+        let pulse = crate::audio::spectrum::bands().pulse;
+        let font_choice = theme::font_choice();
+        if let Some(seek_ms) = super::constellation::draw(
+            ui,
+            rect,
+            &mut app.constellation_state,
+            &lyrics.lines,
+            pos_ms,
+            accent,
+            app.lyric_prefs.text_scale,
+            &font_choice,
+            pulse,
+        ) {
+            app.actions.push(Action::Seek((seek_ms as f32 / 1000.0).max(0.0)));
+        }
+        if playing {
+            if app.lyrics_full_rate {
+                ui.ctx().request_repaint();
+            } else {
+                super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+            }
+        }
+        return;
+    }
     let (roman, trans) = decorations(
         app.show_roman,
         app.show_trans,
@@ -2115,4 +2170,159 @@ fn mini_text(ui: &mut Ui, text: &str, on: bool, tip: &str) -> egui::Response {
 
 fn lang_name(code: &str) -> &str {
     super::lyric_prefs::LANGUAGES.iter().find(|(c, _)| *c == code).map_or(code, |(_, n)| n)
+}
+
+/// Compact `•••` quick-settings popover anchored to the Now Playing bottom-right button.
+fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
+    egui::Popup::menu(resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(276.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            ui.add_space(4.0);
+
+            menu_caption(ui, "EDGE GLOW");
+            let mut glow_on = app.edge_glow_on;
+            switch_row(ui, "Edge glow", &mut glow_on);
+            if glow_on != app.edge_glow_on {
+                app.edge_glow_on = glow_on;
+                app.sync_edge_overlay();
+            }
+            if crate::edge_overlay::wayland_blocked() {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new("Wayland unsupported for screen-edge overlay")
+                            .font(theme::regular(11.0))
+                            .color(theme::text_faint()),
+                    );
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for m in super::GLOW_MODES {
+                    let on = app.edge_glow_mode == m;
+                    if mini_text(ui, super::glow_mode_label(m), on, "Edge glow mode").clicked() {
+                        app.edge_glow_mode = m;
+                        app.sync_edge_overlay();
+                    }
+                }
+            });
+            let mut auto_col = app.edge_auto_colors;
+            switch_row(ui, "Auto album colors", &mut auto_col);
+            if auto_col != app.edge_auto_colors {
+                app.edge_auto_colors = auto_col;
+                app.sync_edge_overlay();
+            }
+
+            menu_divider(ui);
+            menu_caption(ui, "LYRICS");
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for m in super::LyricMode::ALL {
+                    let on = app.lyric_mode == m;
+                    if mini_text(ui, m.label(), on, "Lyric mode").clicked() {
+                        app.lyric_mode = m;
+                    }
+                }
+            });
+
+            // Sync offset: -0.2s / reset / +0.2s Bluetooth nudge.
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            ui.painter().text(
+                pos2(row.left() + 12.0, row.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Sync offset",
+                theme::regular(13.0),
+                theme::text(),
+            );
+            let mut sub = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(row.shrink2(vec2(8.0, 0.0)))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            sub.spacing_mut().item_spacing.x = 2.0;
+            if mini_text(&mut sub, "+0.2s", false, "Shift lyrics later (+200 ms)").clicked() {
+                app.lyric_sync_offset_ms = (app.lyric_sync_offset_ms + 200).clamp(super::SYNC_OFFSET_MIN_MS, super::SYNC_OFFSET_MAX_MS);
+            }
+            let off_s = app.lyric_sync_offset_ms as f32 / 1000.0;
+            let off_label = if app.lyric_sync_offset_ms == 0 {
+                "0.0s".to_owned()
+            } else {
+                format!("{off_s:+.1}s")
+            };
+            if mini_text(&mut sub, &off_label, app.lyric_sync_offset_ms != 0, "Click to reset sync offset").clicked() {
+                app.lyric_sync_offset_ms = 0;
+            }
+            if mini_text(&mut sub, "-0.2s", false, "Shift lyrics earlier (−200 ms)").clicked() {
+                app.lyric_sync_offset_ms = (app.lyric_sync_offset_ms - 200).clamp(super::SYNC_OFFSET_MIN_MS, super::SYNC_OFFSET_MAX_MS);
+            }
+
+            // Text size compact stepper.
+            let (min_s, max_s, step_s) = super::lyric_prefs::TEXT_SCALE;
+            let (srow, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            ui.painter().text(
+                pos2(srow.left() + 12.0, srow.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Text size",
+                theme::regular(13.0),
+                theme::text(),
+            );
+            let mut ssub = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(srow.shrink2(vec2(8.0, 0.0)))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            ssub.spacing_mut().item_spacing.x = 2.0;
+            let v = &mut app.lyric_prefs.text_scale;
+            if mini_text(&mut ssub, "+", false, "Larger lyrics").clicked() && *v < max_s - 0.01 {
+                *v = ((*v + step_s) * 10.0).round() / 10.0;
+            }
+            mini_text(&mut ssub, &format!("{:.0}%", *v * 100.0), false, "Lyric text scale");
+            if mini_text(&mut ssub, "−", false, "Smaller lyrics").clicked() && *v > min_s + 0.01 {
+                *v = ((*v - step_s) * 10.0).round() / 10.0;
+            }
+
+            // Compact font preset cycle.
+            let (frow, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            ui.painter().text(
+                pos2(frow.left() + 12.0, frow.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Font",
+                theme::regular(13.0),
+                theme::text(),
+            );
+            let mut fsub = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(frow.shrink2(vec2(8.0, 0.0)))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            let cur_font = theme::font_choice();
+            let font_label = if cur_font.is_empty() { "Theme" } else { cur_font.as_str() };
+            if mini_text(&mut fsub, font_label, false, "Click to cycle bundled font").clicked() {
+                let mut choices = Vec::with_capacity(theme::BUNDLED_FONTS.len() + 1);
+                choices.push("");
+                choices.extend_from_slice(theme::BUNDLED_FONTS);
+                let idx = choices.iter().position(|f| f.eq_ignore_ascii_case(&cur_font)).unwrap_or(0);
+                let next = choices[(idx + 1) % choices.len()];
+                theme::set_font_choice(next);
+                app.chrome_applied = None;
+            }
+
+            menu_divider(ui);
+            menu_caption(ui, "COVER STYLE");
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for st in super::cover_style::CoverStyle::ALL {
+                    let on = app.cover_style == st;
+                    if mini_text(ui, st.label(), on, "Styled cover art").clicked() {
+                        app.cover_style = st;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        });
 }

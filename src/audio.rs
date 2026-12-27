@@ -606,7 +606,7 @@ impl<S: rodio::Source> Iterator for Meter<S> {
             }
         }
         s = self.crossfeed.process(s, self.status.crossfeed.load(Ordering::Relaxed));
-        if self.seen_out == 0 && self.status.spectrum_active.load(Ordering::Relaxed) {
+        if self.seen_out == 0 && (self.status.spectrum_active.load(Ordering::Relaxed) || spectrum::bands_active()) {
             self.spectrum.push_sample(s);
         }
         self.acc += s * s;
@@ -618,6 +618,7 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                     self.status.spectrum_active.store(false, Ordering::Relaxed);
                 }
             }
+            spectrum::tick_bands_ttl();
             let rms = (self.acc / 2048.0).sqrt();
             // Fast attack, slow release, like a VU meter.
             let k = if rms > self.smooth { 0.6 } else { 0.08 };

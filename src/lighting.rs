@@ -185,12 +185,21 @@ pub fn sync_ambient_rgb(c: egui::Color32) {
     dispatch_rgb(boost_color(c));
 }
 
+/// Combines the real-time 3-band DSP snapshot (`bass` + `pulse`) with a fallback scalar level.
+pub fn beat_energy_from_bands(bands: crate::audio::spectrum::Bands, fallback_level: f32) -> f32 {
+    let dsp = (bands.bass * 0.65 + bands.pulse * 0.55).clamp(0.0, 1.0);
+    dsp.max(fallback_level.clamp(0.0, 1.0))
+}
+
 /// Dispatches beat-modulated hardware RGB when both ambient and beat-reactive modes are enabled.
+///
+/// Preserves the 250 ms minimum ACPI write throttle and deduplication inside `dispatch_rgb`.
 pub fn sync_music_rgb(c: egui::Color32, level: f32) {
     if !is_experimental_lighting_enabled() || !is_beat_reactive_enabled() {
         return;
     }
-    dispatch_rgb(modulate_beat_rgb(boost_color(c), level));
+    let energy = beat_energy_from_bands(crate::audio::spectrum::bands(), level);
+    dispatch_rgb(modulate_beat_rgb(boost_color(c), energy));
 }
 
 fn dispatch_rgb((r, g, b): (u8, u8, u8)) {
@@ -759,6 +768,16 @@ mod tests {
         let peak = modulate_beat_rgb((200, 100, 50), 1.0);
         assert_eq!(quiet, (60, 30, 15));
         assert_eq!(peak, (200, 100, 50));
+    }
+
+    #[test]
+    fn test_beat_energy_from_bands() {
+        let silent = crate::audio::spectrum::Bands::default();
+        assert!((beat_energy_from_bands(silent, 0.3) - 0.3).abs() < 1e-6);
+
+        let kick = crate::audio::spectrum::Bands { bass: 0.8, mid: 0.2, high: 0.1, pulse: 0.6 };
+        let e = beat_energy_from_bands(kick, 0.2);
+        assert!((e - 0.85).abs() < 1e-5, "expected 0.8*0.65 + 0.6*0.55 = 0.85, got {e}");
     }
 
     #[test]

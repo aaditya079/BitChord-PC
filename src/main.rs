@@ -22,6 +22,7 @@ mod discord_artwork;
 mod discord_link;
 mod dash;
 mod downloads;
+mod edge_overlay;
 mod hires;
 mod hook;
 mod hotkeys;
