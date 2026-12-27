@@ -41,6 +41,7 @@ pub struct StoreState {
     pub busy_slug: Option<String>,
     pub status: Option<String>,
     pub loaded_once: bool,
+    pub expanded: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -56,6 +57,7 @@ impl Default for StoreState {
             busy_slug: None,
             status: None,
             loaded_once: false,
+            expanded: false,
             tx,
             rx,
         }
@@ -365,8 +367,22 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
     let cards = app.theme_store.cards.clone();
 
     settings_section(ui, "Community themes", None, Some(CREDIT_NOTE), |ui| {
+        let count = cards.len();
+        let expanded = app.theme_store.expanded;
+        let toggle_label = if expanded {
+            if count > 0 { format!("▴ Hide themes ({count})") } else { "▴ Hide themes".to_owned() }
+        } else if !installed.is_empty() {
+            format!("▾ Browse themes ({count}, {} installed)", installed.len())
+        } else if count > 0 {
+            format!("▾ Browse themes ({count})")
+        } else {
+            "▾ Browse themes".to_owned()
+        };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            if pill(ui, &toggle_label, None, expanded).clicked() {
+                app.theme_store.expanded = !expanded;
+            }
             if ui.add_enabled_ui(!loading, |ui| pill(ui, if loading { "Refreshing…" } else { "Refresh" }, None, false)).inner.clicked() {
                 do_refresh = true;
             }
@@ -380,6 +396,10 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
                 do_reset = true;
             }
         });
+
+        if !app.theme_store.expanded {
+            return;
+        }
 
         if let Some(msg) = status {
             ui.add_space(10.0);
