@@ -787,7 +787,20 @@ fn overrides_slot() -> &'static Mutex<MonitorOverrides> {
 
 /// Update per-monitor enable/disable list and brightness gain multipliers.
 pub fn set_monitor_overrides(disabled: Vec<String>, gains: std::collections::HashMap<String, f32>) {
-    *overrides_slot().lock().unwrap_or_else(|e| e.into_inner()) = MonitorOverrides { disabled, gains };
+    let changed = {
+        let mut slot = overrides_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let diff = slot.disabled != disabled || slot.gains != gains;
+        if diff {
+            *slot = MonitorOverrides { disabled, gains };
+        }
+        diff
+    };
+    #[cfg(windows)]
+    if changed && RUNNING.load(Ordering::Relaxed) {
+        windows_impl::wake();
+    }
+    #[cfg(not(windows))]
+    let _ = changed;
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

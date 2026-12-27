@@ -441,18 +441,21 @@ fn draw_codestyle(
 ) {
     painter.rect_filled(rect, cr, Color32::from_rgb(10, 12, 14));
     let n = grid.size;
-    let cw = rect.width() / n as f32;
-    let ch = rect.height() / n as f32;
+    let cw_raw = rect.width() / n as f32;
+    let step = if cw_raw < 8.5 { 2 } else { 1 };
+    let vis = n.div_ceil(step);
+    let cw = rect.width() / vis as f32;
+    let ch = rect.height() / vis as f32;
     // Fixed discrete font size derived strictly from geometry (never animated).
-    let font_size = (cw.min(ch) * 1.15).round().clamp(7.0, 20.0);
+    let font_size = (cw.min(ch) * 1.12).round().clamp(7.0, 20.0);
     let font = FontId::monospace(font_size);
     let reach = rect.width() * 0.30;
     let mut buf = [0u8; 4];
 
-    for y in 0..n {
-        let cy = rect.top() + (y as f32 + 0.5) * ch;
-        for x in 0..n {
-            let cx = rect.left() + (x as f32 + 0.5) * cw;
+    for (vy, y) in (0..n).step_by(step).enumerate() {
+        let cy = rect.top() + (vy as f32 + 0.5) * ch;
+        for (vx, x) in (0..n).step_by(step).enumerate() {
+            let cx = rect.left() + (vx as f32 + 0.5) * cw;
             let c = pos2(cx, cy);
             if !inside_rounded_rect(c, rect, radius) {
                 continue;

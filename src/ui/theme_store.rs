@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use egui::{RichText, Ui, vec2};
 
 use super::App;
-use super::settings_pages::{divider, setting_row, settings_section};
+use super::settings_pages::{divider, setting_row_wide, settings_section};
 use super::widgets::pill;
 use crate::preset::{self, CommunityPreset};
 use crate::theme;
@@ -409,7 +409,7 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
                 } else {
                     format!("by {}", p.creators.join(", "))
                 };
-                setting_row(ui, &p.name, Some(&credit), |ui| {
+                setting_row_wide(ui, &p.name, Some(&credit), 320.0, |ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
                     if let Some(v) = upd {
                         let lbl = if is_busy { "Updating…".to_owned() } else { format!("Update (v{})", v.version) };
@@ -454,7 +454,7 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
                 } else {
                     format!("by {} · {} downloads", c.owner, format_downloads(c.downloads))
                 };
-                setting_row(ui, &c.name, Some(&desc), |ui| {
+                setting_row_wide(ui, &c.name, Some(&desc), 300.0, |ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
                     if is_active {
                         if let Some(v) = upd {

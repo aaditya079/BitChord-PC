@@ -329,19 +329,25 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
             let mut show_paste = ui.data(|d| d.get_temp::<bool>(show_paste_id).unwrap_or(false));
             let mut open_browser = false;
             let mut import_file = false;
-            setting_row(
-                ui,
-                "Sign in via default browser",
-                Some("Use Chrome, Edge, or Firefox if Google blocks the embedded sign-in window or if you use passkeys. Cookies are saved encrypted in your OS credential store."),
-                |ui| {
-                    open_browser = pill(ui, "Open browser", None, false).clicked();
-                    import_file = pill(ui, "Import cookies.txt…", None, false).clicked();
-                    if pill(ui, if show_paste { "Hide paste" } else { "Paste cookies" }, None, false).clicked() {
-                        show_paste = !show_paste;
-                        ui.data_mut(|d| d.insert_temp(show_paste_id, show_paste));
-                    }
-                },
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Sign in via default browser").font(theme::semibold(14.5)).color(theme::text()));
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("Use Chrome, Edge, or Firefox if Google blocks the embedded sign-in window or if you use passkeys. Cookies are saved encrypted in your OS credential store.")
+                    .font(theme::regular(12.5))
+                    .color(theme::text_dim()),
             );
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                open_browser = pill(ui, "Open browser", None, false).clicked();
+                import_file = pill(ui, "Import cookies.txt…", None, false).clicked();
+                if pill(ui, if show_paste { "Hide paste" } else { "Paste cookies" }, None, false).clicked() {
+                    show_paste = !show_paste;
+                    ui.data_mut(|d| d.insert_temp(show_paste_id, show_paste));
+                }
+            });
+            ui.add_space(10.0);
             if open_browser {
                 ui.ctx().open_url(egui::OpenUrl::new_tab("https://music.youtube.com/"));
             }
@@ -741,7 +747,7 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
                 Some(title) => format!("Remember the current speed & EQ settings for “{title}” (Aeri #1247)."),
                 None => "Play a song to remember custom speed & EQ settings for it (Aeri #1247).".to_owned(),
             };
-            setting_row(ui, "Per-song speed & EQ", Some(&song_desc), |ui| {
+            setting_row_wide(ui, "Per-song speed & EQ", Some(&song_desc), 240.0, |ui| {
                 ui.add_enabled_ui(cur_id.is_some(), |ui| {
                     if has_saved && pill(ui, "Forget", None, false).clicked() {
                         app.forget_current_song_sound();
@@ -1485,7 +1491,7 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
         let mut check = false;
         let mut view_notes = false;
         let update_ready = matches!(app.updater.as_ref().map(|u| u.state()), Some(State::Ready { .. }));
-        setting_row(ui, "Check now", Some(&status), |ui| {
+        setting_row_wide(ui, "Check now", Some(&status), 340.0, |ui| {
             ui.add_enabled_ui(super::updatable(), |ui| {
                 check = pill(ui, "Check for updates", None, false).clicked();
             });
@@ -1968,7 +1974,11 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
             if filter_show(ui, "Mood presets Built-in Bezel palettes plus your saved custom presets.") {
-                setting_row_shown(ui, "Mood presets", Some("Built-in Bezel palettes plus your saved custom presets."), 0.0, |_| {});
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Mood presets").font(theme::semibold(14.5)).color(theme::text()));
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("Built-in Bezel palettes plus your saved custom presets.").font(theme::regular(12.5)).color(theme::text_dim()));
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     for p in crate::edge_overlay::MOOD_PRESETS {
@@ -1976,7 +1986,18 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                             && app.edge_primary_hex.eq_ignore_ascii_case(p.primary_hex)
                             && app.edge_secondary_hex.eq_ignore_ascii_case(p.secondary_hex)
                             && app.edge_two_color == p.two_color;
-                        if ui.selectable_label(active, p.name).clicked() {
+                        let p_rgb = crate::edge_overlay::hex_to_rgb(p.primary_hex).unwrap_or([1.0, 1.0, 1.0]);
+                        let dot = Color32::from_rgb((p_rgb[0] * 255.0) as u8, (p_rgb[1] * 255.0) as u8, (p_rgb[2] * 255.0) as u8);
+                        let fill = if active { theme::with_alpha(app.accent, 0.22) } else { theme::surface_fill() };
+                        let stroke = if active { egui::Stroke::new(1.0, app.accent) } else { theme::glass_stroke() };
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append("● ", 0.0, egui::text::TextFormat { font_id: theme::semibold(12.0), color: dot, ..Default::default() });
+                        job.append(p.name, 0.0, egui::text::TextFormat { font_id: theme::semibold(12.5), color: if active { theme::text() } else { theme::text_dim() }, ..Default::default() });
+                        let btn = egui::Button::new(job)
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(999.0);
+                        if ui.add(btn).on_hover_text(p.primary_hex).clicked() {
                             app.edge_auto_colors = false;
                             app.edge_primary_hex = p.primary_hex.to_owned();
                             app.edge_secondary_hex = p.secondary_hex.to_owned();
@@ -1990,16 +2011,29 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                             && app.edge_primary_hex.eq_ignore_ascii_case(&cp.primary_hex)
                             && app.edge_secondary_hex.eq_ignore_ascii_case(&cp.secondary_hex)
                             && app.edge_two_color == cp.two_color;
-                        if ui.selectable_label(active, &cp.name).clicked() {
-                            app.edge_auto_colors = false;
-                            app.edge_primary_hex = cp.primary_hex.clone();
-                            app.edge_secondary_hex = cp.secondary_hex.clone();
-                            app.edge_two_color = cp.two_color;
-                            app.sync_edge_overlay();
-                        }
-                        if ui.small_button("×").on_hover_text("Delete custom preset").clicked() {
-                            remove_id = Some(cp.id.clone());
-                        }
+                        let fill = if active { theme::with_alpha(app.accent, 0.22) } else { theme::surface_fill() };
+                        let stroke = if active { egui::Stroke::new(1.0, app.accent) } else { theme::glass_stroke() };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(&cp.name)
+                                    .font(theme::semibold(12.5))
+                                    .color(if active { theme::text() } else { theme::text_dim() }),
+                            )
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(999.0);
+                            if ui.add(btn).clicked() {
+                                app.edge_auto_colors = false;
+                                app.edge_primary_hex = cp.primary_hex.clone();
+                                app.edge_secondary_hex = cp.secondary_hex.clone();
+                                app.edge_two_color = cp.two_color;
+                                app.sync_edge_overlay();
+                            }
+                            if ui.small_button("×").on_hover_text("Delete custom preset").clicked() {
+                                remove_id = Some(cp.id.clone());
+                            }
+                        });
                     }
                     if let Some(id) = remove_id {
                         app.edge_custom_presets.retain(|p| p.id != id);
@@ -2009,7 +2043,11 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
             if !app.edge_auto_colors && filter_show(ui, "Colors & save preset Pick primary/secondary colors or save the current palette as a preset.") {
                 divider(ui);
-                setting_row_shown(ui, "Colors & save preset", Some("Pick primary/secondary colors or save the current palette as a preset."), 0.0, |_| {});
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Colors & save preset").font(theme::semibold(14.5)).color(theme::text()));
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("Pick primary/secondary colors or save the current palette as a preset.").font(theme::regular(12.5)).color(theme::text_dim()));
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     let mut p_rgb = crate::edge_overlay::hex_to_rgb(&app.edge_primary_hex).unwrap_or([0.96, 0.88, 0.72]);
@@ -2056,13 +2094,32 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 ui.add_space(12.0);
             }
             divider(ui);
-            setting_row_wide(ui, "Active edges", Some("Choose which screen edges emit Bezel lighting."), 270.0, |ui| {
-                // Right-to-left order so buttons read left-to-right as Top · Right · Bottom · Left.
+            setting_row_wide(ui, "Active edges", Some("Choose which screen edges emit Bezel lighting."), 280.0, |ui| {
+                // Right-to-left order so pills read left-to-right as Top · Right · Bottom · Left.
                 let mut changed = false;
-                changed |= ui.toggle_value(&mut app.edge_edges.left, "Left").changed();
-                changed |= ui.toggle_value(&mut app.edge_edges.bottom, "Bottom").changed();
-                changed |= ui.toggle_value(&mut app.edge_edges.right, "Right").changed();
-                changed |= ui.toggle_value(&mut app.edge_edges.top, "Top").changed();
+                for (flag, label) in [
+                    (&mut app.edge_edges.left, "Left"),
+                    (&mut app.edge_edges.bottom, "Bottom"),
+                    (&mut app.edge_edges.right, "Right"),
+                    (&mut app.edge_edges.top, "Top"),
+                ] {
+                    let on = *flag;
+                    let fill = if on { theme::with_alpha(app.accent, 0.24) } else { theme::surface_fill() };
+                    let stroke = if on { egui::Stroke::new(1.0, app.accent) } else { theme::glass_stroke() };
+                    let btn = egui::Button::new(
+                        egui::RichText::new(label)
+                            .font(theme::semibold(12.5))
+                            .color(if on { theme::text() } else { theme::text_dim() }),
+                    )
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(999.0);
+                    if ui.add(btn).clicked() {
+                        *flag = !*flag;
+                        changed = true;
+                    }
+                    ui.add_space(4.0);
+                }
                 if changed {
                     app.sync_edge_overlay();
                 }
@@ -2112,7 +2169,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 for mon in monitors {
                     let mut enabled = !app.edge_disabled_monitors.contains(&mon.id);
                     let desc = format!("{} × {}", mon.width, mon.height);
-                    setting_row_wide(ui, &mon.name, Some(&desc), 250.0, |ui| {
+                    setting_row_wide(ui, &mon.name, Some(&desc), 280.0, |ui| {
                         if toggle(ui, &mut enabled, &mon.name).changed() {
                             if enabled {
                                 app.edge_disabled_monitors.retain(|d| d != &mon.id);
@@ -2153,7 +2210,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Lyric mode", Some("Classic scrolling karaoke lyrics or Constellation starfield layout in Now Playing."), |ui| {
+        setting_row(ui, "Lyric mode", Some("Classic scrolling karaoke, Constellation starfield, Typewriter, Subtitle, or Plain text in Now Playing."), |ui| {
             let mut pick = None;
             let btn = dropdown_button(ui, app.lyric_mode.label(), 160.0, "Lyric mode");
             egui::Popup::menu(&btn).show(|ui| {
@@ -2171,6 +2228,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             if let Some(m) = pick {
                 app.lyric_mode = m;
             }
+        });
+        divider(ui);
+        setting_row(ui, "High contrast lyrics", Some("Pure-black background behind lyrics in Now Playing for maximum legibility."), |ui| {
+            toggle(ui, &mut app.high_contrast_lyrics, "High contrast lyrics");
         });
         divider(ui);
         setting_row(ui, "Animated covers", Some("Where Apple Music has a clip for a song or its album, the cover moves in Now playing and on the album page, looping while the music plays and holding still when it's paused. Finding them sends each song's title and artist to Apple Music, remembered on disk so each song asks once."), |ui| {
@@ -2456,7 +2517,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             None => "Scrobble to Last.fm (built-in key suspended; use a custom key or ListenBrainz).".to_owned(),
         };
         let (mut lf_connect, mut lf_disconnect) = (false, false);
-        setting_row(ui, "Last.fm", Some(&desc), |ui| {
+        setting_row_wide(ui, "Last.fm", Some(&desc), 240.0, |ui| {
             if app.lastfm_user.is_some() {
                 lf_disconnect = pill(ui, "Disconnect", None, false).clicked();
             } else if busy {
@@ -2508,7 +2569,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             } else {
                 "Free Last.fm workaround: reads BitChord's system media controls (SMTC) with no Last.fm API key required."
             };
-            setting_row(ui, "Pano Scrobbler (Free Last.fm)", Some(pano_desc), |ui| {
+            setting_row_wide(ui, "Pano Scrobbler (Free Last.fm)", Some(pano_desc), 240.0, |ui| {
                 if pano_busy {
                     ui.spinner();
                 } else {
@@ -2530,7 +2591,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             None => "Scrobble what you play to open-source ListenBrainz using your user token.".to_owned(),
         };
         let (mut lb_connect, mut lb_disconnect) = (false, false);
-        setting_row(ui, "ListenBrainz", Some(&lb_desc), |ui| {
+        setting_row_wide(ui, "ListenBrainz", Some(&lb_desc), 290.0, |ui| {
             if app.listenbrainz_user.is_some() {
                 lb_disconnect = pill(ui, "Disconnect", None, false).clicked();
             } else if lb_busy {
