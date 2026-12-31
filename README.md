@@ -37,18 +37,18 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/readme/screenshot-1.jpg" alt="Full player with artwork, lyrics and controls"></td>
-    <td width="50%"><img src="docs/readme/screenshot-2.jpg" alt="Browse view with shelves and playback controls"></td>
+    <td width="50%"><img src="docs/readme/screenshot-2.jpg" alt="Home view with Pick back up carousel, Recently played shelves, and floating player bar"></td>
+    <td width="50%"><img src="docs/readme/screenshot-3.jpg" alt="New view with New releases, Charts, and live ambient background"></td>
   </tr>
   <tr>
-    <td align="center"><b>Player</b> — artwork, lyrics, queue and playback in one view</td>
-    <td align="center"><b>Browse</b> — your music, shelves and navigation</td>
+    <td align="center"><b>Home</b> — Pick back up carousel, shelves, floating player bar &amp; live lyric pill</td>
+    <td align="center"><b>New &amp; Charts</b> — new releases, charts &amp; dynamic ambient glow</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/readme/screenshot-3.jpg" alt="BitChord interface and playback" width="100%"></td>
+    <td colspan="2"><img src="docs/readme/screenshot-1.jpg" alt="Full Now Playing view with artwork, synced lyrics, spectrum visualizer and controls" width="100%"></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><b>Desktop experience</b> — native UI, fast playback, and quality controls</td>
+    <td colspan="2" align="center"><b>Now Playing</b> — full artwork backdrop, synced lyrics, live spectrum &amp; playback controls</td>
   </tr>
 </table>
 
