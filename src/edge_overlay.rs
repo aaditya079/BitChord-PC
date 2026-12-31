@@ -225,9 +225,11 @@ impl Default for EdgeConfig {
 }
 
 /// Shared monotonic epoch so every monitor samples the exact same `u_time`.
+#[cfg_attr(not(windows), allow(dead_code))]
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
 /// Elapsed seconds since the shared overlay epoch.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn shared_time() -> f32 {
     EPOCH.get_or_init(Instant::now).elapsed().as_secs_f32()
 }
@@ -237,6 +239,7 @@ pub fn shared_time() -> f32 {
 /// Redrawing pauses when disabled, minimized, or in [`GlowMode::Static`] (unless a
 /// synthetic test beat is playing). Ambient/Cyclic/Breathe modes animate gently even
 /// when paused; music-reactive modes animate while playing or during a test beat.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn should_redraw(cfg: EdgeConfig) -> bool {
     if !cfg.enabled || cfg.minimized {
         return false;
@@ -698,6 +701,7 @@ pub fn oklch_to_oklab(lch: [f32; 3]) -> [f32; 3] {
 }
 
 /// Shortest-arc perceptual color interpolation in OKLCH between two sRGB colors.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn lerp_oklch(srgb_a: [f32; 3], srgb_b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     let la = oklab_to_oklch(linear_to_oklab(srgb_a.map(srgb_to_linear)));
