@@ -579,6 +579,9 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         ui.add_space(40.0);
         ui.label(RichText::new("Nothing here yet").color(theme::text_dim()));
     }
+    let show_shelf = |title: &str, hidden: &[String]| !hidden.iter().any(|h| h.eq_ignore_ascii_case(title));
+    let mut section_names: Vec<String> = Vec::new();
+    let hidden = app.home_hidden.clone();
     // Which local row is next: recently played and most played open the page, keep
     // listening and the forgotten favourites follow against the recommendation rows.
     let mut local = 0usize;
@@ -587,29 +590,68 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             local = draw_local_row(&app.home_rows, local, ui, &rows, &app.liked, &mut app.actions);
         }
         if i == 3 && !new_from.is_empty() {
-            card_row(ui, "reco-new", "New from your artists", &new_from, &mut app.actions);
+            section_names.push("New from your artists".to_owned());
+            if show_shelf("New from your artists", &hidden) {
+                card_row(ui, "reco-new", "New from your artists", &new_from, &mut app.actions);
+            }
         }
         let id = format!("reco-{i}-{}", r.title);
-        reco_grid(ui, &rows, &app.liked, &mut app.actions, &id, r);
+        section_names.push(r.title.clone());
+        if show_shelf(&r.title, &hidden) {
+            reco_grid(ui, &rows, &app.liked, &mut app.actions, &id, r);
+        }
     }
     while local < 4 {
         local = draw_local_row(&app.home_rows, local, ui, &rows, &app.liked, &mut app.actions);
     }
     if reco.len() < 3 && !new_from.is_empty() {
-        card_row(ui, "reco-new", "New from your artists", &new_from, &mut app.actions);
+        section_names.push("New from your artists".to_owned());
+        if show_shelf("New from your artists", &hidden) {
+            card_row(ui, "reco-new", "New from your artists", &new_from, &mut app.actions);
+        }
     }
     // From the community — playlists off the artists you play that aren't YouTube's
     // own — and the live shows and music videos of theirs, as Mochy's concert cards:
     // wide frames with the words laid over the top
-    video_row(ui, "local-community", "From the community", &app.community, &mut app.actions);
-    video_row(ui, "local-live", "Live shows", &app.live_shows, &mut app.actions);
-    video_row(ui, "local-videos", "Music videos for you", &app.videos_for_you, &mut app.actions);
+    if !app.community.is_empty() {
+        section_names.push("From the community".to_owned());
+        if show_shelf("From the community", &hidden) {
+            video_row(ui, "local-community", "From the community", &app.community, &mut app.actions);
+        }
+    }
+    if !app.live_shows.is_empty() {
+        section_names.push("Live shows".to_owned());
+        if show_shelf("Live shows", &hidden) {
+            video_row(ui, "local-live", "Live shows", &app.live_shows, &mut app.actions);
+        }
+    }
+    if !app.videos_for_you.is_empty() {
+        section_names.push("Music videos for you".to_owned());
+        if show_shelf("Music videos for you", &hidden) {
+            video_row(ui, "local-videos", "Music videos for you", &app.videos_for_you, &mut app.actions);
+        }
+    }
     let Some(h) = &app.home else { return };
     let mut more_picks = None;
-    for (i, s) in h.shelves.iter().enumerate() {
+    let mut shelf_order: Vec<usize> = (0..h.shelves.len()).collect();
+    if !app.home_order.is_empty() {
+        shelf_order.sort_by_key(|&idx| {
+            let t = &h.shelves[idx].title;
+            app.home_order.iter().position(|n| n.eq_ignore_ascii_case(t)).unwrap_or(usize::MAX)
+        });
+    }
+    for (pos, i) in shelf_order.into_iter().enumerate() {
+        let s = &h.shelves[i];
         // "All time hits" after the first feed shelf, the way Mochy slots the charts in
-        if i == 1 {
-            card_row(ui, "local-hits", "All time hits", &app.all_time_hits, &mut app.actions);
+        if pos == 1 && !app.all_time_hits.is_empty() {
+            section_names.push("All time hits".to_owned());
+            if show_shelf("All time hits", &hidden) {
+                card_row(ui, "local-hits", "All time hits", &app.all_time_hits, &mut app.actions);
+            }
+        }
+        section_names.push(s.title.clone());
+        if !show_shelf(&s.title, &hidden) {
+            continue;
         }
         let id = format!("home-{i}-{}", s.title);
         match &s.kind {
@@ -651,6 +693,102 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
+    }
+
+    // Collapsible Home customization bar (hide/show and reorder shelves — issue #32).
+    if !section_names.is_empty() {
+        let mut unique: Vec<String> = Vec::new();
+        for name in section_names {
+            if !unique.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
+                unique.push(name);
+            }
+        }
+        let shelf_titles: Vec<String> = app
+            .home
+            .as_ref()
+            .map(|h| h.shelves.iter().map(|s| s.title.clone()).collect())
+            .unwrap_or_default();
+
+        ui.add_space(28.0);
+        ui.horizontal(|ui| {
+            let label = if app.home_customize_open { "▴ Done customizing home" } else { "▾ Customize home" };
+            if pill(ui, label, None, app.home_customize_open).clicked() {
+                app.home_customize_open = !app.home_customize_open;
+            }
+            if (!app.home_hidden.is_empty() || !app.home_order.is_empty())
+                && pill(ui, "Reset home", None, false).clicked()
+            {
+                app.home_hidden.clear();
+                app.home_order.clear();
+            }
+        });
+        if app.home_customize_open {
+            ui.add_space(10.0);
+            egui::Frame::new()
+                .fill(theme::surface_fill())
+                .stroke(theme::glass_stroke())
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::symmetric(14, 12))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Hide any Home section, or move YouTube Music shelves up/down.")
+                            .font(theme::regular(12.5))
+                            .color(theme::text_dim()),
+                    );
+                    ui.add_space(8.0);
+                    // Initialize editable order list with all current YTM shelf titles if empty or missing new ones.
+                    let mut order: Vec<String> = app
+                        .home_order
+                        .iter()
+                        .filter(|n| shelf_titles.iter().any(|t| t.eq_ignore_ascii_case(n)))
+                        .cloned()
+                        .collect();
+                    for t in &shelf_titles {
+                        if !order.iter().any(|n| n.eq_ignore_ascii_case(t)) {
+                            order.push(t.clone());
+                        }
+                    }
+                    let mut move_req: Option<(usize, isize)> = None;
+                    for (idx, name) in unique.iter().enumerate() {
+                        let is_hidden = app.home_hidden.iter().any(|h| h.eq_ignore_ascii_case(name));
+                        let ord_pos = order.iter().position(|n| n.eq_ignore_ascii_case(name));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(name)
+                                    .font(theme::regular(13.0))
+                                    .color(if is_hidden { theme::text_faint() } else { theme::text() }),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if pill(ui, if is_hidden { "Show" } else { "Hide" }, None, is_hidden).clicked() {
+                                    if is_hidden {
+                                        app.home_hidden.retain(|h| !h.eq_ignore_ascii_case(name));
+                                    } else {
+                                        app.home_hidden.push(name.clone());
+                                    }
+                                }
+                                if let Some(p) = ord_pos {
+                                    if ui.add_enabled(p + 1 < order.len(), egui::Button::new("↓")).clicked() {
+                                        move_req = Some((p, 1));
+                                    }
+                                    if ui.add_enabled(p > 0, egui::Button::new("↑")).clicked() {
+                                        move_req = Some((p, -1));
+                                    }
+                                }
+                            });
+                        });
+                        if idx + 1 < unique.len() {
+                            ui.add_space(4.0);
+                        }
+                    }
+                    if let Some((p, dir)) = move_req {
+                        let q = (p as isize + dir).clamp(0, (order.len() - 1) as isize) as usize;
+                        if p != q {
+                            order.swap(p, q);
+                            app.home_order = order;
+                        }
+                    }
+                });
+        }
     }
 }
 
@@ -1968,6 +2106,31 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
         if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
             crate::downloads::open_folder();
         }
+        if !app.local.is_empty() {
+            ui.add_space(28.0);
+            ui.label(RichText::new("Local music").font(theme::bold(16.0)).color(theme::text()));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("{} local files played directly from disk (FLAC, MP3, etc.).", app.local.len()))
+                    .font(theme::regular(13.0))
+                    .color(theme::text_dim()),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if pill(ui, "Play local", Some(icon::PLAY), true).clicked() {
+                    app.actions.push(Action::Play(app.local.clone(), 0));
+                }
+                if pill(ui, "Shuffle local", Some(icon::SHUFFLE), false).clicked() {
+                    let mut t = app.local.clone();
+                    super::shuffle(&mut t);
+                    app.actions.push(Action::Play(t, 0));
+                }
+            });
+            ui.add_space(10.0);
+            let rows = Rows::new(app, now);
+            let local_tracks = app.local.clone();
+            list(ui, &rows, &app.liked, &local_tracks, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local-empty"), &mut app.actions);
+        }
         return;
     }
     ui.horizontal(|ui| {
@@ -1993,6 +2156,31 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     let rows = Rows::new(app, now);
     let order = app.sorts.order("downloads", songs);
     list(ui, &rows, &app.liked, songs, order.as_deref(), true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads"), &mut app.actions);
+
+    if !app.local.is_empty() {
+        ui.add_space(28.0);
+        ui.label(RichText::new("Local music").font(theme::bold(16.0)).color(theme::text()));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("{} local files played directly from disk (FLAC, MP3, etc.).", app.local.len()))
+                .font(theme::regular(13.0))
+                .color(theme::text_dim()),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if pill(ui, "Play local", Some(icon::PLAY), false).clicked() {
+                app.actions.push(Action::Play(app.local.clone(), 0));
+            }
+            if pill(ui, "Shuffle local", Some(icon::SHUFFLE), false).clicked() {
+                let mut t = app.local.clone();
+                super::shuffle(&mut t);
+                app.actions.push(Action::Play(t, 0));
+            }
+        });
+        ui.add_space(10.0);
+        let local_tracks = app.local.clone();
+        list(ui, &rows, &app.liked, &local_tracks, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local"), &mut app.actions);
+    }
 }
 
 

@@ -39,10 +39,10 @@ impl WordTier {
     /// Scale multiplier relative to the base font size.
     pub fn scale(self) -> f32 {
         match self {
-            Self::Minor => 0.65,
-            Self::Normal => 1.0,
-            Self::Emphasis => 1.40,
-            Self::Hero => 1.75,
+            Self::Minor => 0.68,
+            Self::Normal => 1.05,
+            Self::Emphasis => 1.50,
+            Self::Hero => 1.88,
         }
     }
 
@@ -617,6 +617,17 @@ fn paint_ambient_stars(
         let col = if i % 4 == 0 { accent } else { Color32::WHITE };
         painter.circle_filled(pos, radius, with_alpha(col, alpha));
     }
+    // Gentle drifting dust motes for Bezel v0.3.0 sky depth.
+    for i in 0..14u64 {
+        let base_x = hash_unit(0x4099u64.wrapping_add(i.wrapping_mul(131)));
+        let base_y = hash_unit(0x4099u64.wrapping_add(i.wrapping_mul(257)));
+        let drift_s = 0.04 + hash_unit(i.wrapping_mul(73)) * 0.06;
+        let px = ((base_x + (now_s as f32 * drift_s * 0.35).sin() * 0.03) * rect.width()) + rect.left();
+        let py = ((base_y - (now_s as f32 * drift_s * 0.22)).rem_euclid(1.0) * rect.height()) + rect.top();
+        let a = (0.04 + 0.07 * ((now_s as f32) * 0.7 + i as f32 * 1.3).sin().abs()) * (0.85 + pulse * 0.2);
+        let r = 1.1 + hash_unit(i.wrapping_mul(41)) * 1.4;
+        painter.circle_filled(pos2(px, py), r, with_alpha(Color32::WHITE, a));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -704,6 +715,11 @@ fn draw_constellation_line(
                 let tip = p0 + (p1 - p0) * prog;
                 painter.line_segment([p0, tip], Stroke::new(1.5, with_alpha(accent, (0.55 + pulse * 0.25) * group_alpha)));
                 painter.line_segment([p0, tip], Stroke::new(3.5, with_alpha(accent, (0.14 + pulse * 0.10) * group_alpha)));
+                // Bezel v0.2/v0.3 circular glowing comet head while actively tracing this segment.
+                if prog < 0.995 {
+                    painter.circle_filled(tip, 5.2 + pulse * 1.8, with_alpha(accent, 0.28 * group_alpha));
+                    painter.circle_filled(tip, 2.6 + pulse * 0.7, with_alpha(Color32::WHITE, 0.92 * group_alpha));
+                }
             }
         } else {
             painter.line_segment([p0, p1], Stroke::new(0.8, with_alpha(Color32::WHITE, 0.25 * group_alpha)));
@@ -804,11 +820,11 @@ mod tests {
         assert_eq!(classify_word_tier("horizon"), WordTier::Emphasis);
         assert_eq!(classify_word_tier("glow!"), WordTier::Emphasis);
 
-        // Discrete multipliers match spec (~0.65x minor, 1.0x normal, 1.4x-1.75x stressed).
-        assert!((WordTier::Minor.scale() - 0.65).abs() < 0.01);
-        assert!((WordTier::Normal.scale() - 1.0).abs() < 0.01);
-        assert!(WordTier::Emphasis.scale() >= 1.4 && WordTier::Emphasis.scale() <= 1.8);
-        assert!(WordTier::Hero.scale() >= 1.4 && WordTier::Hero.scale() <= 1.8);
+        // Discrete multipliers match Bezel v0.2/v0.3 hero typography (~0.68x minor, 1.05x normal, 1.50x-1.88x stressed).
+        assert!((WordTier::Minor.scale() - 0.68).abs() < 0.01);
+        assert!((WordTier::Normal.scale() - 1.05).abs() < 0.01);
+        assert!(WordTier::Emphasis.scale() >= 1.4 && WordTier::Emphasis.scale() <= 1.9);
+        assert!(WordTier::Hero.scale() >= 1.4 && WordTier::Hero.scale() <= 2.0);
     }
 
     #[test]

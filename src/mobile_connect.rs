@@ -1394,26 +1394,106 @@ async fn run_manager(
 // Pure-std mDNS discovery for `_bitchord._tcp.local.`
 // ---------------------------------------------------------------------------
 
+/// Create a UDP socket bound to `port` with `SO_REUSEADDR` so mDNS port `5353`
+/// can be shared cleanly with Windows DNS Client, Bonjour, and `connect.rs`.
+#[cfg(windows)]
+pub(crate) fn bind_mdns_reusable(port: u16) -> Option<UdpSocket> {
+    use std::os::windows::io::FromRawSocket;
+    unsafe extern "system" {
+        fn socket(af: i32, sock_type: i32, protocol: i32) -> usize;
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i8, optlen: i32) -> i32;
+        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+        fn closesocket(s: usize) -> i32;
+    }
+    #[repr(C)]
+    struct SockAddrIn {
+        family: u16,
+        port: u16,
+        addr: [u8; 4],
+        zero: [u8; 8],
+    }
+    const AF_INET: i32 = 2;
+    const SOCK_DGRAM: i32 = 2;
+    const IPPROTO_UDP: i32 = 17;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_REUSEADDR: i32 = 0x0004;
+    const INVALID_SOCKET: usize = !0;
+
+    unsafe {
+        let s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if s == INVALID_SOCKET {
+            return None;
+        }
+        let yes: i32 = 1;
+        let _ = setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (&yes as *const i32).cast(), 4);
+        let addr = SockAddrIn {
+            family: AF_INET as u16,
+            port: port.to_be(),
+            addr: [0, 0, 0, 0],
+            zero: [0; 8],
+        };
+        if bind(s, &addr, std::mem::size_of::<SockAddrIn>() as i32) != 0 {
+            let _ = closesocket(s);
+            return None;
+        }
+        Some(UdpSocket::from_raw_socket(s as std::os::windows::io::RawSocket))
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn bind_mdns_reusable(port: u16) -> Option<UdpSocket> {
+    UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)).ok()
+}
+
 fn mdns_discover_loop(running: Arc<AtomicBool>, tx: Sender<DiscoveredPhone>) {
-    let Ok(sock) = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)) else {
-        return;
-    };
-    let _ = sock.set_multicast_ttl_v4(255);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(400)));
-    let mcast = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353));
+    let mdns_group = Ipv4Addr::new(224, 0, 0, 251);
+    let mcast = SocketAddr::V4(SocketAddrV4::new(mdns_group, 5353));
     let query = crate::cast::build_ptr_query(CONNECT_SERVICE);
+
+    // Ephemeral socket sends queries & receives unicast replies.
+    let sock_query = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).ok();
+    if let Some(s) = &sock_query {
+        let _ = s.set_multicast_ttl_v4(255);
+        let _ = s.set_nonblocking(true);
+    }
+
+    // Shared port-5353 multicast listener receives unsolicited phone announcements
+    // and multicast-only mDNS replies (the exact reason Windows previously missed phones).
+    let sock_mcast = bind_mdns_reusable(5353);
+    if let Some(s) = &sock_mcast {
+        let _ = s.set_multicast_loop_v4(true);
+        let _ = s.set_multicast_ttl_v4(255);
+        let _ = s.join_multicast_v4(&mdns_group, &Ipv4Addr::UNSPECIFIED);
+        let _ = s.set_nonblocking(true);
+    }
+
+    if sock_query.is_none() && sock_mcast.is_none() {
+        return;
+    }
 
     let mut last_query = Instant::now() - Duration::from_secs(10);
     let mut buf = [0u8; 4096];
     while running.load(Ordering::Relaxed) {
-        if last_query.elapsed() >= Duration::from_secs(5) {
-            let _ = sock.send_to(&query, mcast);
+        if last_query.elapsed() >= Duration::from_secs(4) {
+            if let Some(s) = &sock_query {
+                let _ = s.send_to(&query, mcast);
+            }
+            if let Some(s) = &sock_mcast {
+                let _ = s.send_to(&query, mcast);
+            }
             last_query = Instant::now();
         }
-        if let Ok((len, peer)) = sock.recv_from(&mut buf)
-            && let Some(d) = parse_bitchord_mdns(&buf[..len], peer.ip())
-        {
-            let _ = tx.send(d);
+        let mut got_any = false;
+        for sock in [sock_mcast.as_ref(), sock_query.as_ref()].into_iter().flatten() {
+            while let Ok((len, peer)) = sock.recv_from(&mut buf) {
+                got_any = true;
+                if let Some(d) = parse_bitchord_mdns(&buf[..len], peer.ip()) {
+                    let _ = tx.send(d);
+                }
+            }
+        }
+        if !got_any {
+            std::thread::sleep(Duration::from_millis(120));
         }
     }
 }

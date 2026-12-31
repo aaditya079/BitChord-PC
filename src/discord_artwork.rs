@@ -163,6 +163,7 @@ pub struct Preview {
 enum Job {
     StatusAssets,
     Artist(String),
+    LocalArt(String),
     Still(String),
     Spin(String, u8, u8),
     Canvas(Mode, String, u8, u16),
@@ -284,8 +285,32 @@ impl Artwork {
         match img.mode {
             Mode::Album | Mode::Artist => {
                 if source.as_deref().is_some_and(|s| s.starts_with(crate::local::COVER)) {
-                    let job = Job::Still(source?);
-                    return self.generated(backend, job, host, preview, track, fallback);
+                    if host {
+                        let job = Job::Still(source?);
+                        return self.generated(backend, job, host, preview, track, fallback);
+                    }
+                    // When image hosting is off (default), look up public album art via iTunes
+                    // Search API so local `.flac` / `.mp3` tracks still show real cover art in Discord.
+                    if let Some(t) = track {
+                        let query = format!("{} {}", t.artist_line(), t.title).trim().to_owned();
+                        if !query.is_empty()
+                            && let Some(url) = self.get(backend, Job::LocalArt(query), false, false, None).and_then(|r| r.url)
+                            && let Some(pic) = Picture::web(&url)
+                        {
+                            return Some(pic);
+                        }
+                    }
+                } else if source.is_none()
+                    && img.mode == Mode::Album
+                    && let Some(t) = track
+                {
+                    let query = format!("{} {}", t.artist_line(), t.title).trim().to_owned();
+                    if !query.is_empty()
+                        && let Some(url) = self.get(backend, Job::LocalArt(query), false, false, None).and_then(|r| r.url)
+                        && let Some(pic) = Picture::web(&url)
+                    {
+                        return Some(pic);
+                    }
                 }
                 // Keep BitChord's existing large album slot absent when there is no cover.
                 if slot == 0 && img.mode == Mode::Album && prefs.images[1].mode == Mode::Off { album } else { fallback }
@@ -740,6 +765,7 @@ fn hosted_url(url: &str, domain: &str) -> Option<String> {
 
 async fn render(backend: &Backend, job: &Job, track: Option<&Track>) -> anyhow::Result<Vec<u8>> {
     match job {
+        Job::LocalArt(_) => anyhow::bail!("local art lookup does not render bytes"),
         Job::Still(source) => {
             let bytes = image_bytes(backend, source).await?;
             Ok(tokio::task::spawn_blocking(move || png(square(decode_image(&bytes)?, 512))).await??)
@@ -804,6 +830,28 @@ async fn run(
                 .then_some(STATUS_RENDERER)
         };
         return Ok((ResultImage { url: url.map(str::to_owned), preview: None }, RETRY));
+    }
+    if let Job::LocalArt(query) = job {
+        let mut url = url::Url::parse("https://itunes.apple.com/search")?;
+        url.query_pairs_mut()
+            .append_pair("term", query)
+            .append_pair("entity", "song")
+            .append_pair("limit", "1");
+        let reply: serde_json::Value = backend
+            .http()
+            .get(url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let found = reply["results"][0]["artworkUrl100"]
+            .as_str()
+            .map(|u| u.replace("100x100bb", "600x600bb"))
+            .and_then(|u| web_url(&u, 512));
+        let ttl = if found.is_some() { Duration::from_secs(24 * 3600) } else { RETRY };
+        return Ok((ResultImage { url: found, preview: None }, ttl));
     }
     if let Job::Artist(id) = job {
         let api = backend.api();

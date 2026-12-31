@@ -1851,9 +1851,9 @@ mod mdns {
     }
 
     fn bind_socket(lan_ip: Ipv4Addr) -> Option<(UdpSocket, bool)> {
-        let (sock, bound_5353) = match UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)) {
-            Ok(s) => (s, true),
-            Err(_) => (UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).ok()?, false),
+        let (sock, bound_5353) = match crate::mobile_connect::bind_mdns_reusable(MDNS_PORT) {
+            Some(s) => (s, true),
+            None => (UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).ok()?, false),
         };
         let _ = sock.set_multicast_loop_v4(true);
         let _ = sock.set_multicast_ttl_v4(255);

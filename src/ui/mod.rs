@@ -1054,6 +1054,11 @@ pub struct App {
     lyric_mode: LyricMode,
     /// Pure-black high-contrast background in lyrics/constellation view.
     high_contrast_lyrics: bool,
+    /// User-hidden Home feed shelf titles (issue #32).
+    home_hidden: Vec<String>,
+    /// User-preferred Home feed shelf order (issue #32).
+    home_order: Vec<String>,
+    home_customize_open: bool,
     /// Stylised cover art treatment in Now Playing.
     cover_style: cover_style::CoverStyle,
     /// Global Bluetooth/device lyric sync offset in milliseconds (`-10_000..=10_000`).
@@ -1750,6 +1755,9 @@ impl App {
             edge_test_beat_until: None,
             lyric_mode: get("lyric_mode").map_or_else(Default::default, |v| LyricMode::from_key(&v)),
             high_contrast_lyrics: get("high_contrast_lyrics").is_some_and(|v| v == "1"),
+            home_hidden: get("home_hidden").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            home_order: get("home_order").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            home_customize_open: false,
             cover_style: get("cover_style").map_or_else(Default::default, |v| cover_style::CoverStyle::from_key(&v)),
             lyric_sync_offset_ms: get("lyric_sync_offset_ms")
                 .and_then(|v| v.parse::<i32>().ok())
@@ -3154,6 +3162,12 @@ impl eframe::App for App {
         }
         storage.set_string("lyric_mode", self.lyric_mode.key().to_owned());
         storage.set_string("high_contrast_lyrics", b(self.high_contrast_lyrics));
+        if let Ok(s) = serde_json::to_string(&self.home_hidden) {
+            storage.set_string("home_hidden", s);
+        }
+        if let Ok(s) = serde_json::to_string(&self.home_order) {
+            storage.set_string("home_order", s);
+        }
         storage.set_string("cover_style", self.cover_style.key().to_owned());
         storage.set_string("lyric_sync_offset_ms", self.lyric_sync_offset_ms.clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS).to_string());
         // Background test runs mustn't change the listener's sources or per-song picks.

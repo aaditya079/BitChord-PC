@@ -406,7 +406,7 @@ void main() {
     float lobe_b = pow(0.5 + 0.5 * sin(theta * TAU * 2.0 + t * 0.68 + 1.4), 2.6);
     float floor_v = 0.08 + bass * 0.18;
     lobes = clamp(floor_v + (0.45 + mid * 0.95) * (0.62 * lobe_a + 0.38 * lobe_b), 0.0, 1.4);
-    shimmer = (0.5 + 0.5 * sin(theta * TAU * 17.0 - t * 4.2)) * high * 0.22;
+    shimmer = (0.5 + 0.5 * sin(cos(theta * TAU) * 6.0 + sin(theta * TAU) * 6.0 - t * 4.2)) * high * 0.22;
   } else if (u_mode < 1.5) {
     // Ambient: gentle breathing wash.
     float breath = 0.65 + 0.35 * sin(t * 0.55 + theta * TAU);
@@ -597,7 +597,7 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     let lobe_b = pow(0.5 + 0.5 * sin(theta * TAU * 2.0 + t * 0.68 + 1.4), 2.6);
     let floor_v = 0.08 + bass * 0.18;
     lobes = clamp(floor_v + (0.45 + mid * 0.95) * (0.62 * lobe_a + 0.38 * lobe_b), 0.0, 1.4);
-    shimmer = (0.5 + 0.5 * sin(theta * TAU * 17.0 - t * 4.2)) * high * 0.22;
+    shimmer = (0.5 + 0.5 * sin(cos(theta * TAU) * 6.0 + sin(theta * TAU) * 6.0 - t * 4.2)) * high * 0.22;
   } else if (u.mode < 1.5) {
     let breath = 0.65 + 0.35 * sin(t * 0.55 + theta * TAU);
     rim = thick * (0.9 + 0.35 * sin(t * 0.4));
@@ -1364,7 +1364,7 @@ mod windows_impl {
                             let la = (0.5 + 0.5 * (theta * tau * 3.0 - t * 1.15).sin()).powf(2.2);
                             let lb = (0.5 + 0.5 * (theta * tau * 2.0 + t * 0.68 + 1.4).sin()).powf(2.6);
                             let floor_v = 0.08 + bass * 0.18;
-                            shimmer = (0.5 + 0.5 * (theta * tau * 17.0 - t * 4.2).sin()) * high * 0.22;
+                            shimmer = (0.5 + 0.5 * ((theta * tau).cos() * 6.0 + (theta * tau).sin() * 6.0 - t * 4.2).sin()) * high * 0.22;
                             (floor_v + (0.45 + mid * 0.95) * (0.62 * la + 0.38 * lb)).clamp(0.0, 1.4)
                         }
                         GlowMode::Ambient => 0.72 * (0.65 + 0.35 * (t * 0.55 + theta * tau).sin()),
