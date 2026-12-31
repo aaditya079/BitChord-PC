@@ -2647,7 +2647,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
 
 /// Settings › Account › Connections: Scrobbling, self-hosted Subsonic/Navidrome, and LAN Cast.
 fn settings_connections(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "Scrobbling", None, None, |ui| {
+    settings_section(ui, "Connections", None, None, |ui| {
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let has_custom = crate::lastfm::custom_credentials().is_some();
         let desc = match &app.lastfm_user {
