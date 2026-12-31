@@ -467,11 +467,16 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Settings › Playback, and below it the equalizer in its own section.
+/// Settings › Playback, split into clean scannable cards — zero features removed.
 fn settings_playback(app: &mut App, ui: &mut Ui) {
+    // 1. Core Playback — always open for everyday listening.
     settings_section(ui, "Playback", None, None, |ui| {
         setting_row(ui, "Autoplay", Some("Keep playing similar songs when the queue ends."), |ui| {
             toggle(ui, &mut app.autoplay, "Autoplay");
+        });
+        divider(ui);
+        setting_row(ui, "Output device", Some("Where the music plays. A picked device that isn't connected leaves it to the system's default until it's back."), |ui| {
+            output_device_picker(app, ui);
         });
         divider(ui);
         let desc = normalization_desc(app);
@@ -505,35 +510,82 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, "Logarithmic volume", Some("Space the volume slider out the way ears hear loudness, so quiet levels aren't squeezed into its first few pixels."), |ui| {
-            if toggle(ui, &mut app.log_volume, "Logarithmic volume").changed() {
-                app.audio.set_log_volume(app.log_volume);
-            }
-        });
-        divider(ui);
         setting_row(ui, "Play songs, not music videos", Some("An official music video plays as its song, the album recording, when YouTube Music has one: no intros, skits or video-only edits. Lists still show what they hold."), |ui| {
             toggle(ui, &mut app.play_songs, "Play songs, not music videos");
         });
         divider(ui);
-        setting_row(ui, "Output device", Some("Where the music plays. A picked device that isn't connected leaves it to the system's default until it's back."), |ui| {
-            output_device_picker(app, ui);
+        setting_row(ui, "Automix", Some("Slide from one song into the next the way a DJ would: both hold their level for a moment, then swap in one smooth move, instead of a straight fade. The mix picks its own length, in phrases of 8 or 16 bars (16 on long songs), following the beat it hears."), |ui| {
+            if toggle(ui, &mut app.automix, "Automix").changed() {
+                app.set_crossfade();
+            }
         });
+        if !app.automix {
+            divider(ui);
+            setting_row(ui, "Crossfade songs", Some("Blend the end of each song into the start of the next."), |ui| {
+                if toggle(ui, &mut app.crossfade, "Crossfade songs").changed() {
+                    app.set_crossfade();
+                }
+            });
+            if app.crossfade {
+                divider(ui);
+                setting_row(ui, "Crossfade length", None, |ui| {
+                    if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, "Crossfade length").changed() {
+                        app.set_crossfade();
+                    }
+                });
+            }
+        }
+    });
+
+    // 2. Audio engine & DSP — collapsible dropdown.
+    let mut engine_parts: Vec<&str> = Vec::new();
+    #[cfg(target_os = "windows")]
+    if app.wasapi_exclusive {
+        engine_parts.push("WASAPI Exclusive");
+    }
+    if app.crossfeed {
+        engine_parts.push("BS2B");
+    }
+    if app.log_volume {
+        engine_parts.push("Log vol");
+    }
+    let engine_summary = if engine_parts.is_empty() {
+        "Standard".to_owned()
+    } else {
+        engine_parts.join(" · ")
+    };
+    collapsible_section(ui, "Audio engine & DSP", &engine_summary, false, |ui| {
         #[cfg(target_os = "windows")]
         {
-            divider(ui);
             setting_row(ui, "Exclusive Mode (WASAPI)", Some("Bypass the Windows audio mixer for bit-perfect playback at the track's native sample rate (mutes other apps while playing; falls back to shared mode if unsupported)."), |ui| {
                 if toggle(ui, &mut app.wasapi_exclusive, "Exclusive Mode (WASAPI)").changed() {
                     app.audio.set_exclusive(app.wasapi_exclusive);
                 }
             });
+            divider(ui);
         }
-        divider(ui);
         setting_row(ui, "Headphone crossfeed (BS2B)", Some("Subtle low-frequency stereo blend (700 Hz) for natural speaker-like imaging on headphones and IEMs."), |ui| {
             if toggle(ui, &mut app.crossfeed, "Headphone crossfeed (BS2B)").changed() {
                 app.audio.set_crossfeed(app.crossfeed);
             }
         });
         divider(ui);
+        setting_row(ui, "Logarithmic volume", Some("Space the volume slider out the way ears hear loudness, so quiet levels aren't squeezed into its first few pixels."), |ui| {
+            if toggle(ui, &mut app.log_volume, "Logarithmic volume").changed() {
+                app.audio.set_log_volume(app.log_volume);
+            }
+        });
+    });
+
+    // 3. Video, comments & content filters — collapsible dropdown.
+    let video_summary = if app.show_video {
+        format!("{}p{}", app.video_quality, if app.hide_explicit { " · Explicit hidden" } else { "" })
+    } else if app.hide_explicit {
+        "Videos off · Explicit hidden".to_owned()
+    } else {
+        "Videos off".to_owned()
+    };
+    collapsible_section(ui, "Video, comments & content filters", &video_summary, false, |ui| {
         setting_row(ui, "Show music videos", Some("Music videos play as moving video, with their own sound and no lyrics. Turned off while songs play in their place, songs have no Song and Video switch in Now playing; music videos keep theirs."), |ui| {
             let mut on = app.show_video;
             if toggle(ui, &mut on, "Show music videos").changed() {
@@ -567,28 +619,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Automix", Some("Slide from one song into the next the way a DJ would: both hold their level for a moment, then swap in one smooth move, instead of a straight fade. The mix picks its own length, in phrases of 8 or 16 bars (16 on long songs), following the beat it hears."), |ui| {
-            if toggle(ui, &mut app.automix, "Automix").changed() {
-                app.set_crossfade();
-            }
-        });
-        if !app.automix {
-            divider(ui);
-            setting_row(ui, "Crossfade songs", Some("Blend the end of each song into the start of the next."), |ui| {
-                if toggle(ui, &mut app.crossfade, "Crossfade songs").changed() {
-                    app.set_crossfade();
-                }
-            });
-            if app.crossfade {
-                divider(ui);
-                setting_row(ui, "Crossfade length", None, |ui| {
-                    if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, "Crossfade length").changed() {
-                        app.set_crossfade();
-                    }
-                });
-            }
-        }
-        divider(ui);
         setting_row(ui, "Skip non-music parts", Some("Jump over talking, skits and sponsor breaks in music videos, as marked by the SponsorBlock community. Album songs don't have any."), |ui| {
             if toggle(ui, &mut app.sponsorblock, "Skip non-music parts").changed() {
                 app.request_segments();
@@ -598,12 +628,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         setting_row(ui, "Hide explicit songs", Some("Leave songs marked E out of lists, search, the queue and autoplay. Ones already playing finish."), |ui| {
             if toggle(ui, &mut app.hide_explicit, "Hide explicit songs").changed() {
                 app.set_hide_explicit();
-            }
-        });
-        divider(ui);
-        setting_row(ui, "Show podcasts", Some("Podcast shows and episodes: a Podcasts filter on Home, in search results, and the ones you've saved in your library."), |ui| {
-            if toggle(ui, &mut app.show_podcasts, "Show podcasts").changed() {
-                app.set_show_podcasts();
             }
         });
         divider(ui);
@@ -618,7 +642,31 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, "Cross Control (Phone & Queue Remote)", Some("Start a PIN-protected local web server (http://<your-pc-ip>:7474) to control playback, volume, scrub tracks, and manage the live queue from your phone on the same Wi-Fi."), |ui| {
+        setting_row(ui, "Show podcasts", Some("Podcast shows and episodes: a Podcasts filter on Home, in search results, and the ones you've saved in your library."), |ui| {
+            if toggle(ui, &mut app.show_podcasts, "Show podcasts").changed() {
+                app.set_show_podcasts();
+            }
+        });
+    });
+
+    // 4. Cross Control (Phone & Queue Remote) — collapsible dropdown.
+    let cc_summary = if app.connect_enabled {
+        match &app.connect {
+            Some(srv) => {
+                let count = srv.client_count();
+                if count > 0 {
+                    format!("On · {count} connected")
+                } else {
+                    "Running".to_owned()
+                }
+            }
+            None => "On".to_owned(),
+        }
+    } else {
+        "Off".to_owned()
+    };
+    collapsible_section(ui, "Cross Control (Phone & Queue Remote)", &cc_summary, app.connect_enabled, |ui| {
+        setting_row(ui, "Cross Control", Some("Start a PIN-protected local web server (http://<your-pc-ip>:7474) to control playback, volume, scrub tracks, and manage the live queue from your phone on the same Wi-Fi."), |ui| {
             if toggle(ui, &mut app.connect_enabled, "Cross Control").changed() {
                 if app.connect_enabled {
                     app.connect = crate::connect::ConnectServer::start(crate::connect::DEFAULT_PORT);
@@ -641,13 +689,25 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+
     settings_equalizer(app, ui);
     settings_tempo(app, ui);
 }
 
 fn settings_tempo(app: &mut App, ui: &mut Ui) {
     let jam = app.jam.active();
-    settings_section(ui, "Playback speed", None, jam.then_some(TEMPO_IN_JAM), |ui| {
+    let summary = if jam {
+        "Normal in jam".to_owned()
+    } else if app.tempo_on {
+        format!("On · {}", times(app.speed))
+    } else {
+        "Off".to_owned()
+    };
+    collapsible_section(ui, "Playback speed", &summary, app.tempo_on, |ui| {
+        if jam {
+            ui.label(RichText::new(TEMPO_IN_JAM).font(theme::regular(12.5)).color(theme::text_dim()));
+            ui.add_space(6.0);
+        }
         setting_row(ui, "Playback speed", Some("Play songs faster or slower, also from a button in the player bar. Faster sounds higher and slower lower, like a record. Lyrics stay in time. Back to 1× each time BitChord starts."), |ui| {
             toggle(ui, &mut app.tempo_on, "Playback speed");
         });
@@ -673,7 +733,12 @@ pub(super) fn times(v: f32) -> String {
 /// hear.
 fn settings_equalizer(app: &mut App, ui: &mut Ui) {
     use crate::audio::eq;
-    settings_section(ui, "Equalizer", None, None, |ui| {
+    let eq_summary = if app.eq_on {
+        format!("On · {}", eq::preset_name(&app.eq_gains).unwrap_or("Custom"))
+    } else {
+        "Off".to_owned()
+    };
+    collapsible_section(ui, "Equalizer", &eq_summary, app.eq_on, |ui| {
         setting_row(ui, "Equalizer", Some("Shape the sound from deep bass to treble, on everything BitChord plays. Only what you hear changes: not downloads, or what others in a jam hear."), |ui| {
             if toggle(ui, &mut app.eq_on, "Equalizer").changed() {
                 app.set_eq();
@@ -2580,9 +2645,9 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Account › Connections: Last.fm & ListenBrainz scrobbling.
+/// Settings › Account › Connections: Scrobbling, self-hosted Subsonic/Navidrome, and LAN Cast.
 fn settings_connections(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "Connections", None, None, |ui| {
+    settings_section(ui, "Scrobbling", None, None, |ui| {
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let has_custom = crate::lastfm::custom_credentials().is_some();
         let desc = match &app.lastfm_user {
@@ -2690,8 +2755,17 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         if lb_disconnect {
             app.listenbrainz_sign_out();
         }
-        divider(ui);
-        let sub_state = app.subsonic_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    });
+
+    let sub_state = app.subsonic_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let sub_summary = match &sub_state {
+        Some(Ok(_)) => "Connected",
+        Some(Err(_)) => "Error",
+        None if !app.subsonic.url.trim().is_empty() => "Configured",
+        None => "Not configured",
+    };
+    let sub_open = !app.subsonic.url.trim().is_empty();
+    collapsible_section(ui, "Subsonic / Navidrome", sub_summary, sub_open, |ui| {
         let sub_desc = match &sub_state {
             Some(Ok(msg)) => msg.clone(),
             Some(Err(e)) => format!("Error: {e}"),
@@ -2709,15 +2783,24 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             }
         });
         if filter_show(ui, "Subsonic Navidrome server URL username password") {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut app.subsonic.url).hint_text("https://music.example.com").desired_width(210.0));
                 ui.add(egui::TextEdit::singleline(&mut app.subsonic.username).hint_text("Username").desired_width(110.0));
                 ui.add(egui::TextEdit::singleline(&mut app.subsonic.password).hint_text("Password").password(true).desired_width(110.0));
             });
             ui.add_space(6.0);
         }
-        divider(ui);
-        let (scanning, devices) = app.cast_devices.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    });
+
+    let (scanning, devices) = app.cast_devices.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let cast_summary = if scanning {
+        "Scanning…".to_owned()
+    } else if devices.is_empty() {
+        "None found".to_owned()
+    } else {
+        format!("{} found", devices.len())
+    };
+    collapsible_section(ui, "LAN Cast Receivers", &cast_summary, false, |ui| {
         let cast_desc = if scanning {
             "Scanning local network for Chromecast & AirPlay receivers…".to_owned()
         } else if devices.is_empty() {
