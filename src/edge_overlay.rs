@@ -895,26 +895,24 @@ pub fn update(cfg: EdgeConfig) {
         return;
     }
 
-    if !is_supported() {
-        return;
-    }
-
-    #[cfg(windows)]
-    {
-        if cfg.enabled {
-            STOP_REQ.store(false, Ordering::Relaxed);
-            windows_impl::ensure_started();
-            if changed {
+    if is_supported() {
+        #[cfg(windows)]
+        {
+            if cfg.enabled {
+                STOP_REQ.store(false, Ordering::Relaxed);
+                windows_impl::ensure_started();
+                if changed {
+                    windows_impl::wake();
+                }
+            } else if changed && RUNNING.load(Ordering::Relaxed) {
                 windows_impl::wake();
             }
-        } else if changed && RUNNING.load(Ordering::Relaxed) {
-            windows_impl::wake();
         }
-    }
 
-    #[cfg(target_os = "macos")]
-    {
-        let _ = macos_impl::set_ignores_mouse_events;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = macos_impl::set_ignores_mouse_events;
+        }
     }
 }
 
