@@ -1783,8 +1783,45 @@ fn settings_artists(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Appearance.
+/// A collapsible Settings section: shows a clean header card with a live summary when
+/// closed, and auto-expands during Settings search so every matching row stays visible.
+pub(super) fn collapsible_section(
+    ui: &mut Ui,
+    title: &str,
+    summary: &str,
+    default_open: bool,
+    body: impl FnOnce(&mut Ui),
+) {
+    if filtering() {
+        settings_section(ui, title, Some(summary), None, body);
+        return;
+    }
+    let id = egui::Id::unique(("settings-collapse", title));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(default_open);
+    ui.add_space(18.0);
+    let label = if open { format!("▴  {title}") } else { format!("▾  {title}") };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if resp.hovered() { theme::glass(0.08) } else { theme::surface_fill() };
+    ui.painter().rect_filled(rect, theme::panel_radius(), fill);
+    ui.painter().rect_stroke(rect, theme::panel_radius(), theme::glass_stroke(), egui::StrokeKind::Inside);
+    ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::LEFT_CENTER, label, theme::bold(15.0), theme::text());
+    if !summary.is_empty() {
+        ui.painter().text(pos2(rect.right() - 16.0, rect.center().y), Align2::RIGHT_CENTER, summary, theme::semibold(12.5), theme::text_dim());
+    }
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    if open {
+        ui.add_space(8.0);
+        settings_card(ui, body);
+    }
+}
+
+/// Settings › Appearance (grouped cleanly into collapsible sections — zero features removed).
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
+    // 1. Core Look — always open for fast everyday access.
     settings_section(ui, "Appearance", None, None, |ui| {
         let desc = if cfg!(windows) {
             "Light or dark pages. System follows Windows' app mode. Now playing stays dark, over the album art."
@@ -1811,10 +1848,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             app.appearance = a;
         }
         divider(ui);
-        // The row and its bundle: picking one sets every setting it owns, and changing
-        // any of those by hand (here or in Lyrics, for the refresh rate) returns to
-        // Custom, so the label never claims a bundle that isn't in force.
-        setting_row(ui, "Visual preset", Some("A bundle of the visual settings below. Barebones turns every animation, blur and glow off for older computers — Now playing becomes a flat backdrop with a still cover, and the lyrics take the Light renderer; nothing about playback changes. High visual turns them all on. Changing any of these settings afterwards returns to Custom."), |ui| {
+        setting_row(ui, "Visual preset", Some("A bundle of the visual settings below. Barebones turns every animation, blur and glow off for older computers. High visual turns them all on. Changing any of these settings afterwards returns to Custom."), |ui| {
             let mut pick = None;
             let btn = dropdown_button(ui, app.visual.label(), 160.0, "Visual preset");
             egui::Popup::menu(&btn).show(|ui| {
@@ -1835,75 +1869,27 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Animated background", Some("The album art slowly drifts behind everything."), |ui| {
-            if toggle(ui, &mut app.anim_bg, "Animated background").changed() {
-                app.visual = theme::VisualPreset::Custom;
+        setting_row(ui, "Accent-coloured controls", Some("The play button and volume slider in the accent colour, like the progress line."), |ui| {
+            toggle(ui, &mut app.accent_controls, "Accent-coloured controls");
+        });
+        divider(ui);
+        setting_row(ui, "Font", Some("For the whole app and the lyrics. Any font installed on this computer works, e.g. one made for your language."), |ui| {
+            if let Some(name) = font_picker(ui) {
+                theme::set_font_choice(&name);
+                app.chrome_applied = None;
             }
         });
         divider(ui);
-        setting_row(ui, "Pulse with the music", Some("The background swells with the beat."), |ui| {
-            if toggle(ui, &mut app.reactive_bg, "Pulse with the music").changed() {
-                app.visual = theme::VisualPreset::Custom;
-            }
-        });
-        divider(ui);
-        setting_row(ui, "Disable heavy background blur", Some("Replaces intensive GPU shader blur effects with a clean static ambient tint. Drastically reduces GPU usage, heat and battery consumption on integrated GPUs."), |ui| {
-            if toggle(ui, &mut app.disable_blur, "Disable heavy background blur").changed() {
-                app.visual = theme::VisualPreset::Custom;
-            }
-        });
-        #[cfg(windows)]
-        {
-            divider(ui);
-            setting_row(ui, "Win11 Glass Surface", Some("Blends Windows 11's native translucent desktop material through the main window backdrop."), |ui| {
-                if toggle(ui, &mut app.win_glass_surface, "Win11 Glass Surface").changed() {
-                    app.visual = theme::VisualPreset::Custom;
-                }
-            });
-        }
-        divider(ui);
-        setting_row(ui, "Ambient light", Some("Now playing glows with the video's colours around it."), |ui| {
-            if toggle(ui, &mut app.ambient_light, "Ambient light").changed() {
-                app.visual = theme::VisualPreset::Custom;
-            }
-        });
-        divider(ui);
-        let mut hardware_rgb = crate::lighting::is_experimental_lighting_enabled();
-        let diag = crate::lighting::get_diagnostics();
-        let rgb_desc = format!(
-            "Synchronizes keyboard and gaming peripherals with album art (ASUS TUF/ROG kernel ACPI, OpenRGB localhost:6742, SteelSeries GameSense).\nStatus: ASUS [{}] | OpenRGB [{}] | SteelSeries [{}]",
-            diag.asus_tuf, diag.openrgb, diag.steelseries
-        );
-        setting_row(ui, "Ambient hardware lighting (Experimental)", Some(&rgb_desc), |ui| {
-            if toggle(ui, &mut hardware_rgb, "Ambient hardware lighting").changed() {
-                crate::lighting::set_experimental_lighting(hardware_rgb);
-            }
-        });
-        if hardware_rgb {
-            let mut beat_rgb = crate::lighting::is_beat_reactive_enabled();
-            setting_row(ui, "Beat-reactive lighting", Some("Pulse keyboard and peripheral brightness in sync with audio loudness (rate-limited for hardware safety)."), |ui| {
-                if toggle(ui, &mut beat_rgb, "Beat-reactive lighting").changed() {
-                    crate::lighting::set_beat_reactive(beat_rgb);
-                }
-            });
-            setting_row(ui, "WLED room sync (UDP DRGB)", Some("Stream album-art colors to a WLED controller on your LAN (e.g. 192.168.1.50:21324)."), |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut app.wled_addr).desired_width(170.0).hint_text("192.168.1.50:21324")).changed() {
-                    crate::lighting::set_wled_addr(&app.wled_addr);
-                }
-                if pill(ui, "Send Color", None, false).clicked() {
-                    let target = app.wled_addr.trim();
-                    if !target.is_empty() {
-                        let c = app.accent_color();
-                        let rgb = crate::lighting::boost_color(c);
-                        match crate::lighting::send_wled_rgb(target, rgb, 60) {
-                            Ok(()) => app.toast(format!("Sent WLED frame to {target}")),
-                            Err(e) => app.toast(format!("WLED error: {e}")),
-                        }
-                    }
-                }
-            });
-        }
-        divider(ui);
+        settings_zoom(ui);
+    });
+
+    // 2. Bezel Edge Glow — collapsible with live mode status.
+    let bezel_summary = if app.edge_glow_on {
+        format!("On · {}", super::glow_mode_label(app.edge_glow_mode))
+    } else {
+        "Off".to_owned()
+    };
+    collapsible_section(ui, "Bezel edge glow", &bezel_summary, app.edge_glow_on, |ui| {
         let edge_desc = if crate::edge_overlay::wayland_blocked() {
             "Bezel per-monitor ambient edge lighting overlay. Note: Wayland unsupported for global overlay positioning."
         } else {
@@ -2197,7 +2183,11 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 }
             }
         }
-        divider(ui);
+    });
+
+    // 3. Now Playing & Lyrics Visuals — collapsible dropdown.
+    let np_summary = format!("{} · {}", app.lyric_mode.label(), app.cover_style.label());
+    collapsible_section(ui, "Now Playing & lyrics visuals", &np_summary, false, |ui| {
         setting_row(ui, "Cover style", Some("Stylised cover art treatment in Now Playing (halftone dots, LED matrix, ASCII, or cross-stitch)."), |ui| {
             let mut pick = None;
             let btn = dropdown_button(ui, app.cover_style.label(), 160.0, "Cover style");
@@ -2280,14 +2270,6 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Reduce motion", Some("Every transition lands at once — panels, hover states, the now-playing slide — and a record cover stops spinning. The lyrics' own sweep keeps its timing; how fast it redraws is set in Lyrics."), |ui| {
-            if toggle(ui, &mut app.reduce_motion, "Reduce motion").changed() {
-                theme::set_motion(!app.reduce_motion);
-                theme::install_style(ui.ctx());
-                app.visual = theme::VisualPreset::Custom;
-            }
-        });
-        divider(ui);
         setting_row(ui, "Cover shadow and glow", Some("The soft shadow and the glow under the cover in Now playing."), |ui| {
             if toggle(ui, &mut app.cover_fx, "Cover shadow and glow").changed() {
                 app.visual = theme::VisualPreset::Custom;
@@ -2363,32 +2345,117 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.visual = theme::VisualPreset::Custom;
             }
         });
-        divider(ui);
-        setting_row(ui, "Accent-coloured controls", Some("The play button and volume slider in the accent colour, like the progress line."), |ui| {
-            toggle(ui, &mut app.accent_controls, "Accent-coloured controls");
-        });
-        divider(ui);
-        setting_row(ui, "Font", Some("For the whole app and the lyrics. Any font installed on this computer works, e.g. one made for your language."), |ui| {
-            if let Some(name) = font_picker(ui) {
-                theme::set_font_choice(&name);
-                app.chrome_applied = None;
+    });
+
+    // 4. Motion & Performance — collapsible dropdown.
+    let motion_summary = if app.reduce_motion {
+        "Reduced motion"
+    } else if app.disable_blur {
+        "Low GPU (blur off)"
+    } else {
+        "Standard"
+    };
+    collapsible_section(ui, "Motion & performance", motion_summary, false, |ui| {
+        setting_row(ui, "Animated background", Some("The album art slowly drifts behind everything."), |ui| {
+            if toggle(ui, &mut app.anim_bg, "Animated background").changed() {
+                app.visual = theme::VisualPreset::Custom;
             }
         });
         divider(ui);
-        let hidden = app.hidden_playlists.len();
+        setting_row(ui, "Pulse with the music", Some("The background swells with the beat."), |ui| {
+            if toggle(ui, &mut app.reactive_bg, "Pulse with the music").changed() {
+                app.visual = theme::VisualPreset::Custom;
+            }
+        });
+        divider(ui);
+        setting_row(ui, "Disable heavy background blur", Some("Replaces intensive GPU shader blur effects with a clean static ambient tint. Drastically reduces GPU usage, heat and battery consumption on integrated GPUs."), |ui| {
+            if toggle(ui, &mut app.disable_blur, "Disable heavy background blur").changed() {
+                app.visual = theme::VisualPreset::Custom;
+            }
+        });
+        #[cfg(windows)]
+        {
+            divider(ui);
+            setting_row(ui, "Win11 Glass Surface", Some("Blends Windows 11's native translucent desktop material through the main window backdrop."), |ui| {
+                if toggle(ui, &mut app.win_glass_surface, "Win11 Glass Surface").changed() {
+                    app.visual = theme::VisualPreset::Custom;
+                }
+            });
+        }
+        divider(ui);
+        setting_row(ui, "Ambient light", Some("Now playing glows with the video's colours around it."), |ui| {
+            if toggle(ui, &mut app.ambient_light, "Ambient light").changed() {
+                app.visual = theme::VisualPreset::Custom;
+            }
+        });
+        divider(ui);
+        setting_row(ui, "Reduce motion", Some("Every transition lands at once — panels, hover states, the now-playing slide — and a record cover stops spinning. The lyrics' own sweep keeps its timing; how fast it redraws is set in Lyrics."), |ui| {
+            if toggle(ui, &mut app.reduce_motion, "Reduce motion").changed() {
+                theme::set_motion(!app.reduce_motion);
+                theme::install_style(ui.ctx());
+                app.visual = theme::VisualPreset::Custom;
+            }
+        });
+    });
+
+    // 5. Hardware Lighting (Experimental) — collapsible dropdown.
+    let mut hardware_rgb = crate::lighting::is_experimental_lighting_enabled();
+    let hw_summary = if hardware_rgb { "On" } else { "Off" };
+    collapsible_section(ui, "Hardware lighting (Experimental)", hw_summary, hardware_rgb, |ui| {
+        let diag = crate::lighting::get_diagnostics();
+        let rgb_desc = format!(
+            "Synchronizes keyboard and gaming peripherals with album art (ASUS TUF/ROG kernel ACPI, OpenRGB localhost:6742, SteelSeries GameSense).\nStatus: ASUS [{}] | OpenRGB [{}] | SteelSeries [{}]",
+            diag.asus_tuf, diag.openrgb, diag.steelseries
+        );
+        setting_row(ui, "Ambient hardware lighting", Some(&rgb_desc), |ui| {
+            if toggle(ui, &mut hardware_rgb, "Ambient hardware lighting").changed() {
+                crate::lighting::set_experimental_lighting(hardware_rgb);
+            }
+        });
+        if hardware_rgb {
+            divider(ui);
+            let mut beat_rgb = crate::lighting::is_beat_reactive_enabled();
+            setting_row(ui, "Beat-reactive lighting", Some("Pulse keyboard and peripheral brightness in sync with audio loudness (rate-limited for hardware safety)."), |ui| {
+                if toggle(ui, &mut beat_rgb, "Beat-reactive lighting").changed() {
+                    crate::lighting::set_beat_reactive(beat_rgb);
+                }
+            });
+            divider(ui);
+            setting_row_wide(ui, "WLED room sync (UDP DRGB)", Some("Stream album-art colors to a WLED controller on your LAN (e.g. 192.168.1.50:21324)."), 290.0, |ui| {
+                if pill(ui, "Send Color", None, false).clicked() {
+                    let target = app.wled_addr.trim();
+                    if !target.is_empty() {
+                        let c = app.accent_color();
+                        let rgb = crate::lighting::boost_color(c);
+                        match crate::lighting::send_wled_rgb(target, rgb, 60) {
+                            Ok(()) => app.toast(format!("Sent WLED frame to {target}")),
+                            Err(e) => app.toast(format!("WLED error: {e}")),
+                        }
+                    }
+                }
+                if ui.add(egui::TextEdit::singleline(&mut app.wled_addr).desired_width(165.0).hint_text("192.168.1.50:21324")).changed() {
+                    crate::lighting::set_wled_addr(&app.wled_addr);
+                }
+            });
+        }
+    });
+
+    // 6. Hidden playlists (compact card when any are hidden or searching).
+    let hidden = app.hidden_playlists.len();
+    if hidden > 0 || filtering() {
         let desc = match hidden {
             0 => "Nothing hidden. Right-click a playlist in the sidebar to hide it from there.".to_owned(),
             1 => "1 playlist is hidden from the sidebar. Right-click a playlist there to hide or show it.".to_owned(),
             n => format!("{} playlists are hidden from the sidebar. Right-click a playlist there to hide or show it.", thousands(n as u64)),
         };
-        setting_row(ui, "Hidden playlists", Some(&desc), |ui| {
-            if hidden > 0 && pill(ui, "Show all", None, false).clicked() {
-                app.hidden_playlists.clear();
-            }
+        settings_section(ui, "Hidden playlists", None, None, |ui| {
+            setting_row(ui, "Hidden playlists", Some(&desc), |ui| {
+                if hidden > 0 && pill(ui, "Show all", None, false).clicked() {
+                    app.hidden_playlists.clear();
+                }
+            });
         });
-        divider(ui);
-        settings_zoom(ui);
-    });
+    }
     super::theme_store::section(app, ui);
 }
 
