@@ -1516,12 +1516,21 @@ mod windows_impl {
 
             let redraw = should_redraw(cfg);
             if !redraw && settled_static {
+                for s in &mut surfaces {
+                    let hidden = super::monitor_disabled(&s.id)
+                        || (cfg.pause_on_fullscreen && is_monitor_fullscreen(s.bounds));
+                    s.set_visible(!hidden);
+                }
                 std::thread::park_timeout(Duration::from_millis(120));
                 continue;
             }
 
-            let b = crate::audio::spectrum::bands();
-            let raw_bands = if redraw { [b.bass, b.mid, b.high, b.pulse] } else { [0.0; 4] };
+            let raw_bands = if redraw {
+                let b = crate::audio::spectrum::bands();
+                [b.bass, b.mid, b.high, b.pulse]
+            } else {
+                [0.0; 4]
+            };
             if redraw {
                 state.step(cfg, raw_bands, dt);
             } else {

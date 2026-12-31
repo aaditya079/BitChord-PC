@@ -570,7 +570,8 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) {
             app.actions.push(Action::Go(Page::Settings));
         }
         if app.loading {
-            let spin = Rect::from_min_size(r.min + vec2(-34.0, 8.0), Vec2::splat(20.0));
+            // Clear the refresh button to the left of the avatar (`at.x - 68.0`..`at.x - 24.0`).
+            let spin = Rect::from_min_size(r.min + vec2(-96.0, 8.0), Vec2::splat(20.0));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(spin));
             cui.spinner();
         }
@@ -1308,7 +1309,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         let tick_col = if bresp.hovered() { Color32::from_rgb(255, 230, 80) } else { Color32::from_rgb(245, 190, 40) };
         ui.painter().rect_filled(tick, 1.0, tick_col);
     }
-    let at = |p: Pos2| (((p.x - sx0) / (sx1 - sx0)).clamp(0.0, 1.0) * total).max(0.0);
+    let at = |p: Pos2| (((p.x - sx0) / (sx1 - sx0).max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
 
     // Sleeve: the mark when nothing is playing; a click goes up into the player.
     match &track {
@@ -1373,8 +1374,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     }
     if focus > 0.0 && total > 0.0 {
         let col = theme::with_alpha(theme::text(), focus);
-        let g = widgets::galley(ui, &fmt_time(pos as u32), theme::semibold(11.5), theme::text(), 80.0);
-        ui.painter().galley(pos2(text_l, cy + 2.0), g, col);
+        let left_g = widgets::galley(ui, &fmt_time(pos as u32), theme::semibold(11.5), theme::text(), 80.0);
+        let left_w = left_g.size().x;
+        ui.painter().galley(pos2(text_l, cy + 2.0), left_g, col);
         let right_time = if app.show_total_duration {
             fmt_time(total.max(0.0) as u32)
         } else {
@@ -1383,15 +1385,17 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
         };
         let g = widgets::galley(ui, &right_time, theme::semibold(11.5), theme::text(), 80.0);
         let right_pos = pos2(text_r - g.size().x, cy + 2.0);
-        let right_rect = Rect::from_min_size(right_pos - vec2(4.0, 2.0), g.size() + vec2(8.0, 4.0));
-        let time_resp = ui.interact(right_rect, ui.scope_id().with("shell_time_toggle"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if app.show_total_duration { "Click to show remaining time" } else { "Click to show total length" });
-        if time_resp.clicked() {
-            app.show_total_duration = !app.show_total_duration;
+        if right_pos.x > text_l + left_w + 6.0 {
+            let right_rect = Rect::from_min_size(right_pos - vec2(4.0, 2.0), g.size() + vec2(8.0, 4.0));
+            let time_resp = ui.interact(right_rect, ui.scope_id().with("shell_time_toggle"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if app.show_total_duration { "Click to show remaining time" } else { "Click to show total length" });
+            if time_resp.clicked() {
+                app.show_total_duration = !app.show_total_duration;
+            }
+            let time_col = if time_resp.hovered() { theme::text() } else { col };
+            ui.painter().galley(right_pos, g, time_col);
         }
-        let time_col = if time_resp.hovered() { theme::text() } else { col };
-        ui.painter().galley(right_pos, g, time_col);
     }
 
     // Right: favourite, lyrics, up next, devices, (speed), volume. Hovering the volume slides a
@@ -1754,7 +1758,7 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
     if let Some(p) = vresp.interact_pointer_pos()
         && (vresp.dragged() || vresp.clicked())
     {
-        updated_vol = Some(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
+        updated_vol = Some(((p.x - track_r.left()) / track_r.width().max(1.0)).clamp(0.0, 1.0));
     }
     if vresp.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2002,7 +2006,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
                 .inner_margin(egui::Margin::symmetric(18, 12))
                 .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: theme::shade(0.45) })
                 .show(ui, |ui| {
-                    ui.set_max_width(520.0);
+                    ui.set_max_width((screen.width() - 48.0).clamp(120.0, 520.0));
                     let color = theme::text();
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(msg.as_str()).font(theme::regular(14.0)).color(color));

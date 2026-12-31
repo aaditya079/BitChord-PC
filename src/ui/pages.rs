@@ -247,7 +247,7 @@ fn video_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<
         while cols > 1.0 && (width - 20.0 * (cols - 1.0)) / cols < 240.0 {
             cols -= 1.0;
         }
-        let tile = ((width - 20.0 * (cols - 1.0)) / cols).min(330.0).min(width - 40.0);
+        let tile = ((width - 20.0 * (cols - 1.0)) / cols).min(330.0).min((width - 40.0).max(1.0));
         h_scroll(ui, id, nudge, cards.len(), tile, 20.0, |ui| {
             ui.spacing_mut().item_spacing.x = 20.0;
             for c in cards {
@@ -573,15 +573,15 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     // dealt one against the other the way Mochy's home deals its categories between
     // its own rows — two of its own first, the releases after the first round of
     // recommendation rows.
-    let reco: Vec<crate::recommend::Row> = app.reco.rows.clone();
-    let new_from = app.reco.new_from.clone();
+    let reco = &app.reco.rows;
+    let new_from = &app.reco.new_from;
     if app.home.as_ref().is_none_or(|h| h.shelves.is_empty()) && reco.is_empty() && new_from.is_empty() && app.home_rows.is_empty() {
         ui.add_space(40.0);
         ui.label(RichText::new("Nothing here yet").color(theme::text_dim()));
     }
     let show_shelf = |title: &str, hidden: &[String]| !hidden.iter().any(|h| h.eq_ignore_ascii_case(title));
     let mut section_names: Vec<String> = Vec::new();
-    let hidden = app.home_hidden.clone();
+    let hidden = &app.home_hidden;
     // Which local row is next: recently played and most played open the page, keep
     // listening and the forgotten favourites follow against the recommendation rows.
     let mut local = 0usize;
@@ -591,13 +591,13 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         }
         if i == 3 && !new_from.is_empty() {
             section_names.push("New from your artists".to_owned());
-            if show_shelf("New from your artists", &hidden) {
-                card_row(ui, "reco-new", "New from your artists", &new_from, &mut app.actions);
+            if show_shelf("New from your artists", hidden) {
+                card_row(ui, "reco-new", "New from your artists", new_from, &mut app.actions);
             }
         }
         let id = format!("reco-{i}-{}", r.title);
         section_names.push(r.title.clone());
-        if show_shelf(&r.title, &hidden) {
+        if show_shelf(&r.title, hidden) {
             reco_grid(ui, &rows, &app.liked, &mut app.actions, &id, r);
         }
     }
@@ -606,8 +606,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if reco.len() < 3 && !new_from.is_empty() {
         section_names.push("New from your artists".to_owned());
-        if show_shelf("New from your artists", &hidden) {
-            card_row(ui, "reco-new", "New from your artists", &new_from, &mut app.actions);
+        if show_shelf("New from your artists", hidden) {
+            card_row(ui, "reco-new", "New from your artists", new_from, &mut app.actions);
         }
     }
     // From the community — playlists off the artists you play that aren't YouTube's
@@ -615,19 +615,19 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     // wide frames with the words laid over the top
     if !app.community.is_empty() {
         section_names.push("From the community".to_owned());
-        if show_shelf("From the community", &hidden) {
+        if show_shelf("From the community", hidden) {
             video_row(ui, "local-community", "From the community", &app.community, &mut app.actions);
         }
     }
     if !app.live_shows.is_empty() {
         section_names.push("Live shows".to_owned());
-        if show_shelf("Live shows", &hidden) {
+        if show_shelf("Live shows", hidden) {
             video_row(ui, "local-live", "Live shows", &app.live_shows, &mut app.actions);
         }
     }
     if !app.videos_for_you.is_empty() {
         section_names.push("Music videos for you".to_owned());
-        if show_shelf("Music videos for you", &hidden) {
+        if show_shelf("Music videos for you", hidden) {
             video_row(ui, "local-videos", "Music videos for you", &app.videos_for_you, &mut app.actions);
         }
     }
@@ -645,12 +645,12 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         // "All time hits" after the first feed shelf, the way Mochy slots the charts in
         if pos == 1 && !app.all_time_hits.is_empty() {
             section_names.push("All time hits".to_owned());
-            if show_shelf("All time hits", &hidden) {
+            if show_shelf("All time hits", hidden) {
                 card_row(ui, "local-hits", "All time hits", &app.all_time_hits, &mut app.actions);
             }
         }
         section_names.push(s.title.clone());
-        if !show_shelf(&s.title, &hidden) {
+        if !show_shelf(&s.title, hidden) {
             continue;
         }
         let id = format!("home-{i}-{}", s.title);
@@ -753,11 +753,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                         let is_hidden = app.home_hidden.iter().any(|h| h.eq_ignore_ascii_case(name));
                         let ord_pos = order.iter().position(|n| n.eq_ignore_ascii_case(name));
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(name)
-                                    .font(theme::regular(13.0))
-                                    .color(if is_hidden { theme::text_faint() } else { theme::text() }),
-                            );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if pill(ui, if is_hidden { "Show" } else { "Hide" }, None, is_hidden).clicked() {
                                     if is_hidden {
@@ -774,6 +769,16 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                                         move_req = Some((p, -1));
                                     }
                                 }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(name)
+                                                .font(theme::regular(13.0))
+                                                .color(if is_hidden { theme::text_faint() } else { theme::text() }),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
                             });
                         });
                         if idx + 1 < unique.len() {
@@ -1013,8 +1018,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     super::shell::search_field(app, ui, ui.available_width().min(560.0));
     // Where the search looks, as on the website: everywhere, or your own music.
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for (scope, label) in [(crate::ytm::Scope::Everywhere, "YT Music"), (crate::ytm::Scope::Library, "Library"), (crate::ytm::Scope::Uploads, "Uploads")] {
             if widgets::chip(ui, label, app.search_scope == scope).clicked() && app.search_scope != scope {
                 app.search_scope = scope;
@@ -1070,10 +1075,10 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     }
     ui.add_space(14.0);
     // Top result: the first artist when the query names one, otherwise the first song.
-    ui.horizontal_top(|ui| {
-        if let Some(top) = r.artists.first().filter(|a| a.title.eq_ignore_ascii_case(q.trim())) {
-            top_result(ui, top, false, false, acts);
-        } else if let Some(t) = tracks.first().copied() {
+    let top_card = if let Some(top) = r.artists.first().filter(|a| a.title.eq_ignore_ascii_case(q.trim())) {
+        Some((top.clone(), false, false))
+    } else {
+        tracks.first().copied().map(|t| {
             let c = Card {
                 title: t.title.clone(),
                 subtitle: format!("{} • {}", if t.music_video { "Video" } else { "Song" }, t.artist_line()),
@@ -1082,10 +1087,10 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
                 round: false,
                 links: t.artists.clone(),
             };
-            let liked_it = liked.contains(&t.id);
-            top_result(ui, &c, pick, liked_it, acts);
-        }
-        ui.add_space(24.0);
+            (c, pick, liked.contains(&t.id))
+        })
+    };
+    let songs_block = |ui: &mut Ui, drag: &mut Option<row_drag::RowDrag>, acts: &mut Vec<Action>| {
         ui.vertical(|ui| {
             ui.label(RichText::new("Songs").font(theme::bold(24.0)));
             ui.add_space(8.0);
@@ -1102,7 +1107,22 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
             }
             row_drag::carry(ui, drag, ids("songs"));
         });
-    });
+    };
+    if ui.available_width() >= 760.0 {
+        ui.horizontal_top(|ui| {
+            if let Some((c, is_pick, liked_it)) = &top_card {
+                top_result(ui, c, *is_pick, *liked_it, acts);
+                ui.add_space(24.0);
+            }
+            songs_block(ui, drag, acts);
+        });
+    } else {
+        if let Some((c, is_pick, liked_it)) = &top_card {
+            top_result(ui, c, *is_pick, *liked_it, acts);
+            ui.add_space(20.0);
+        }
+        songs_block(ui, drag, acts);
+    }
     card_row(ui, "s-artists", "Artists", &r.artists, acts);
     card_row(ui, "s-albums", "Albums", &r.albums, acts);
     if !videos.is_empty() && !app.hide_search_videos {
@@ -1214,7 +1234,7 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
 fn top_result(ui: &mut Ui, c: &Card, pick: bool, liked: bool, acts: &mut Vec<Action>) {    ui.vertical(|ui| {
         ui.label(RichText::new("Top result").font(theme::bold(24.0)));
         ui.add_space(8.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(420.0, 236.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().clamp(160.0, 420.0), 236.0), Sense::click());
         let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), 0.2);
         ui.painter().rect_filled(rect, 14.0, theme::glass(0.07 + 0.05 * h));
@@ -1341,8 +1361,8 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             // Saving only applies to someone else's playlist or an album.
             let save_id = if is_album { c.save_id.clone() } else { (!c.owned).then(|| id.to_owned()) };
             let owned = !is_album && c.owned;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
                 play_pill(ui, acts, &target, tracks, play_order.as_deref());
                 if circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), "Shuffle", false).clicked() && !tracks.is_empty() {
                     let mut t = tracks.clone();
@@ -1626,8 +1646,8 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     ui.add_space(18.0);
     // An artist of your uploads: all your songs by them, as on the website.
     let uploaded = crate::ytm::uploaded(id);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
         play_pill(ui, acts, &Target::Artist(id.to_owned()), top, None);
         if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() && !top.is_empty() {
             let mut t = top.clone();
@@ -1713,10 +1733,8 @@ fn artist_shelf(app: &mut App, ui: &mut Ui, artist: &str, title: &str, now: f64)
     // The header: the shelf's name over the artist, whose name goes back to their page.
     ui.label(RichText::new(s.title.to_uppercase()).font(theme::semibold(12.0)).color(theme::text_dim()));
     let (name_rect, name_r) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 46.0), Sense::click());
-    ui.painter().text(name_rect.left_center(), Align2::LEFT_CENTER, &s.artist_name, theme::bold(40.0), theme::text());
-    if name_r.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
+    widgets::text_at(ui, pos2(name_rect.left(), name_rect.center().y - 24.0), &s.artist_name, theme::bold(40.0), theme::text(), name_rect.width());
+    let name_r = name_r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if name_r.clicked() {
         acts.push(Action::Go(Page::Artist(artist.to_owned())));
     }
@@ -1779,8 +1797,8 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         return;
     }
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
         let podcasts = app.show_podcasts;
         for (t, label) in [(LibTab::Playlists, "Playlists"), (LibTab::Songs, "Liked songs"), (LibTab::Albums, "Albums"), (LibTab::Artists, "Artists"), (LibTab::Podcasts, "Podcasts"), (LibTab::History, "History"), (LibTab::Uploads, "Uploads")].into_iter().filter(|(t, _)| podcasts || *t != LibTab::Podcasts) {
             if chip(ui, label, tab == t).clicked() {
@@ -1838,7 +1856,8 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             let Some(o) = app.lists.get(super::LIKED_MUSIC) else { return };
             let liked = &o.c.tracks;
             if !liked.is_empty() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
                         // All of it from the top, in the order it's sorted.
                         let plays = match app.sorts.sorted(super::LIKED_MUSIC, liked) {
@@ -1877,8 +1896,8 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             }
             match tab {
                 LibTab::Playlists => {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         if pill(ui, "New playlist", None, false).clicked() {
                             app.actions.push(Action::NewPlaylist(Vec::new()));
                         }
@@ -1926,7 +1945,8 @@ fn listening_stats_card(app: &mut App, ui: &mut Ui) {
         .corner_radius(12.0)
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 ui.label(egui::RichText::new("Listening Replay").font(theme::semibold(15.0)).color(theme::text()));
                 ui.add_space(8.0);
                 for (year_opt, label) in [(None, "All time"), (Some(2026), "2026"), (Some(2025), "2025")] {
@@ -1934,25 +1954,23 @@ fn listening_stats_card(app: &mut App, ui: &mut Ui) {
                         app.replay_year = year_opt;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill(ui, "Export", Some(icon::DOWNLOAD), false).clicked()
-                        && let Ok(json) = app.listening.export_json()
-                            && let Some(path) = rfd::FileDialog::new().set_file_name("bitchord-listening-history.json").add_filter("JSON", &["json"]).save_file() {
-                                let _ = std::fs::write(&path, json);
-                                app.toast("Listening history exported");
-                            }
-                    if pill(ui, "Import", Some(icon::UPLOAD), false).clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
-                            && let Ok(content) = std::fs::read_to_string(&path) {
-                                match app.listening.import_json(&content) {
-                                    Ok(n) => {
-                                        app.save_listening();
-                                        app.toast(format!("Imported {n} listening events"));
-                                    }
-                                    Err(e) => app.toast(format!("Import failed: {e}")),
+                if pill(ui, "Import", Some(icon::UPLOAD), false).clicked()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
+                        && let Ok(content) = std::fs::read_to_string(&path) {
+                            match app.listening.import_json(&content) {
+                                Ok(n) => {
+                                    app.save_listening();
+                                    app.toast(format!("Imported {n} listening events"));
                                 }
+                                Err(e) => app.toast(format!("Import failed: {e}")),
                             }
-                });
+                        }
+                if pill(ui, "Export", Some(icon::DOWNLOAD), false).clicked()
+                    && let Ok(json) = app.listening.export_json()
+                        && let Some(path) = rfd::FileDialog::new().set_file_name("bitchord-listening-history.json").add_filter("JSON", &["json"]).save_file() {
+                            let _ = std::fs::write(&path, json);
+                            app.toast("Listening history exported");
+                        }
             });
             ui.add_space(8.0);
             ui.label(
@@ -2019,8 +2037,8 @@ fn uploads_tab(app: &mut App, ui: &mut Ui, now: f64, rows: &Rows) {
     ui.label(RichText::new("Songs from this computer, played straight from their files: nothing is uploaded, and a FLAC plays as the FLAC it is. Add files or a folder, or drop them anywhere on the window.").font(theme::regular(13.0)).color(theme::text_dim()));
     ui.add_space(10.0);
     let empty = app.local.is_empty();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
         if pill(ui, "Add music", Some(icon::MUSIC), false).clicked() {
             app.pick_local(ui.ctx());
         }
@@ -2128,12 +2146,12 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
             });
             ui.add_space(10.0);
             let rows = Rows::new(app, now);
-            let local_tracks = app.local.clone();
-            list(ui, &rows, &app.liked, &local_tracks, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local-empty"), &mut app.actions);
+            list(ui, &rows, &app.liked, &app.local, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local-empty"), &mut app.actions);
         }
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
             // All of them from the top, in the order they're sorted.
             let plays = match app.sorts.sorted("downloads", songs) {
@@ -2178,8 +2196,7 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
             }
         });
         ui.add_space(10.0);
-        let local_tracks = app.local.clone();
-        list(ui, &rows, &app.liked, &local_tracks, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local"), &mut app.actions);
+        list(ui, &rows, &app.liked, &app.local, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local"), &mut app.actions);
     }
 }
 

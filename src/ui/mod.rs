@@ -1372,6 +1372,8 @@ impl App {
             let b = backend.clone();
             move || b.wake()
         })));
+        let listening_scope = crate::webmusic::Session::load(&data_dir).and_then(|s| s.account_scope());
+        let edge_monitor_gains: std::collections::HashMap<String, f32> = get("edge_monitor_gains").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let mut app = Self {
             backend,
             audio,
@@ -1488,11 +1490,8 @@ impl App {
             recoveries: 0,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
             shuffle_mode: get("shuffle_mode").map_or(ShuffleMode::Off, |v| ShuffleMode::from_key(&v)),
-            listening: {
-                let scope = crate::webmusic::Session::load(&data_dir).and_then(|s| s.account_scope());
-                crate::listening::Listening::load(&data_dir, scope.as_deref())
-            },
-            listening_scope: crate::webmusic::Session::load(&data_dir).and_then(|s| s.account_scope()),
+            listening: crate::listening::Listening::load(&data_dir, listening_scope.as_deref()),
+            listening_scope,
             watched: None,
             watched_frame: 0.0,
             normalize: get("normalize").map_or_else(Default::default, |v| crate::audio::Normalize::from_key(&v)),
@@ -1745,11 +1744,10 @@ impl App {
             edge_pause_fullscreen: get("edge_pause_fullscreen").is_some_and(|v| v == "1"),
             edge_disabled_monitors: {
                 let disabled: Vec<String> = get("edge_disabled_monitors").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-                let gains: std::collections::HashMap<String, f32> = get("edge_monitor_gains").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-                crate::edge_overlay::set_monitor_overrides(disabled.clone(), gains);
+                crate::edge_overlay::set_monitor_overrides(disabled.clone(), edge_monitor_gains.clone());
                 disabled
             },
-            edge_monitor_gains: get("edge_monitor_gains").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            edge_monitor_gains,
             edge_custom_presets: get("edge_custom_presets").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             edge_new_preset_name: String::new(),
             edge_test_beat_until: None,
@@ -2053,7 +2051,7 @@ impl App {
             Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
             Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
             Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
-            Page::ArtistShelf { artist, title } => self.shelf.as_ref().is_some_and(|s| s.key == (artist.clone(), title.clone()) && !s.loading),
+            Page::ArtistShelf { artist, title } => self.shelf.as_ref().is_some_and(|s| s.key.0 == *artist && s.key.1 == *title && !s.loading),
             Page::Library(LibTab::History) => self.history.is_some(),
             Page::Library(LibTab::Uploads) => self.uploads.is_some() || !self.logged_in,
             Page::Downloads => true,
@@ -2760,8 +2758,13 @@ impl eframe::App for App {
         let accent = self.accent_color();
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
         // How far each album or playlist being downloaded has got, for its cover's veil.
-        let progress: Arc<Vec<(String, f32)>> = Arc::new(self.download_runs.iter().filter(|r| !r.title.is_empty()).map(|r| (r.key.clone(), r.done as f32 / r.total.max(1) as f32)).collect());
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("download-progress"), progress));
+        let progress_id = egui::Id::unique("download-progress");
+        if self.download_runs.is_empty() {
+            ctx.data_mut(|d| d.remove_temp::<Arc<Vec<(String, f32)>>>(progress_id));
+        } else {
+            let progress: Arc<Vec<(String, f32)>> = Arc::new(self.download_runs.iter().filter(|r| !r.title.is_empty()).map(|r| (r.key.clone(), r.done as f32 / r.total.max(1) as f32)).collect());
+            ctx.data_mut(|d| d.insert_temp(progress_id, progress));
+        }
         let app_style = &look.app;
         // Once now playing has slid all the way up it hides everything but the player
         // bar, so the pages and the full-screen background under it aren't drawn.

@@ -294,7 +294,8 @@ impl BandAnalyzer {
     /// Returns `Some(Bands)` when a hop finishes.
     #[inline]
     pub fn push(&mut self, sample: f32) -> Option<Bands> {
-        self.mono_acc += sample;
+        let s = if sample.is_finite() { sample } else { 0.0 };
+        self.mono_acc += s;
         self.ch_idx += 1;
         if self.ch_idx < self.channels {
             return None;
@@ -499,7 +500,8 @@ impl SpectrumBank {
     /// Feeds one interleaved sample; updates `out` every ~1024 frames (~23 ms at 44.1 kHz).
     #[inline]
     pub fn push(&mut self, sample: f32, out: Option<&[AtomicU32; BANDS]>) {
-        self.mono_acc += sample;
+        let s = if sample.is_finite() { sample } else { 0.0 };
+        self.mono_acc += s;
         self.ch_idx += 1;
         if self.ch_idx < self.channels {
             return;

@@ -1359,7 +1359,7 @@ impl View {
         if !lyrics.songwriters.is_empty() {
             let names = &lyrics.songwriters;
             let text = if names.len() > 1 { format!("Written by {} & {}", names[..names.len() - 1].join(", "), names[names.len() - 1]) } else { format!("Written by {}", names[0]) };
-            let font = theme::regular((cfg.size * 0.4).max(12.0));
+            let font = theme::regular((cfg.size * 0.4).round().max(12.0));
             let h = ui.ctx().fonts_mut(|fv| fv.layout(text.clone(), font.clone(), Color32::WHITE, width - cfg.size * 0.5).size().y);
             blocks.push(Block {
                 line: None,
@@ -2516,6 +2516,9 @@ fn rasterize_glow(atlas: &Coverage, j: &GlowJob, ppp: f32, scratch: &mut Vec<f32
         let dy0 = (r.top() - origin.y) * ppp;
         let dw = r.width() * ppp;
         let dh = r.height() * ppp;
+        if dw <= 0.0 || dh <= 0.0 {
+            continue;
+        }
         let (ix0, iy0) = (dx0.floor().max(0.0) as usize, dy0.floor().max(0.0) as usize);
         let (ix1, iy1) = (((dx0 + dw).ceil() as usize).min(w), ((dy0 + dh).ceil() as usize).min(h));
         // Bilinear, with nothing outside the glyph's own texels: at another scale than the

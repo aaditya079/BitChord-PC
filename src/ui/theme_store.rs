@@ -358,17 +358,17 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
     let mut remove_slug: Option<String> = None;
     let mut download_req: Option<(String, bool)> = None;
 
-    let active_id = app.active_theme.clone();
-    let busy_slug = app.theme_store.busy_slug.clone();
+    let active_id = app.active_theme.as_deref();
+    let busy_slug = app.theme_store.busy_slug.as_deref();
     let loading = app.theme_store.loading;
-    let status = app.theme_store.status.clone();
-    let installed = app.theme_store.installed.clone();
-    let updates = app.theme_store.updates.clone();
-    let cards = app.theme_store.cards.clone();
+    let status = app.theme_store.status.as_deref();
+    let installed = &app.theme_store.installed;
+    let updates = &app.theme_store.updates;
+    let cards = &app.theme_store.cards;
+    let mut expanded = app.theme_store.expanded;
 
     settings_section(ui, "Community themes", None, Some(CREDIT_NOTE), |ui| {
         let count = cards.len();
-        let expanded = app.theme_store.expanded;
         let toggle_label = if expanded {
             if count > 0 { format!("▴ Hide themes ({count})") } else { "▴ Hide themes".to_owned() }
         } else if !installed.is_empty() {
@@ -381,7 +381,7 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             if pill(ui, &toggle_label, None, expanded).clicked() {
-                app.theme_store.expanded = !expanded;
+                expanded = !expanded;
             }
             if ui.add_enabled_ui(!loading, |ui| pill(ui, if loading { "Refreshing…" } else { "Refresh" }, None, false)).inner.clicked() {
                 do_refresh = true;
@@ -397,7 +397,7 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
             }
         });
 
-        if !app.theme_store.expanded {
+        if !expanded {
             return;
         }
 
@@ -421,9 +421,9 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
                 if idx > 0 {
                     divider(ui);
                 }
-                let is_active = active_id.as_deref() == Some(p.id.as_str());
+                let is_active = active_id == Some(p.id.as_str());
                 let upd = updates.get(&p.id);
-                let is_busy = busy_slug.as_deref() == Some(p.id.as_str());
+                let is_busy = busy_slug == Some(p.id.as_str());
                 let credit = if p.creators.is_empty() {
                     p.id.clone()
                 } else {
@@ -466,9 +466,9 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
                     divider(ui);
                 }
                 let local = installed.iter().find(|p| p.id == c.slug);
-                let is_active = active_id.as_deref() == Some(c.slug.as_str());
+                let is_active = active_id == Some(c.slug.as_str());
                 let upd = updates.get(&c.slug);
-                let is_busy = busy_slug.as_deref() == Some(c.slug.as_str());
+                let is_busy = busy_slug == Some(c.slug.as_str());
                 let desc = if c.owner.is_empty() {
                     format!("{} downloads", format_downloads(c.downloads))
                 } else {
@@ -508,6 +508,8 @@ pub(super) fn section(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+
+    app.theme_store.expanded = expanded;
 
     if do_refresh {
         start_refresh(app, ui.ctx());

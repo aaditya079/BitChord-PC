@@ -130,6 +130,8 @@ pub struct LayoutNode {
 pub struct ConstellationState {
     /// Cached layouts keyed by `(line_start_ms, line_index, quantized_w, quantized_h, quantized_scale)`.
     layout_cache: HashMap<(i32, usize, u32, u32, u32), Vec<LayoutNode>>,
+    /// Font choice the cached layouts were measured with (clears cache on change).
+    last_font: String,
     /// Smoothed active line transition value (`0.0..=1.0`).
     active_line_idx: Option<usize>,
     transition_t: f32,
@@ -218,9 +220,11 @@ pub fn extract_words(line: &Line) -> Vec<ConstellationWord> {
                     .saturating_add(p_dur.saturating_mul((i + 1) as i32) / seg_count);
                 if cur_text.is_empty() {
                     cur_start = s_start;
+                    cur_end = s_end;
+                } else {
+                    cur_end = cur_end.max(s_end);
                 }
                 cur_text.push_str(seg);
-                cur_end = cur_end.max(s_end);
                 if i + 1 < segs.len() {
                     flush(&mut words, &mut cur_text, cur_start, cur_end);
                 }
@@ -451,6 +455,11 @@ pub fn draw(
         ui.scope_id().with("constellation-lyrics"),
         Sense::click(),
     );
+    if state.last_font != font_choice {
+        state.layout_cache.clear();
+        state.last_font.clear();
+        state.last_font.push_str(font_choice);
+    }
     let painter = ui.painter_at(rect);
 
     let now_s = ui.ctx().input(|i| i.time);
@@ -591,7 +600,11 @@ pub fn draw(
     if hovered_any {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    ui.ctx().request_repaint();
+    // Only request an immediate frame while transitioning between lines; steady
+    // playback pacing is owned by the caller so paused views stop repainting.
+    if state.transition_t < 1.0 {
+        ui.ctx().request_repaint();
+    }
     seek_target
 }
 

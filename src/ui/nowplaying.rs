@@ -421,8 +421,10 @@ fn edge_volume(app: &mut App, ui: &mut Ui, full: Rect, content: Rect, strip_righ
         ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(pts.clone(), egui::epaint::PathStroke::new(w, theme::with_alpha(accent, a * reveal)))));
     }
     // Round caps: egui paths end square, the reference's glow doesn't.
-    if len > 0.01 {
-        for p in [pts[0], *pts.last().unwrap()] {
+    if len > 0.01
+        && let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+    {
+        for p in [first, last] {
             ui.painter().circle_filled(p, 1.5, theme::with_alpha(accent, reveal));
         }
     }
@@ -651,7 +653,10 @@ fn video_fullscreen(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model
         if let Some(p) = seek.hover_pos() {
             let t = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
             let g = widgets::galley(ui, &super::fmt_time(t as u32), theme::semibold(12.0), Color32::WHITE, 80.0);
-            let tip = Rect::from_center_size(pos2(p.x, line_y - 22.0), g.size() + vec2(12.0, 6.0));
+            let tip_size = g.size() + vec2(12.0, 6.0);
+            let half_w = tip_size.x * 0.5;
+            let tip_x = p.x.clamp(rect.left() + half_w + 4.0, (rect.right() - half_w - 4.0).max(rect.left() + half_w + 4.0));
+            let tip = Rect::from_center_size(pos2(tip_x, line_y - 22.0), tip_size);
             ui.painter().rect_filled(tip, 6.0, theme::shade(0.75));
             ui.painter().galley(tip.min + vec2(6.0, 3.0), g, Color32::WHITE);
         }
@@ -1398,9 +1403,9 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
             let next_start = lyrics.lines.get(idx + 1).map(|l| l.start).unwrap_or(line.start + 3500);
             let span = (next_start.saturating_sub(line.start)).clamp(800, 5500) as f32;
             let progress = ((pos_ms.saturating_sub(line.start)) as f32 / span).clamp(0.0, 1.0);
-            let chars: Vec<char> = line.text.chars().collect();
-            let shown_len = ((chars.len() as f32 * (progress * 1.15).min(1.0)).ceil() as usize).clamp(1, chars.len().max(1));
-            let mut shown: String = chars.into_iter().take(shown_len).collect();
+            let total_chars = line.text.chars().count();
+            let shown_len = ((total_chars as f32 * (progress * 1.15).min(1.0)).ceil() as usize).clamp(1, total_chars.max(1));
+            let mut shown: String = line.text.chars().take(shown_len).collect();
             if ((now * 2.0) as i32) % 2 == 0 {
                 shown.push('|');
             }
@@ -1604,7 +1609,7 @@ fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, lyrics: &Lyrics) {
         ui.label(egui::RichText::new("These lyrics aren't synced").font(theme::regular(13.0)).color(theme::text_faint()));
         ui.add_space(14.0);
         let style = &app.look().lyrics;
-        let size = (32.0 * style.size.clamp(0.6, 1.6)).min(rect.width() / 12.5).max(18.0);
+        let size = (32.0 * style.size.clamp(0.6, 1.6)).min(rect.width() / 12.5).max(18.0).round();
         for l in &lyrics.lines {
             let font = theme::lyric_font_for(&style.font, style.weight, size, &l.text);
             let color = theme::with_alpha(Color32::WHITE, 0.85);
@@ -2301,11 +2306,17 @@ fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
             if crate::edge_overlay::wayland_blocked() {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(
-                        egui::RichText::new("Wayland unsupported for screen-edge overlay")
-                            .font(theme::regular(11.0))
-                            .color(theme::text_faint()),
-                    );
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - 12.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("Wayland unsupported for screen-edge overlay")
+                                    .font(theme::regular(11.0))
+                                    .color(theme::text_faint()),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
             }
             ui.horizontal(|ui| {

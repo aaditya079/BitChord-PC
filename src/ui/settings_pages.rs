@@ -499,7 +499,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         let preamp_txt = format!("{:+.1} dB", app.preamp_db);
-        setting_row(ui, "Pre-amp gain", Some("Fine-tune global audio gain (-6.0 dB to +6.0 dB) for quiet headphones or softly mastered recordings. Peaks are protected by the lookahead limiter."), |ui| {
+        setting_row_wide(ui, "Pre-amp gain", Some("Fine-tune global audio gain (-6.0 dB to +6.0 dB) for quiet headphones or softly mastered recordings. Peaks are protected by the lookahead limiter."), 250.0, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&preamp_txt).font(theme::semibold(12.5)).color(theme::text_dim()));
                 let mut db = app.preamp_db;
@@ -528,7 +528,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
             if app.crossfade {
                 divider(ui);
-                setting_row(ui, "Crossfade length", None, |ui| {
+                setting_row_wide(ui, "Crossfade length", None, 280.0, |ui| {
                     if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, "Crossfade length").changed() {
                         app.set_crossfade();
                     }
@@ -714,7 +714,7 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
         ui.add_enabled_ui(app.tempo_on && !jam, |ui| {
             use crate::audio::tempo::{MAX_SPEED, MIN_SPEED};
             divider(ui);
-            setting_row(ui, "Speed", None, |ui| {
+            setting_row_wide(ui, "Speed", None, 290.0, |ui| {
                 step_slider(ui, &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), Some(1.0), times, "Speed");
             });
         });
@@ -746,7 +746,7 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
         });
         ui.add_enabled_ui(app.eq_on, |ui| {
             divider(ui);
-            setting_row(ui, "Preset", None, |ui| {
+            setting_row_wide(ui, "Preset", None, 430.0, |ui| {
                 let btn = dropdown_button(ui, eq::preset_name(&app.eq_gains).unwrap_or("Custom"), 180.0, "Equalizer preset");
                 let mut pick = None;
                 egui::Popup::menu(&btn).show(|ui| {
@@ -961,7 +961,7 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
                 app.backend.set_hires_source(&live_sources(app));
             }
             ui.add_space(6.0);
-            let field_w = (ui.available_width() - 150.0).max(120.0);
+            let field_w = (ui.available_width() - 200.0).max(120.0);
             ui.allocate_ui_with_layout(vec2(field_w, 42.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(field_w);
                 if super::text_field(ui, "", &mut app.hires_sources[i], false, "https://your-addon.example").changed() {
@@ -1079,10 +1079,7 @@ fn hires_test_button(app: &mut App, ui: &mut Ui, link: &str) {
     let slot = app.hires_tests.entry(link.to_owned()).or_default().clone();
     let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if matches!(state, Some(None)) {
-        ui.add_space(ui.available_width().min(76.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spinner();
-        });
+        ui.add_sized(vec2(52.0, 26.0), egui::Spinner::new());
         return;
     }
     if pill(ui, "Test", None, false).clicked() {
@@ -1145,58 +1142,56 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
             if i > 0 {
                 divider(ui);
             }
-            ui.horizontal(|ui| {
-                setting_row(ui, kind.label(), Some(source_blurb(kind)), |ui| {
-                    let health_pid = match kind {
-                        crate::backend::MusicSource::Monochrome => Some(crate::providers::ProviderId::Monochrome),
-                        crate::backend::MusicSource::JioSaavn => Some(crate::providers::ProviderId::JioSaavn),
-                        _ => None,
-                    };
-                    if let Some(pid) = health_pid {
-                        match crate::providers::health(pid) {
-                            crate::providers::HealthState::Healthy(ms) => {
-                                ui.label(egui::RichText::new(format!("Healthy ({ms} ms)")).font(theme::regular(12.0)).color(Color32::from_rgb(80, 200, 120)));
-                                ui.add_space(8.0);
-                            }
-                            crate::providers::HealthState::Degraded(_) => {
-                                ui.label(egui::RichText::new("Degraded").font(theme::regular(12.0)).color(Color32::from_rgb(235, 130, 80)));
-                                ui.add_space(8.0);
-                            }
-                            crate::providers::HealthState::Idle => {}
+            setting_row_wide(ui, kind.label(), Some(source_blurb(kind)), 250.0, |ui| {
+                let health_pid = match kind {
+                    crate::backend::MusicSource::Monochrome => Some(crate::providers::ProviderId::Monochrome),
+                    crate::backend::MusicSource::JioSaavn => Some(crate::providers::ProviderId::JioSaavn),
+                    _ => None,
+                };
+                if let Some(pid) = health_pid {
+                    match crate::providers::health(pid) {
+                        crate::providers::HealthState::Healthy(ms) => {
+                            ui.label(egui::RichText::new(format!("Healthy ({ms} ms)")).font(theme::regular(12.0)).color(Color32::from_rgb(80, 200, 120)));
+                            ui.add_space(8.0);
                         }
-                    }
-                    let mut on = match kind {
-                        crate::backend::MusicSource::Addons => app.addons_on,
-                        crate::backend::MusicSource::MonoServers => app.mono_servers_on,
-                        crate::backend::MusicSource::Monochrome => app.monochrome,
-                        crate::backend::MusicSource::JioSaavn => app.jiosaavn,
-                        crate::backend::MusicSource::Youtube => app.youtube_on,
-                    };
-                    if toggle(ui, &mut on, kind.label()).changed() {
-                        match kind {
-                            crate::backend::MusicSource::Addons => app.addons_on = on,
-                            crate::backend::MusicSource::MonoServers => app.mono_servers_on = on,
-                            crate::backend::MusicSource::Monochrome => app.monochrome = on,
-                            crate::backend::MusicSource::JioSaavn => app.jiosaavn = on,
-                            crate::backend::MusicSource::Youtube => app.youtube_on = on,
+                        crate::providers::HealthState::Degraded(_) => {
+                            ui.label(egui::RichText::new("Degraded").font(theme::regular(12.0)).color(Color32::from_rgb(235, 130, 80)));
+                            ui.add_space(8.0);
                         }
-                        app.apply_sources();
+                        crate::providers::HealthState::Idle => {}
                     }
-                    ui.add_space(8.0);
-                    // The arrows live beside the switch: up and down through the order.
-                    if widgets::icon_button(ui, icon::CHEVRON_UP, 11.0, "Move this source up", false).clicked()
-                        && i > 0
-                    {
-                        app.source_order.swap(i - 1, i);
-                        app.apply_sources();
+                }
+                let mut on = match kind {
+                    crate::backend::MusicSource::Addons => app.addons_on,
+                    crate::backend::MusicSource::MonoServers => app.mono_servers_on,
+                    crate::backend::MusicSource::Monochrome => app.monochrome,
+                    crate::backend::MusicSource::JioSaavn => app.jiosaavn,
+                    crate::backend::MusicSource::Youtube => app.youtube_on,
+                };
+                if toggle(ui, &mut on, kind.label()).changed() {
+                    match kind {
+                        crate::backend::MusicSource::Addons => app.addons_on = on,
+                        crate::backend::MusicSource::MonoServers => app.mono_servers_on = on,
+                        crate::backend::MusicSource::Monochrome => app.monochrome = on,
+                        crate::backend::MusicSource::JioSaavn => app.jiosaavn = on,
+                        crate::backend::MusicSource::Youtube => app.youtube_on = on,
                     }
-                    if widgets::icon_button(ui, icon::CHEVRON_DOWN, 11.0, "Move this source down", false).clicked()
-                        && i + 1 < app.source_order.len()
-                    {
-                        app.source_order.swap(i, i + 1);
-                        app.apply_sources();
-                    }
-                });
+                    app.apply_sources();
+                }
+                ui.add_space(8.0);
+                // The arrows live beside the switch: up and down through the order.
+                if widgets::icon_button(ui, icon::CHEVRON_UP, 11.0, "Move this source up", false).clicked()
+                    && i > 0
+                {
+                    app.source_order.swap(i - 1, i);
+                    app.apply_sources();
+                }
+                if widgets::icon_button(ui, icon::CHEVRON_DOWN, 11.0, "Move this source down", false).clicked()
+                    && i + 1 < app.source_order.len()
+                {
+                    app.source_order.swap(i, i + 1);
+                    app.apply_sources();
+                }
             });
             // The built-in streamer's check, under its own row: its own unit in a search.
             if kind == crate::backend::MusicSource::Monochrome && filter_show(ui, "Monochrome test connection") {
@@ -1321,15 +1316,12 @@ fn settings_provider_add(app: &mut App, ui: &mut Ui) {
             if resp.lost_focus() {
                 let link = app.provider_draft.trim().to_owned();
                 if !link.is_empty() && !matches!(slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(None)) {
-                    let running = matches!(slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(None));
-                    if !running {
-                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
-                        let (slot, http, link) = (slot, app.backend.http(), link);
-                        app.backend.spawn(async move {
-                            let (bitchord, mono) = tokio::join!(crate::hires::probe_link(&link, &http), crate::providers::probe_monochrome(&http, &link));
-                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(ProviderVerdicts { bitchord: Some((bitchord.good(), bitchord.message().to_owned())), mono: Some(mono) }));
-                        });
-                    }
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+                    let (slot, http, link) = (slot, app.backend.http(), link);
+                    app.backend.spawn(async move {
+                        let (bitchord, mono) = tokio::join!(crate::hires::probe_link(&link, &http), crate::providers::probe_monochrome(&http, &link));
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(ProviderVerdicts { bitchord: Some((bitchord.good(), bitchord.message().to_owned())), mono: Some(mono) }));
+                    });
                 }
             }
             provider_verdicts(app, ui, &typed, &state);
@@ -1423,7 +1415,7 @@ fn mono_servers_editor(app: &mut App, ui: &mut Ui) {
             continue;
         }
         ui.horizontal(|ui| {
-            let field_w = (ui.available_width() - 110.0).max(120.0);
+            let field_w = (ui.available_width() - 124.0).max(120.0);
             ui.allocate_ui_with_layout(vec2(field_w, 42.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(field_w);
                 if super::text_field(ui, "", &mut app.mono_servers[i], false, "https://monochrome.example").changed() {
@@ -1458,10 +1450,7 @@ fn mono_test_button(app: &mut App, ui: &mut Ui, link: &str) {
     let slot = app.mono_tests.entry(link.to_owned()).or_default().clone();
     let state = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if matches!(state, Some(None)) {
-        ui.add_space(ui.available_width().min(76.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spinner();
-        });
+        ui.add_sized(vec2(52.0, 26.0), egui::Spinner::new());
         return;
     }
     if pill(ui, "Test", None, false).clicked() {
@@ -1556,7 +1545,8 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
         let mut check = false;
         let mut view_notes = false;
         let update_ready = matches!(app.updater.as_ref().map(|u| u.state()), Some(State::Ready { .. }));
-        setting_row_wide(ui, "Check now", Some(&status), 340.0, |ui| {
+        let ctl_w = if update_ready { 430.0 } else { 290.0 };
+        setting_row_wide(ui, "Check now", Some(&status), ctl_w, |ui| {
             ui.add_enabled_ui(super::updatable(), |ui| {
                 check = pill(ui, "Check for updates", None, false).clicked();
             });
@@ -1629,7 +1619,7 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
             || "No directory set. Choose a local folder to automatically scan recursively on startup.".to_owned(),
             |d| format!("{}\nDeep recursive scan on launch for .flac, .mp3, .wav, .m4a.", d.display())
         );
-        setting_row(ui, "Local music folder", Some(&local_desc), |ui| {
+        setting_row_wide(ui, "Local music folder", Some(&local_desc), 220.0, |ui| {
             if pill(ui, if app.local_music_dir.is_some() { "Change" } else { "Choose" }, None, false).clicked()
                 && let Some(dir) = rfd::FileDialog::new().set_title("Select Local Music Folder").pick_folder() {
                     let d = dir.clone();
@@ -2056,8 +2046,9 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                             app.sync_edge_overlay();
                         }
                     }
+                    let mut apply_preset: Option<(String, String, bool)> = None;
                     let mut remove_id: Option<String> = None;
-                    for cp in app.edge_custom_presets.clone() {
+                    for cp in &app.edge_custom_presets {
                         let active = !app.edge_auto_colors
                             && app.edge_primary_hex.eq_ignore_ascii_case(&cp.primary_hex)
                             && app.edge_secondary_hex.eq_ignore_ascii_case(&cp.secondary_hex)
@@ -2075,16 +2066,19 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                             .stroke(stroke)
                             .corner_radius(999.0);
                             if ui.add(btn).clicked() {
-                                app.edge_auto_colors = false;
-                                app.edge_primary_hex = cp.primary_hex.clone();
-                                app.edge_secondary_hex = cp.secondary_hex.clone();
-                                app.edge_two_color = cp.two_color;
-                                app.sync_edge_overlay();
+                                apply_preset = Some((cp.primary_hex.clone(), cp.secondary_hex.clone(), cp.two_color));
                             }
                             if ui.small_button("×").on_hover_text("Delete custom preset").clicked() {
                                 remove_id = Some(cp.id.clone());
                             }
                         });
+                    }
+                    if let Some((primary, secondary, two_color)) = apply_preset {
+                        app.edge_auto_colors = false;
+                        app.edge_primary_hex = primary;
+                        app.edge_secondary_hex = secondary;
+                        app.edge_two_color = two_color;
+                        app.sync_edge_overlay();
                     }
                     if let Some(id) = remove_id {
                         app.edge_custom_presets.retain(|p| p.id != id);

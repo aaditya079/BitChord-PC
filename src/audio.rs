@@ -328,9 +328,10 @@ struct MixFx {
 
 impl MixFx {
     fn new(rate: u32, channels: u16) -> Option<Self> {
-        if channels > 8 {
+        if channels == 0 || channels > 8 {
             return None;
         }
+        let rate = rate.max(1);
         let frames = ((rate as usize * 3) / 4).clamp(2, FX_MAX_FRAMES);
         Some(Self {
             ring: vec![0.0; frames * channels as usize],
@@ -586,7 +587,8 @@ impl<S: rodio::Source> Iterator for Meter<S> {
         {
             return None;
         }
-        let mut s = self.inner.next()?;
+        let raw = self.inner.next()?;
+        let mut s = if raw.is_finite() { raw } else { 0.0 };
         if !self.tempo.done {
             self.analysis_acc += s * s;
         }
@@ -693,7 +695,7 @@ impl AudioHandle {
     }
 
     pub fn set_preamp(&self, db: f32) {
-        let clamped = db.clamp(-6.0, 6.0);
+        let clamped = if db.is_finite() { db.clamp(-6.0, 6.0) } else { 0.0 };
         self.status.preamp_db.store(clamped.to_bits(), Ordering::Relaxed);
         let level = Normalize::from_u8(self.status.normalize.load(Ordering::Relaxed));
         self.status.limit.store(level != Normalize::Off || clamped > 0.0, Ordering::Relaxed);
@@ -1572,11 +1574,13 @@ fn fill_i16(data: &mut [i16], consumer: &mut rtrb::Consumer<f32>) {
         && let Ok(chunk) = consumer.read_chunk(avail) {
             let (first, second) = chunk.as_slices();
             for (dst, &src) in data[..first.len()].iter_mut().zip(first) {
-                *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                let s = if src.is_finite() { src.clamp(-1.0, 1.0) } else { 0.0 };
+                *dst = (s * i16::MAX as f32) as i16;
             }
             let n1 = first.len();
             for (dst, &src) in data[n1..n1 + second.len()].iter_mut().zip(second) {
-                *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                let s = if src.is_finite() { src.clamp(-1.0, 1.0) } else { 0.0 };
+                *dst = (s * i16::MAX as f32) as i16;
             }
             written = n1 + second.len();
             chunk.commit_all();
@@ -1593,11 +1597,13 @@ fn fill_u16(data: &mut [u16], consumer: &mut rtrb::Consumer<f32>) {
         && let Ok(chunk) = consumer.read_chunk(avail) {
             let (first, second) = chunk.as_slices();
             for (dst, &src) in data[..first.len()].iter_mut().zip(first) {
-                *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+                let s = if src.is_finite() { src.clamp(-1.0, 1.0) } else { 0.0 };
+                *dst = ((s * 0.5 + 0.5) * u16::MAX as f32) as u16;
             }
             let n1 = first.len();
             for (dst, &src) in data[n1..n1 + second.len()].iter_mut().zip(second) {
-                *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+                let s = if src.is_finite() { src.clamp(-1.0, 1.0) } else { 0.0 };
+                *dst = ((s * 0.5 + 0.5) * u16::MAX as f32) as u16;
             }
             written = n1 + second.len();
             chunk.commit_all();

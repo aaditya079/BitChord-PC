@@ -293,7 +293,7 @@ pub(super) fn draw(
     pulse: f32,
     hover_pos: Option<Pos2>,
 ) -> bool {
-    if style == CoverStyle::Original {
+    if style == CoverStyle::Original || !rect.is_positive() {
         return false;
     }
     let Some(grid) = lookup_or_fetch(url, backend) else {
