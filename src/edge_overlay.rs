@@ -791,6 +791,7 @@ fn overrides_slot() -> &'static Mutex<MonitorOverrides> {
 
 /// Update per-monitor enable/disable list and brightness gain multipliers.
 pub fn set_monitor_overrides(disabled: Vec<String>, gains: std::collections::HashMap<String, f32>) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let changed = {
         let mut slot = overrides_slot().lock().unwrap_or_else(|e| e.into_inner());
         let diff = slot.disabled != disabled || slot.gains != gains;
@@ -860,6 +861,7 @@ fn current_config() -> EdgeConfig {
 
 /// Update the overlay configuration and start/wake the overlay thread as needed.
 pub fn update(cfg: EdgeConfig) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let changed = {
         let mut slot = config_slot().lock().unwrap_or_else(|e| e.into_inner());
         let prev = *slot;
