@@ -48,7 +48,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: windows-${{ matrix.arch }}
+          cache-on-failure: true
+          shared-key: release-windows-${{ matrix.arch }}
 
       - name: Check versions match
         shell: bash
@@ -151,6 +152,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
+          shared-key: release-linux-x86_64
 
       - name: Install libraries
         run: |
@@ -206,14 +210,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: macos-${{ matrix.arch }}
+          cache-on-failure: true
+          shared-key: release-macos-${{ matrix.arch }}
 
-      # The tests run on the Apple silicon runner itself; a release isn't published
-      # without them passing.
-      - name: Test
-        if: matrix.arch == 'aarch64'
-        run: cargo test --locked --target aarch64-apple-darwin
-
+      # Tests already run on macos-latest in tests.yml for every push to main,
+      # so skip rebuilding a second dev-profile dependency graph during release.
       - name: Build
         run: |
           cargo build --release --locked --target ${{ matrix.arch }}-apple-darwin
