@@ -182,6 +182,8 @@ If you enjoy BitChord PC and want to support ongoing development:
 
 BitChord PC collects zero telemetry or analytics. Network requests are strictly limited to user-initiated media playback, optional update checks against GitHub Releases, and user-enabled integrations (Discord Rich Presence, Last.fm, ListenBrainz, Mobile Connect, Subsonic, WLED, Jam, or configured audio/lyrics providers).
 
+Read the full privacy policy: **[PRIVACY.md](PRIVACY.md)** (also live at [app.bitchord-pc.workers.dev/privacy.html](https://app.bitchord-pc.workers.dev/privacy.html)).
+
 ## License
 
 BitChord is licensed under [GPL-3.0](LICENSE). Derived from [ytm-rs](https://github.com/grapedjuice/ytm-rs) (GPL-3.0), with upstream fixes and features from [Bitchord-Desktop-Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by [@LoserDenji](https://github.com/LoserDenji).

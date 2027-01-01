@@ -1,13 +1,14 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: BitChord.BitChordPC
-PackageVersion: 2.7.8
+PackageVersion: 2.8.4
 PackageLocale: en-US
 Publisher: BitChord Community
 PublisherUrl: https://github.com/aaditya079/BitChord-PC
 PublisherSupportUrl: https://github.com/aaditya079/BitChord-PC/issues
 PackageName: BitChord
 PackageUrl: https://app.bitchord-pc.workers.dev/
+PrivacyUrl: https://github.com/aaditya079/BitChord-PC/blob/main/PRIVACY.md
 License: GPL-3.0
 LicenseUrl: https://github.com/aaditya079/BitChord-PC/blob/main/LICENSE
 ShortDescription: Native Rust desktop client for YouTube Music
@@ -22,6 +23,6 @@ Tags:
   - audio
   - rust
   - desktop
-ReleaseNotesUrl: https://github.com/aaditya079/BitChord-PC/releases/tag/v2.7.8
+ReleaseNotesUrl: https://github.com/aaditya079/BitChord-PC/releases/tag/v2.8.4
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

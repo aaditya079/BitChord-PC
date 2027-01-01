@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — BitChord PC</title>
+  <meta name="description" content="Product-specific privacy policy for BitChord PC: local data storage, credential handling, external services, retention, and user controls.">
+  <link rel="canonical" href="https://app.bitchord-pc.workers.dev/privacy.html">
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0c0a0e;
+      color: #e8e6ea;
+      line-height: 1.6;
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    h1, h2, h3 { color: #ffffff; line-height: 1.3; }
+    h1 { font-size: 2rem; margin-bottom: 0.3rem; }
+    h2 { margin-top: 2rem; padding-bottom: 0.3rem; border-bottom: 1px solid #26222c; font-size: 1.3rem; }
+    a { color: #c084fc; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.94rem; }
+    th, td { text-align: left; padding: 10px 12px; border: 1px solid #26222c; vertical-align: top; }
+    th { background: #16131b; color: #fff; }
+    code { background: #1b1721; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }
+    .meta { color: #a39eab; font-size: 0.95rem; margin-bottom: 1.5rem; }
+  </style>
+</head>
+<body>
+  <p><a href="/">← Back to BitChord PC</a></p>
+  <h1>BitChord PC — Privacy Policy</h1>
+  <p class="meta">Last updated: January 1, 2027 · Source: <a href="https://github.com/aaditya079/BitChord-PC/blob/main/PRIVACY.md">PRIVACY.md on GitHub</a></p>
+
+  <p>BitChord PC is an open-source, native Rust desktop music client. <strong>BitChord PC collects zero telemetry, analytics, crash reports, or usage tracking.</strong> The developers do not operate a central user-data server and do not collect or sell your personal information.</p>
+
+  <h2>1. Data Stored Locally</h2>
+  <p>All app data is stored locally in your user directory (<code>%APPDATA%\BitChord</code> on Windows, <code>~/Library/Application Support/BitChord</code> on macOS, <code>~/.local/share/bitchord</code> on Linux):</p>
+  <ul>
+    <li><strong>Preferences &amp; UI state (<code>app.ron</code>):</strong> theme, layout, Bezel glow settings, EQ/playback preferences, and hidden sections.</li>
+    <li><strong>Listening history &amp; Replay stats:</strong> local play counts and timestamps kept solely on your device.</li>
+    <li><strong>Audio profiles:</strong> per-device EQ curves, imported AutoEq profiles, and per-song speed/EQ overrides.</li>
+    <li><strong>Caches:</strong> bounded artwork cache, synced lyrics LRU cache, and temporary metadata/stream caches.</li>
+    <li><strong>Downloads &amp; local library metadata:</strong> tracks you download with embedded tags/artwork and optional <code>.lrc</code> sidecars, plus indexed metadata for your local music folder.</li>
+  </ul>
+
+  <h2>2. Token &amp; Credential Handling</h2>
+  <p>Account credentials and API tokens (Google/YouTube cookies, optional Last.fm/ListenBrainz tokens, Subsonic credentials, Spotify import tokens, proxy password, Mobile Connect pairing keys, and configured addon URLs) are stored in your operating system credential store (Windows Credential Manager, macOS Keychain, or Linux Secret Service). Where no keyring daemon is available on Linux/macOS, fallback <code>.secret</code> files are encrypted at rest with AES-256-GCM (<code>BCV1</code> envelope). Credentials are never logged and only sent to their intended HTTPS origin.</p>
+
+  <h2>3. External Recipients &amp; Purposes</h2>
+  <table>
+    <thead><tr><th>Service</th><th>Purpose</th><th>Data Sent</th></tr></thead>
+    <tbody>
+      <tr><td><strong>YouTube / Google</strong></td><td>Search, browsing, audio/video streaming, OAuth sign-in, library, likes, comments, playlists.</td><td>Queries, video/playlist IDs, IP address, and (when signed in) session cookies / <code>SAPISIDHASH</code>.</td></tr>
+      <tr><td><strong>Lyrics Providers</strong></td><td>Fetch synced/plain lyrics (LRCLib, Better Lyrics, Unison, BiniLyrics, LyricsPlus, Musixmatch, PaxSenix, Genius).</td><td>Track title, artist, album, duration, IP address.</td></tr>
+      <tr><td><strong>GitHub Releases</strong></td><td>Optional update checks (HTTPS-only, SHA-256 verified).</td><td>Standard HTTPS request and IP address.</td></tr>
+      <tr><td><strong>Hi-Res Addons / Subsonic</strong></td><td>Optional user-configured alternate or self-hosted audio streams.</td><td>Requests sent to the URL you configure; track metadata / server auth.</td></tr>
+      <tr><td><strong>SponsorBlock</strong></td><td>Optional skipping of non-music segments in music videos.</td><td>Video ID (or prefix) and IP address.</td></tr>
+      <tr><td><strong>iTunes Search API</strong></td><td>Artwork fallback for local files when Discord image hosting is off (24h local cache).</td><td>Track title and artist name.</td></tr>
+      <tr><td><strong>Discord / Last.fm / ListenBrainz</strong></td><td>Optional opt-in Rich Presence and scrobbling.</td><td>Now playing metadata, timestamps, and your session key / user token.</td></tr>
+      <tr><td><strong>Community Themes / Jam / Spotify Import</strong></td><td>Optional user-initiated theme downloads, synced rooms, or playlist import.</td><td>Only the data required for the action you start.</td></tr>
+    </tbody>
+  </table>
+  <p><strong>Local-only features</strong> (Cross Control web remote, BitChord Mobile Connect mDNS/AES-256-GCM, LAN Cast discovery, WLED UDP, OpenRGB, SteelSeries GameSense, ASUS ACPI) operate strictly on your local device or LAN.</p>
+
+  <h2>4. Retention &amp; Deletion</h2>
+  <p>Local data remains until you clear caches/downloads in the app or delete the BitChord data directory. Uninstalling removes application binaries; delete <code>%APPDATA%\BitChord</code> afterward to remove remaining local data and caches. Third-party services retain data under their own privacy policies.</p>
+
+  <h2>5. Account Removal &amp; User Controls</h2>
+  <ul>
+    <li><strong>Sign out:</strong> use <em>Settings › Account → Sign out</em> (or <em>Disconnect</em> for Last.fm / ListenBrainz) to immediately delete stored tokens from the OS credential store.</li>
+    <li><strong>Opt-in controls:</strong> use BitChord PC without signing in, toggle off any optional integration, configure or disable external providers, or set a System/Custom/Off proxy.</li>
+  </ul>
+
+  <h2>6. Contact &amp; Updates</h2>
+  <p>Questions or privacy requests can be opened at <a href="https://github.com/aaditya079/BitChord-PC/issues">github.com/aaditya079/BitChord-PC/issues</a>. Updates to this policy will be posted here and in <a href="https://github.com/aaditya079/BitChord-PC/blob/main/PRIVACY.md">PRIVACY.md</a>.</p>
+</body>
+</html>
