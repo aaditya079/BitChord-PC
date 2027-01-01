@@ -2198,8 +2198,74 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
                 .color(theme::text_dim()),
         );
         ui.add_space(10.0);
+
+        // User-created local playlists (#36).
+        if !app.local_playlists.is_empty() {
+            let mut del_pl: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                for (pi, pl) in app.local_playlists.iter().enumerate() {
+                    egui::Frame::new()
+                        .fill(theme::surface_fill())
+                        .stroke(theme::glass_stroke())
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                                let pl_tracks: Vec<Track> = pl
+                                    .ids
+                                    .iter()
+                                    .filter_map(|id| app.local.iter().find(|t| &t.id == id).cloned())
+                                    .collect();
+                                ui.label(RichText::new(format!("{} ({})", pl.name, pl_tracks.len())).font(theme::semibold(12.5)).color(theme::text()));
+                                if !pl_tracks.is_empty() && pill(ui, "Play", Some(icon::PLAY), false).clicked() {
+                                    app.actions.push(Action::Play(pl_tracks.clone(), 0));
+                                }
+                                if !pl_tracks.is_empty() && pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
+                                    let mut sh = pl_tracks;
+                                    super::shuffle(&mut sh);
+                                    app.actions.push(Action::Play(sh, 0));
+                                }
+                                if ui.button("×").on_hover_text("Delete local playlist").clicked() {
+                                    del_pl = Some(pi);
+                                }
+                            });
+                        });
+                }
+            });
+            if let Some(pi) = del_pl {
+                app.local_playlists.remove(pi);
+            }
+            ui.add_space(10.0);
+        }
+
         let filter_id = egui::Id::unique("downloads-local-filter");
+        let artist_id = egui::Id::unique("downloads-local-artist");
+        let album_id = egui::Id::unique("downloads-local-album");
+        let pl_name_id = egui::Id::unique("downloads-local-pl-name");
         let mut query = ui.data(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
+        let mut artist_f = ui.data(|d| d.get_temp::<String>(artist_id)).unwrap_or_default();
+        let mut album_f = ui.data(|d| d.get_temp::<String>(album_id)).unwrap_or_default();
+        let mut pl_name = ui.data(|d| d.get_temp::<String>(pl_name_id)).unwrap_or_default();
+
+        let mut artists: Vec<String> = app
+            .local
+            .iter()
+            .map(|t| t.artist_line())
+            .filter(|a| !a.is_empty())
+            .collect();
+        artists.sort();
+        artists.dedup();
+        let mut albums: Vec<String> = app
+            .local
+            .iter()
+            .filter_map(|t| t.album.as_ref().map(|a| a.name.clone()))
+            .filter(|a| !a.is_empty())
+            .collect();
+        albums.sort();
+        albums.dedup();
+
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             if pill(ui, "Play local", Some(icon::PLAY), false).clicked() {
@@ -2214,35 +2280,110 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
                 .add(
                     egui::TextEdit::singleline(&mut query)
                         .hint_text("Search local music…")
-                        .desired_width(220.0),
+                        .desired_width(200.0),
                 )
                 .changed()
             {
                 ui.data_mut(|d| d.insert_temp(filter_id, query.clone()));
             }
-            if !query.is_empty() && pill(ui, "Clear", None, false).clicked() {
+            let a_label = if artist_f.is_empty() { "All artists" } else { &artist_f };
+            let abtn = dropdown_button(ui, a_label, 140.0, "Filter by artist");
+            egui::Popup::menu(&abtn).show(|ui| {
+                ui.set_width(180.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    if option_row(ui, "All artists", artist_f.is_empty()).clicked() {
+                        artist_f.clear();
+                        ui.data_mut(|d| d.remove::<String>(artist_id));
+                        ui.close();
+                    }
+                    for a in &artists {
+                        if option_row(ui, a, artist_f == *a).clicked() {
+                            artist_f = a.clone();
+                            ui.data_mut(|d| d.insert_temp(artist_id, a.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            let al_label = if album_f.is_empty() { "All albums" } else { &album_f };
+            let albtn = dropdown_button(ui, al_label, 140.0, "Filter by album");
+            egui::Popup::menu(&albtn).show(|ui| {
+                ui.set_width(180.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    if option_row(ui, "All albums", album_f.is_empty()).clicked() {
+                        album_f.clear();
+                        ui.data_mut(|d| d.remove::<String>(album_id));
+                        ui.close();
+                    }
+                    for al in &albums {
+                        if option_row(ui, al, album_f == *al).clicked() {
+                            album_f = al.clone();
+                            ui.data_mut(|d| d.insert_temp(album_id, al.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if (!query.is_empty() || !artist_f.is_empty() || !album_f.is_empty()) && pill(ui, "Clear", None, false).clicked() {
                 query.clear();
-                ui.data_mut(|d| d.remove::<String>(filter_id));
+                artist_f.clear();
+                album_f.clear();
+                ui.data_mut(|d| {
+                    d.remove::<String>(filter_id);
+                    d.remove::<String>(artist_id);
+                    d.remove::<String>(album_id);
+                });
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         let q = query.trim().to_ascii_lowercase();
-        let filtered_idx: Option<Vec<usize>> = (!q.is_empty()).then(|| {
+        let any_filter = !q.is_empty() || !artist_f.is_empty() || !album_f.is_empty();
+        let filtered_idx: Option<Vec<usize>> = any_filter.then(|| {
             app.local
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| {
-                    t.title.to_ascii_lowercase().contains(&q)
+                    (q.is_empty()
+                        || t.title.to_ascii_lowercase().contains(&q)
                         || t.artist_line().to_ascii_lowercase().contains(&q)
-                        || t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("").to_ascii_lowercase().contains(&q)
+                        || t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("").to_ascii_lowercase().contains(&q))
+                        && (artist_f.is_empty() || t.artist_line() == artist_f)
+                        && (album_f.is_empty() || t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("") == album_f)
                 })
                 .map(|(i, _)| i)
                 .collect()
         });
+        // Save filtered (or all) local tracks as a local playlist (#36).
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut pl_name)
+                        .hint_text("New local playlist name…")
+                        .desired_width(190.0),
+                )
+                .changed()
+            {
+                ui.data_mut(|d| d.insert_temp(pl_name_id, pl_name.clone()));
+            }
+            let save_count = filtered_idx.as_ref().map_or(app.local.len(), Vec::len);
+            if !pl_name.trim().is_empty() && save_count > 0 && pill(ui, &format!("+ Save ({save_count})"), None, false).clicked() {
+                let ids: Vec<String> = match &filtered_idx {
+                    Some(idxs) => idxs.iter().map(|&i| app.local[i].id.clone()).collect(),
+                    None => app.local.iter().map(|t| t.id.clone()).collect(),
+                };
+                let name = pl_name.trim().to_owned();
+                app.local_playlists.push(super::LocalPlaylist { name: name.clone(), ids });
+                pl_name.clear();
+                ui.data_mut(|d| d.remove::<String>(pl_name_id));
+                app.toast(format!("Saved local playlist \u{201c}{name}\u{201d}"));
+            }
+        });
+        ui.add_space(10.0);
         if let Some(ref idxs) = filtered_idx
             && idxs.is_empty()
         {
-            ui.label(RichText::new("No local tracks match your search.").font(theme::regular(13.0)).color(theme::text_faint()));
+            ui.label(RichText::new("No local tracks match your filter.").font(theme::regular(13.0)).color(theme::text_faint()));
         } else {
             list(
                 ui,

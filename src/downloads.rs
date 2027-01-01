@@ -7,7 +7,62 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
+
+static DOWNLOAD_QUALITY: AtomicU8 = AtomicU8::new(0);
+
+/// Preferred download quality chosen in Settings › Downloads (#35).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quality {
+    /// Best quality available from YouTube (tagged `.m4a` when AAC).
+    #[default]
+    Best = 0,
+    /// Standard YouTube quality (smaller file size, skips high-quality solver wait).
+    Standard = 1,
+    /// Try configured Hi-Res / Lossless sources first, falling back to best YouTube.
+    Lossless = 2,
+}
+
+impl Quality {
+    pub const ALL: [Self; 3] = [Self::Best, Self::Standard, Self::Lossless];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Best => "Best (YouTube)",
+            Self::Standard => "Standard (smaller)",
+            Self::Lossless => "Lossless / Hi-Res",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Best => "best",
+            Self::Standard => "standard",
+            Self::Lossless => "lossless",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "standard" => Self::Standard,
+            "lossless" => Self::Lossless,
+            _ => Self::Best,
+        }
+    }
+}
+
+pub fn quality() -> Quality {
+    match DOWNLOAD_QUALITY.load(Ordering::Relaxed) {
+        1 => Quality::Standard,
+        2 => Quality::Lossless,
+        _ => Quality::Best,
+    }
+}
+
+pub fn set_quality(q: Quality) {
+    DOWNLOAD_QUALITY.store(q as u8, Ordering::Relaxed);
+}
 
 use serde::{Deserialize, Serialize};
 
@@ -568,7 +623,15 @@ pub fn open(video_id: &str) -> Option<Arc<Shared>> {
 pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>, cover: Option<Vec<u8>>, stands_for: Option<String>) -> anyhow::Result<PathBuf> {
     let folder = folder();
     std::fs::create_dir_all(&folder)?;
-    let ext = if audio.get(4..8) == Some(b"ftyp") { "m4a" } else { "webm" };
+    let ext = if audio.get(4..8) == Some(b"ftyp") {
+        "m4a"
+    } else if audio.starts_with(b"fLaC") {
+        "flac"
+    } else if audio.starts_with(b"ID3") || audio.starts_with(&[0xFF, 0xFB]) || audio.starts_with(&[0xFF, 0xF3]) {
+        "mp3"
+    } else {
+        "webm"
+    };
     // A file already there for this song is replaced; another song's isn't.
     let mine = STATE.read().unwrap_or_else(|e| e.into_inner()).index.get(&t.id).map(|e| e.path.clone());
     let stem = file_stem(t);

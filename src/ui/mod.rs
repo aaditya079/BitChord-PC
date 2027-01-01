@@ -418,6 +418,13 @@ impl Reco {
     }
 }
 
+/// A user-created playlist referencing local music track IDs (#36).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct LocalPlaylist {
+    pub name: String,
+    pub ids: Vec<String>,
+}
+
 /// Home's local rows, straight off the listening history — Mochy's local half,
 /// with its songs and albums (this fork keeps no playlists of its own to show
 /// there, and artists' cards would come without covers).
@@ -1058,6 +1065,8 @@ pub struct App {
     home_hidden: Vec<String>,
     /// User-preferred Home feed shelf order (issue #32).
     home_order: Vec<String>,
+    /// User-created local-only playlists (#36), persisted in `app.ron`.
+    local_playlists: Vec<LocalPlaylist>,
     home_customize_open: bool,
     /// Stylised cover art treatment in Now Playing.
     cover_style: cover_style::CoverStyle,
@@ -1290,6 +1299,9 @@ impl App {
         crate::lastfm::init(backend.data_dir());
         crate::listenbrainz::init(backend.data_dir());
         crate::local::init(backend.data_dir());
+        if let Some(q) = get("download_quality") {
+            crate::downloads::set_quality(crate::downloads::Quality::from_key(&q));
+        }
         let logged_in = backend.is_logged_in();
         // Before any request: a song started at launch (dev hooks) must see this setting.
         backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
@@ -1755,6 +1767,7 @@ impl App {
             high_contrast_lyrics: get("high_contrast_lyrics").is_some_and(|v| v == "1"),
             home_hidden: get("home_hidden").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             home_order: get("home_order").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            local_playlists: get("local_playlists").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             home_customize_open: false,
             cover_style: get("cover_style").map_or_else(Default::default, |v| cover_style::CoverStyle::from_key(&v)),
             lyric_sync_offset_ms: get("lyric_sync_offset_ms")
@@ -3171,6 +3184,10 @@ impl eframe::App for App {
         if let Ok(s) = serde_json::to_string(&self.home_order) {
             storage.set_string("home_order", s);
         }
+        if let Ok(s) = serde_json::to_string(&self.local_playlists) {
+            storage.set_string("local_playlists", s);
+        }
+        storage.set_string("download_quality", crate::downloads::quality().key().to_owned());
         storage.set_string("cover_style", self.cover_style.key().to_owned());
         storage.set_string("lyric_sync_offset_ms", self.lyric_sync_offset_ms.clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS).to_string());
         // Background test runs mustn't change the listener's sources or per-song picks.

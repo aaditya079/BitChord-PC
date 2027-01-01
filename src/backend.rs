@@ -2591,7 +2591,13 @@ impl Backend {
         if let Some(path) = tokio::task::spawn_blocking(move || crate::downloads::matching_path(&t_match)).await.ok().flatten() {
             return Ok((path, false));
         }
-        let (source, s) = self.resolve(&t.id, true, Some(t), false, false).await?;
+        let dq = crate::downloads::quality();
+        let (best, allow_hires) = match dq {
+            crate::downloads::Quality::Best => (true, false),
+            crate::downloads::Quality::Standard => (false, false),
+            crate::downloads::Quality::Lossless => (true, true),
+        };
+        let (source, s) = self.resolve(&t.id, best, Some(t), allow_hires, false).await?;
         log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
         // Downloads stay on the file stream: they're saved as the .m4a it is.
         anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");

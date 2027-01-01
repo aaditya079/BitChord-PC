@@ -1589,6 +1589,24 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
+        setting_row(ui, "Download quality", Some("Preselect the quality for new downloads. Lossless / Hi-Res tries your configured Music sources first and falls back to best YouTube audio."), |ui| {
+            use crate::downloads::Quality;
+            let current = crate::downloads::quality();
+            let btn = dropdown_button(ui, current.label(), 180.0, "Download quality");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(180.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for q in Quality::ALL {
+                    if option_row(ui, q.label(), q == current).clicked() {
+                        crate::downloads::set_quality(q);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        divider(ui);
         setting_row(ui, "Keep Liked Songs downloaded", Some("Automatically download newly liked tracks to offline storage."), |ui| {
             if toggle(ui, &mut app.auto_download_liked, "Keep Liked Songs downloaded").changed() && app.auto_download_liked {
                 if let Some(opened) = app.opened(crate::ui::lists::LIKED_MUSIC) {
