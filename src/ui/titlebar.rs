@@ -551,7 +551,7 @@ mod frame {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_ERASEBKGND, WM_NCCALCSIZE, WM_SYSCHAR};
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_SYSCHAR};
 
     static HWND_PTR: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
     static LAST_GLASS: AtomicU8 = AtomicU8::new(0);
@@ -615,6 +615,14 @@ mod frame {
             }
             if msg == WM_ERASEBKGND {
                 return LRESULT(1);
+            }
+            // Prevent Windows DWM from drawing ghost native caption buttons behind
+            // our custom title bar when Win11 Glass Surface extends the frame.
+            if msg == WM_NCPAINT {
+                return LRESULT(0);
+            }
+            if msg == WM_NCACTIVATE {
+                return DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
             }
             if msg != WM_NCCALCSIZE || wparam.0 == 0 || lparam.0 == 0 {
                 return DefSubclassProc(hwnd, msg, wparam, lparam);
