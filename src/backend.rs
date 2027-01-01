@@ -2503,6 +2503,13 @@ impl Backend {
             crate::downloads::open(&id)
                 .or_else(|| meta.as_ref().and_then(crate::downloads::open_matching))
                 .or_else(|| crate::local::open(&id))
+                .or_else(|| {
+                    if crate::local::prefer_local_audio() {
+                        meta.as_ref().and_then(crate::local::open_matching_clearer)
+                    } else {
+                        None
+                    }
+                })
         })
         .await?
         {

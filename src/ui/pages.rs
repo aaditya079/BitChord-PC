@@ -2163,6 +2163,25 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
         }
         return;
     }
+    let merged: Vec<Track>;
+    let songs: &Vec<Track> = if app.sync_local_to_downloads && !app.local.is_empty() {
+        let mut combined = songs.clone();
+        let mut seen_ids: HashSet<String> = combined.iter().map(|t| t.id.clone()).collect();
+        let mut seen_ta: HashSet<(String, String)> = combined
+            .iter()
+            .map(|t| (t.title.to_ascii_lowercase(), t.artist_line().to_ascii_lowercase()))
+            .collect();
+        for lt in &app.local {
+            let ta = (lt.title.to_ascii_lowercase(), lt.artist_line().to_ascii_lowercase());
+            if seen_ids.insert(lt.id.clone()) && seen_ta.insert(ta) {
+                combined.push(lt.clone());
+            }
+        }
+        merged = combined;
+        &merged
+    } else {
+        songs
+    };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         if pill(ui, "Play", Some(icon::PLAY), true).clicked() {

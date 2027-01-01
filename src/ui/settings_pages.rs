@@ -575,6 +575,13 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                 app.audio.set_log_volume(app.log_volume);
             }
         });
+        divider(ui);
+        let mut prefer_local = crate::local::prefer_local_audio();
+        setting_row(ui, "Prefer clearer local audio in playlists", Some("Automatically match playlist tracks against your local music library (by normalized title, artist, and duration) and play the local lossless / higher-quality file when available."), |ui| {
+            if toggle(ui, &mut prefer_local, "Prefer clearer local audio in playlists").changed() {
+                crate::local::set_prefer_local_audio(prefer_local);
+            }
+        });
     });
 
     // 3. Video, comments & content filters — collapsible dropdown.
@@ -1660,6 +1667,10 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                     app.toast("Rescanning local music folder…");
                 }
             }
+        });
+        divider(ui);
+        setting_row(ui, "Sync local music to Downloads", Some("Merge your local music library into the Downloads list (deduplicated by ID and title/artist) without modifying or deleting source files."), |ui| {
+            toggle(ui, &mut app.sync_local_to_downloads, "Sync local music to Downloads");
         });
     });
 }

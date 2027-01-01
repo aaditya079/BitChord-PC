@@ -7,7 +7,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static PREFER_LOCAL_AUDIO: AtomicBool = AtomicBool::new(false);
+
+/// Whether playlist/queue playback should automatically prefer clearer local
+/// lossless/high-quality files matching the requested track (PR #2392).
+pub fn prefer_local_audio() -> bool {
+    PREFER_LOCAL_AUDIO.load(Ordering::Relaxed)
+}
+
+pub fn set_prefer_local_audio(on: bool) {
+    PREFER_LOCAL_AUDIO.store(on, Ordering::Relaxed);
+}
 
 use serde::{Deserialize, Serialize};
 use sha1::Digest;
@@ -151,6 +163,76 @@ pub fn open(id: &str) -> Option<Arc<Shared>> {
     let info = probe_info(&entry.path, &ext, "Local file", size, duration_ms);
     log::info!("local {}: streaming {} ({} bytes)", entry.track.title, entry.path.display(), size);
     Some(Shared::from_file(entry.path, size, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, Some(info)))
+}
+
+fn fold_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn quality_rank(path: &Path) -> u8 {
+    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("flac" | "alac" | "wav" | "aiff") => 3,
+        Some("m4a" | "mp4" | "aac" | "opus" | "ogg" | "oga") => 2,
+        Some("mp3" | "webm" | "mka" | "mkv") => 1,
+        _ => 0,
+    }
+}
+
+/// Match `target` against `(track, path)` candidates by normalized title, artist,
+/// and duration (±4s guard), preferring lossless files over lossy ones (PR #2392).
+pub(crate) fn match_local_track(target: &Track, candidates: &[(Track, PathBuf)]) -> Option<String> {
+    let raw_artist = target.artist_line();
+    let (norm_t, norm_a) = crate::lyrics::normalized_lrclib_query(&target.title, &raw_artist);
+    let t_key = fold_key(if norm_t.trim().is_empty() { &target.title } else { &norm_t });
+    let a_key = fold_key(if norm_a.trim().is_empty() { &raw_artist } else { &norm_a });
+    if t_key.is_empty() || a_key.is_empty() {
+        return None;
+    }
+    let mut best: Option<(u8, String)> = None;
+    for (cand, path) in candidates {
+        let c_raw_artist = cand.artist_line();
+        let (c_t, c_a) = crate::lyrics::normalized_lrclib_query(&cand.title, &c_raw_artist);
+        let ct_key = fold_key(if c_t.trim().is_empty() { &cand.title } else { &c_t });
+        let ca_key = fold_key(if c_a.trim().is_empty() { &c_raw_artist } else { &c_a });
+        if ct_key != t_key || ca_key != a_key {
+            continue;
+        }
+        if let (Some(td), Some(cd)) = (target.duration, cand.duration)
+            && td.abs_diff(cd) > 4
+        {
+            continue;
+        }
+        let rank = quality_rank(path);
+        // Only substitute automatically when the local file is clearly high-quality (lossless/high-tier).
+        if rank < 2 {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(br, _)| rank > *br) {
+            best = Some((rank, cand.id.clone()));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Find and open a clearer local file matching `target` when `prefer_local_audio` is on.
+pub fn open_matching_clearer(target: &Track) -> Option<Arc<Shared>> {
+    if is_local(&target.id) {
+        return None;
+    }
+    let candidates: Vec<(Track, PathBuf)> = {
+        let st = STATE.read().unwrap_or_else(|e| e.into_inner());
+        st.index
+            .iter()
+            .filter(|e| e.path.is_file())
+            .map(|e| (e.track.clone(), e.path.clone()))
+            .collect()
+    };
+    let id = match_local_track(target, &candidates)?;
+    log::info!("prefer local audio: substituting {} for {} ({})", id, target.id, target.title);
+    open(&id)
 }
 
 /// Probes an audio file's container header to populate `hires::Info` so Now Playing

@@ -1067,6 +1067,8 @@ pub struct App {
     home_order: Vec<String>,
     /// User-created local-only playlists (#36), persisted in `app.ron`.
     local_playlists: Vec<LocalPlaylist>,
+    /// Merge local music into the unified Downloads list (PR #2391).
+    pub sync_local_to_downloads: bool,
     home_customize_open: bool,
     /// Stylised cover art treatment in Now Playing.
     cover_style: cover_style::CoverStyle,
@@ -1301,6 +1303,9 @@ impl App {
         crate::local::init(backend.data_dir());
         if let Some(q) = get("download_quality") {
             crate::downloads::set_quality(crate::downloads::Quality::from_key(&q));
+        }
+        if let Some(p) = get("prefer_local_audio") {
+            crate::local::set_prefer_local_audio(p == "1");
         }
         let logged_in = backend.is_logged_in();
         // Before any request: a song started at launch (dev hooks) must see this setting.
@@ -1768,6 +1773,7 @@ impl App {
             home_hidden: get("home_hidden").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             home_order: get("home_order").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             local_playlists: get("local_playlists").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            sync_local_to_downloads: get("sync_local_to_downloads").is_some_and(|v| v == "1"),
             home_customize_open: false,
             cover_style: get("cover_style").map_or_else(Default::default, |v| cover_style::CoverStyle::from_key(&v)),
             lyric_sync_offset_ms: get("lyric_sync_offset_ms")
@@ -3188,6 +3194,8 @@ impl eframe::App for App {
             storage.set_string("local_playlists", s);
         }
         storage.set_string("download_quality", crate::downloads::quality().key().to_owned());
+        storage.set_string("sync_local_to_downloads", b(self.sync_local_to_downloads));
+        storage.set_string("prefer_local_audio", b(crate::local::prefer_local_audio()));
         storage.set_string("cover_style", self.cover_style.key().to_owned());
         storage.set_string("lyric_sync_offset_ms", self.lyric_sync_offset_ms.clamp(SYNC_OFFSET_MIN_MS, SYNC_OFFSET_MAX_MS).to_string());
         // Background test runs mustn't change the listener's sources or per-song picks.
