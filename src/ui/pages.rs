@@ -731,7 +731,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 .inner_margin(egui::Margin::symmetric(14, 12))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("Hide any Home section, or move YouTube Music shelves up/down.")
+                        RichText::new("Hide any Home section, or reorder YouTube Music shelves. Built-in history sections stay pinned in place.")
                             .font(theme::regular(12.5))
                             .color(theme::text_dim()),
                     );
@@ -752,37 +752,50 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     for (idx, name) in unique.iter().enumerate() {
                         let is_hidden = app.home_hidden.iter().any(|h| h.eq_ignore_ascii_case(name));
                         let ord_pos = order.iter().position(|n| n.eq_ignore_ascii_case(name));
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if pill(ui, if is_hidden { "Show" } else { "Hide" }, None, is_hidden).clicked() {
-                                    if is_hidden {
-                                        app.home_hidden.retain(|h| !h.eq_ignore_ascii_case(name));
-                                    } else {
-                                        app.home_hidden.push(name.clone());
-                                    }
-                                }
-                                if let Some(p) = ord_pos {
-                                    if ui.add_enabled(p + 1 < order.len(), egui::Button::new("↓")).clicked() {
-                                        move_req = Some((p, 1));
-                                    }
-                                    if ui.add_enabled(p > 0, egui::Button::new("↑")).clicked() {
-                                        move_req = Some((p, -1));
-                                    }
-                                }
-                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(name)
-                                                .font(theme::regular(13.0))
-                                                .color(if is_hidden { theme::text_faint() } else { theme::text() }),
-                                        )
-                                        .truncate(),
-                                    );
+                        egui::Frame::new()
+                            .fill(theme::glass(if is_hidden { 0.02 } else { 0.045 }))
+                            .stroke(theme::glass_stroke())
+                            .corner_radius(8.0)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if pill(ui, if is_hidden { "Show" } else { "Hide" }, None, is_hidden).clicked() {
+                                            if is_hidden {
+                                                app.home_hidden.retain(|h| !h.eq_ignore_ascii_case(name));
+                                            } else {
+                                                app.home_hidden.push(name.clone());
+                                            }
+                                        }
+                                        if let Some(p) = ord_pos {
+                                            if ui.add_enabled(p + 1 < order.len(), egui::Button::new("↓")).clicked() {
+                                                move_req = Some((p, 1));
+                                            }
+                                            if ui.add_enabled(p > 0, egui::Button::new("↑")).clicked() {
+                                                move_req = Some((p, -1));
+                                            }
+                                        } else {
+                                            ui.label(
+                                                RichText::new("Pinned")
+                                                    .font(theme::regular(11.5))
+                                                    .color(theme::text_faint()),
+                                            );
+                                        }
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(name)
+                                                        .font(theme::regular(13.0))
+                                                        .color(if is_hidden { theme::text_faint() } else { theme::text() }),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
                                 });
                             });
-                        });
                         if idx + 1 < unique.len() {
-                            ui.add_space(4.0);
+                            ui.add_space(5.0);
                         }
                     }
                     if let Some((p, dir)) = move_req {
@@ -2185,7 +2198,10 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
                 .color(theme::text_dim()),
         );
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        let filter_id = egui::Id::unique("downloads-local-filter");
+        let mut query = ui.data(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             if pill(ui, "Play local", Some(icon::PLAY), false).clicked() {
                 app.actions.push(Action::Play(app.local.clone(), 0));
             }
@@ -2194,9 +2210,54 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
                 super::shuffle(&mut t);
                 app.actions.push(Action::Play(t, 0));
             }
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut query)
+                        .hint_text("Search local music…")
+                        .desired_width(220.0),
+                )
+                .changed()
+            {
+                ui.data_mut(|d| d.insert_temp(filter_id, query.clone()));
+            }
+            if !query.is_empty() && pill(ui, "Clear", None, false).clicked() {
+                query.clear();
+                ui.data_mut(|d| d.remove::<String>(filter_id));
+            }
         });
         ui.add_space(10.0);
-        list(ui, &rows, &app.liked, &app.local, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local"), &mut app.actions);
+        let q = query.trim().to_ascii_lowercase();
+        let filtered_idx: Option<Vec<usize>> = (!q.is_empty()).then(|| {
+            app.local
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    t.title.to_ascii_lowercase().contains(&q)
+                        || t.artist_line().to_ascii_lowercase().contains(&q)
+                        || t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("").to_ascii_lowercase().contains(&q)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        });
+        if let Some(ref idxs) = filtered_idx
+            && idxs.is_empty()
+        {
+            ui.label(RichText::new("No local tracks match your search.").font(theme::regular(13.0)).color(theme::text_faint()));
+        } else {
+            list(
+                ui,
+                &rows,
+                &app.liked,
+                &app.local,
+                filtered_idx.as_deref(),
+                true,
+                |_, _| None,
+                ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None },
+                &mut app.row_drag,
+                egui::Id::unique("downloads-local"),
+                &mut app.actions,
+            );
+        }
     }
 }
 

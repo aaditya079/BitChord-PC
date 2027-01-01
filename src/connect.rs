@@ -1857,9 +1857,12 @@ mod mdns {
         };
         let _ = sock.set_multicast_loop_v4(true);
         let _ = sock.set_multicast_ttl_v4(255);
+        // Pin egress to the actual LAN interface so WSL2/Hyper-V/Docker/VPN adapters
+        // do not swallow mDNS announcements on multi-NIC Windows PCs.
+        crate::mobile_connect::set_multicast_if_v4(&sock, &lan_ip);
         let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
-        if bound_5353 {
-            let _ = sock.join_multicast_v4(&MDNS_ADDR, &lan_ip);
+        if bound_5353 && sock.join_multicast_v4(&MDNS_ADDR, &lan_ip).is_err() {
+            let _ = sock.join_multicast_v4(&MDNS_ADDR, &Ipv4Addr::UNSPECIFIED);
         }
         Some((sock, bound_5353))
     }
@@ -1882,16 +1885,21 @@ mod mdns {
         let mut buf = [0u8; 1500];
         while running.load(Ordering::Relaxed) {
             if bound_5353 {
-                if let Ok((len, _peer)) = sock.recv_from(&mut buf)
+                if let Ok((len, peer)) = sock.recv_from(&mut buf)
                     && matches_query(&buf[..len])
                 {
                     let _ = sock.send_to(&announce, mcast);
+                    // Also reply directly to the querier for Android NsdManager / QU queries
+                    // and Wi-Fi routers that filter multicast traffic.
+                    if !peer.ip().is_loopback() {
+                        let _ = sock.send_to(&announce, peer);
+                    }
                     last_announce = Instant::now();
                 }
             } else {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            if last_announce.elapsed() >= Duration::from_secs(30) {
+            if last_announce.elapsed() >= Duration::from_secs(15) {
                 let _ = sock.send_to(&announce, mcast);
                 last_announce = Instant::now();
             }

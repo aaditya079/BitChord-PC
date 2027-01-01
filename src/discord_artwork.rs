@@ -292,7 +292,7 @@ impl Artwork {
                     // When image hosting is off (default), look up public album art via iTunes
                     // Search API so local `.flac` / `.mp3` tracks still show real cover art in Discord.
                     if let Some(t) = track {
-                        let query = format!("{} {}", t.artist_line(), t.title).trim().to_owned();
+                        let query = local_art_query(t);
                         if !query.is_empty()
                             && let Some(url) = self.get(backend, Job::LocalArt(query), false, false, None).and_then(|r| r.url)
                             && let Some(pic) = Picture::web(&url)
@@ -304,7 +304,7 @@ impl Artwork {
                     && img.mode == Mode::Album
                     && let Some(t) = track
                 {
-                    let query = format!("{} {}", t.artist_line(), t.title).trim().to_owned();
+                    let query = local_art_query(t);
                     if !query.is_empty()
                         && let Some(url) = self.get(backend, Job::LocalArt(query), false, false, None).and_then(|r| r.url)
                         && let Some(pic) = Picture::web(&url)
@@ -377,10 +377,10 @@ impl Artwork {
         state.busy = true;
         state.status = ArtworkStatus {
             phase: RenderPhase::Rendering,
-            label: if matches!(key.0, Job::Still(_)) {
-                "Preparing cover artwork…".into()
-            } else {
-                "Rendering animated Discord artwork…".into()
+            label: match &key.0 {
+                Job::Still(_) => "Preparing cover artwork…".into(),
+                Job::LocalArt(_) => "Looking up album artwork…".into(),
+                _ => "Rendering animated Discord artwork…".into(),
             },
         };
         drop(state);
@@ -763,6 +763,19 @@ fn hosted_url(url: &str, domain: &str) -> Option<String> {
     (parsed.scheme() == "https" && (host == domain || host.strip_suffix(domain).is_some_and(|p| p.ends_with('.')))).then_some(url)
 }
 
+fn local_art_query(t: &Track) -> String {
+    let raw_artist = t.artist_line();
+    let artist_clean = if raw_artist.eq_ignore_ascii_case("unknown artist") { "" } else { raw_artist.as_str() };
+    let (norm_title, norm_artist) = crate::lyrics::normalized_lrclib_query(&t.title, artist_clean);
+    let title = if norm_title.trim().is_empty() { t.title.trim() } else { norm_title.trim() };
+    let artist = norm_artist.trim();
+    if artist.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{artist} {title}")
+    }
+}
+
 async fn render(backend: &Backend, job: &Job, track: Option<&Track>) -> anyhow::Result<Vec<u8>> {
     match job {
         Job::LocalArt(_) => anyhow::bail!("local art lookup does not render bytes"),
@@ -836,7 +849,7 @@ async fn run(
         url.query_pairs_mut()
             .append_pair("term", query)
             .append_pair("entity", "song")
-            .append_pair("limit", "1");
+            .append_pair("limit", "3");
         let reply: serde_json::Value = backend
             .http()
             .get(url)
@@ -846,10 +859,17 @@ async fn run(
             .error_for_status()?
             .json()
             .await?;
-        let found = reply["results"][0]["artworkUrl100"]
-            .as_str()
-            .map(|u| u.replace("100x100bb", "600x600bb"))
-            .and_then(|u| web_url(&u, 512));
+        let found = reply["results"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter().find_map(|item| {
+                    item["artworkUrl100"]
+                        .as_str()
+                        .map(|u| u.replace("100x100bb", "600x600bb"))
+                        .and_then(|u| web_url(&u, 512))
+                })
+            });
+        log::debug!("discord artwork: iTunes lookup for {query:?} -> {}", found.as_deref().unwrap_or("none"));
         let ttl = if found.is_some() { Duration::from_secs(24 * 3600) } else { RETRY };
         return Ok((ResultImage { url: found, preview: None }, ttl));
     }

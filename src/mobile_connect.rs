@@ -1445,15 +1445,43 @@ pub(crate) fn bind_mdns_reusable(port: u16) -> Option<UdpSocket> {
     UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)).ok()
 }
 
+/// Pin IPv4 multicast egress to `iface` on Windows so multi-NIC machines
+/// (WSL2 / Hyper-V / Docker / VPN) send mDNS out the real Wi-Fi/Ethernet adapter.
+#[cfg(windows)]
+pub(crate) fn set_multicast_if_v4(sock: &UdpSocket, iface: &Ipv4Addr) {
+    use std::os::windows::io::AsRawSocket;
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i8, optlen: i32) -> i32;
+    }
+    const IPPROTO_IP: i32 = 0;
+    const IP_MULTICAST_IF: i32 = 9;
+    let octets = iface.octets();
+    unsafe {
+        let _ = setsockopt(sock.as_raw_socket() as usize, IPPROTO_IP, IP_MULTICAST_IF, octets.as_ptr().cast(), 4);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_multicast_if_v4(_sock: &UdpSocket, _iface: &Ipv4Addr) {}
+
 fn mdns_discover_loop(running: Arc<AtomicBool>, tx: Sender<DiscoveredPhone>) {
     let mdns_group = Ipv4Addr::new(224, 0, 0, 251);
     let mcast = SocketAddr::V4(SocketAddrV4::new(mdns_group, 5353));
     let query = crate::cast::build_ptr_query(CONNECT_SERVICE);
+    // Detect the active LAN IPv4 so queries/joins use the real Wi-Fi/Ethernet NIC
+    // instead of a Hyper-V/WSL2/Docker/VPN virtual adapter.
+    let lan_ip = crate::connect::ConnectServer::get_local_ip().and_then(|ip| match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(_) => None,
+    });
 
     // Ephemeral socket sends queries & receives unicast replies.
     let sock_query = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).ok();
     if let Some(s) = &sock_query {
         let _ = s.set_multicast_ttl_v4(255);
+        if let Some(v4) = lan_ip {
+            set_multicast_if_v4(s, &v4);
+        }
         let _ = s.set_nonblocking(true);
     }
 
@@ -1463,7 +1491,14 @@ fn mdns_discover_loop(running: Arc<AtomicBool>, tx: Sender<DiscoveredPhone>) {
     if let Some(s) = &sock_mcast {
         let _ = s.set_multicast_loop_v4(true);
         let _ = s.set_multicast_ttl_v4(255);
-        let _ = s.join_multicast_v4(&mdns_group, &Ipv4Addr::UNSPECIFIED);
+        if let Some(v4) = lan_ip {
+            set_multicast_if_v4(s, &v4);
+            if s.join_multicast_v4(&mdns_group, &v4).is_err() {
+                let _ = s.join_multicast_v4(&mdns_group, &Ipv4Addr::UNSPECIFIED);
+            }
+        } else {
+            let _ = s.join_multicast_v4(&mdns_group, &Ipv4Addr::UNSPECIFIED);
+        }
         let _ = s.set_nonblocking(true);
     }
 
