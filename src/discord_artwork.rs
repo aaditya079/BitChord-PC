@@ -768,9 +768,13 @@ fn local_art_query(t: &Track) -> String {
     let artist_clean = if raw_artist.eq_ignore_ascii_case("unknown artist") { "" } else { raw_artist.as_str() };
     let (norm_title, norm_artist) = crate::lyrics::normalized_lrclib_query(&t.title, artist_clean);
     let title = if norm_title.trim().is_empty() { t.title.trim() } else { norm_title.trim() };
-    let artist = norm_artist.trim();
+    // Convert underscores to spaces and collapse repeated spaces while keeping genuine titles like "La Original.mp3".
+    let artist = norm_artist.replace(['_', ','], " ");
+    let artist = artist.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = title.replace('_', " ");
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if artist.is_empty() {
-        title.to_owned()
+        title
     } else {
         format!("{artist} {title}")
     }
@@ -845,31 +849,56 @@ async fn run(
         return Ok((ResultImage { url: url.map(str::to_owned), preview: None }, RETRY));
     }
     if let Job::LocalArt(query) = job {
-        let mut url = url::Url::parse("https://itunes.apple.com/search")?;
-        url.query_pairs_mut()
-            .append_pair("term", query)
-            .append_pair("entity", "song")
-            .append_pair("limit", "3");
-        let reply: serde_json::Value = backend
-            .http()
-            .get(url)
-            .timeout(Duration::from_secs(6))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let found = reply["results"]
-            .as_array()
-            .and_then(|arr| {
-                arr.iter().find_map(|item| {
-                    item["artworkUrl100"]
-                        .as_str()
-                        .map(|u| u.replace("100x100bb", "600x600bb"))
-                        .and_then(|u| web_url(&u, 512))
-                })
-            });
-        log::debug!("discord artwork: iTunes lookup for {query:?} -> {}", found.as_deref().unwrap_or("none"));
+        let mut queries = vec![query.clone()];
+        let cleaned = query.replace('_', " ");
+        if cleaned != *query {
+            queries.push(cleaned.clone());
+        }
+        let no_ext = cleaned
+            .rsplit_once('.')
+            .filter(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "mp3" | "flac" | "m4a" | "wav" | "ogg" | "opus" | "aac" | "webm" | "mka"))
+            .map(|(stem, _)| stem.trim().to_owned());
+        if let Some(ne) = no_ext
+            && !ne.is_empty()
+            && !queries.contains(&ne)
+        {
+            queries.push(ne);
+        }
+        let mut found = None;
+        for q in &queries {
+            let mut url = url::Url::parse("https://itunes.apple.com/search")?;
+            url.query_pairs_mut()
+                .append_pair("term", q)
+                .append_pair("entity", "song")
+                .append_pair("limit", "3");
+            let reply: serde_json::Value = backend
+                .http()
+                .get(url)
+                .header("User-Agent", "BitChord-PC/1.0")
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            found = reply["results"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter().find_map(|item| {
+                        item["artworkUrl100"]
+                            .as_str()
+                            .map(|u| u.replace("100x100bb", "600x600bb"))
+                            .and_then(|u| web_url(&u, 256))
+                    })
+                });
+            if found.is_some() {
+                log::info!("discord artwork: iTunes matched {q:?}");
+                break;
+            }
+        }
+        if found.is_none() {
+            log::warn!("discord artwork: iTunes found no artwork for {query:?}");
+        }
         let ttl = if found.is_some() { Duration::from_secs(24 * 3600) } else { RETRY };
         return Ok((ResultImage { url: found, preview: None }, ttl));
     }

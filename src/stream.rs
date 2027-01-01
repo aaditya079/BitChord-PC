@@ -794,6 +794,29 @@ async fn fetch_range(http: &reqwest::Client, url: &str, ua: &str, a: u64, b: u64
     if let Some(delay) = crate::hires::retry_after_delay(resp.headers(), resp.status()) {
         return Err(anyhow::Error::new(RateLimited(delay)));
     }
+    // Some CDNs/addons reject byte-range requests with 416 when their reported length
+    // differs from the requested block. Fall back to a plain GET and slice safely.
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let mut full = tokio::time::timeout(
+            STALL,
+            http.get(url)
+                .header("User-Agent", ua)
+                .header("Accept-Encoding", "identity")
+                .send(),
+        )
+        .await
+        .map_err(|_| stalled())?
+        .map_err(reqwest::Error::without_url)?
+        .error_for_status()
+        .map_err(reqwest::Error::without_url)?;
+        let cap = if total != crate::hires::UNKNOWN_SIZE { total.min(MAX_RANGE_200_BYTES) } else { MAX_RANGE_200_BYTES };
+        let mut buf = bytes::BytesMut::with_capacity(cap.min(MAX_WITH_CAPACITY) as usize);
+        while let Some(chunk) = tokio::time::timeout(STALL, full.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+            anyhow::ensure!((buf.len() as u64).saturating_add(chunk.len() as u64) <= cap, "response exceeds maximum size ({cap} bytes)");
+            buf.extend_from_slice(&chunk);
+        }
+        return slice_range_body(buf.freeze(), a, b);
+    }
     resp = resp.error_for_status().map_err(reqwest::Error::without_url)?;
     let partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
     let expect = if partial { b - a + 1 } else { total };

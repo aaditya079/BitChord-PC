@@ -2137,30 +2137,8 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
         if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
             crate::downloads::open_folder();
         }
-        if !app.local.is_empty() {
-            ui.add_space(28.0);
-            ui.label(RichText::new("Local music").font(theme::bold(16.0)).color(theme::text()));
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!("{} local files played directly from disk (FLAC, MP3, etc.).", app.local.len()))
-                    .font(theme::regular(13.0))
-                    .color(theme::text_dim()),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if pill(ui, "Play local", Some(icon::PLAY), true).clicked() {
-                    app.actions.push(Action::Play(app.local.clone(), 0));
-                }
-                if pill(ui, "Shuffle local", Some(icon::SHUFFLE), false).clicked() {
-                    let mut t = app.local.clone();
-                    super::shuffle(&mut t);
-                    app.actions.push(Action::Play(t, 0));
-                }
-            });
-            ui.add_space(10.0);
-            let rows = Rows::new(app, now);
-            list(ui, &rows, &app.liked, &app.local, None, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads-local-empty"), &mut app.actions);
-        }
+        let rows = Rows::new(app, now);
+        draw_local_music(app, ui, &rows);
         return;
     }
     let merged: Vec<Track>;
@@ -2207,6 +2185,10 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     let order = app.sorts.order("downloads", songs);
     list(ui, &rows, &app.liked, songs, order.as_deref(), true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, reorder: None }, &mut app.row_drag, egui::Id::unique("downloads"), &mut app.actions);
 
+    draw_local_music(app, ui, &rows);
+}
+
+fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
     if !app.local.is_empty() {
         ui.add_space(28.0);
         ui.label(RichText::new("Local music").font(theme::bold(16.0)).color(theme::text()));
@@ -2406,7 +2388,7 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
         } else {
             list(
                 ui,
-                &rows,
+                rows,
                 &app.liked,
                 &app.local,
                 filtered_idx.as_deref(),
