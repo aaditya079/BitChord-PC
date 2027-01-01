@@ -45,11 +45,23 @@ jobs:
           cache-on-failure: true
           shared-key: tests-${{ runner.os }}
 
+      - name: Cache apt packages
+        if: runner.os == 'Linux'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/apt-cache
+          key: apt-ubuntu-22.04-v1-libssl-asound-gtk3-webkit41-xdo-indicator-dbus
+
       - name: Install libraries
         if: runner.os == 'Linux'
         run: |
+          mkdir -p "$HOME/apt-cache/partial"
           sudo apt-get update
-          sudo apt-get install -y libssl-dev libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev
+          sudo apt-get install -y --no-install-recommends \
+            -o Dir::Cache::archives="$HOME/apt-cache" \
+            -o Dpkg::Options::="--force-unsafe-io" \
+            -o Acquire::Retries=3 \
+            libssl-dev libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev
 
       # Run Clippy before tests so lint/compile issues fail fast in ~40s.
       - name: Clippy
