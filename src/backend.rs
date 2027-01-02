@@ -2611,24 +2611,46 @@ impl Backend {
             crate::downloads::Quality::Standard => (false, false),
             crate::downloads::Quality::Lossless => (true, true),
         };
-        let (source, s) = self.resolve(&t.id, best, Some(t), allow_hires, false).await?;
-        log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
-        // Downloads stay on the file stream: they're saved as the .m4a it is.
-        anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");
-        // Saved as a tagged .m4a, which a feed's MP3 isn't.
-        anyhow::ensure!(!matches!(s.media, stream::Media::Feed(_)), "episodes of podcasts added by RSS can't be downloaded");
-        let shared = s.buffer(false);
         let ahead: Option<stream::Ahead> = behind_player.then(|| {
             let current = self.current.clone();
             Arc::new(move || current.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, s)| s.clone())) as stream::Ahead
         });
-        stream::download_behind(self.http(), s.media, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format.clone(), None, s.size)), s.ranging, ahead).await;
-        if let Some(e) = shared.error() {
-            anyhow::bail!("{e}");
-        }
+
+        let fetch_attempt = |best: bool, allow_hires: bool| {
+            let ahead = ahead.clone();
+            async move {
+                let (source, s) = self.resolve(&t.id, best, Some(t), allow_hires, false).await?;
+                log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
+                // Downloads stay on the file stream: they're saved as the container they are.
+                anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");
+                // Saved as a tagged audio file, which a feed's MP3 isn't.
+                anyhow::ensure!(!matches!(s.media, stream::Media::Feed(_)), "episodes of podcasts added by RSS can't be downloaded");
+                let shared = s.buffer(false);
+                let (duration_ms, loudness_db, info) = (shared.duration_ms, shared.loudness_db, s.info.clone());
+                stream::download_behind(self.http(), s.media, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format.clone(), None, s.size)), s.ranging, ahead).await;
+                if let Some(e) = shared.error() {
+                    anyhow::bail!("{e}");
+                }
+                let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
+                if matches!(source, Source::HiRes | Source::Provider) && audio.len() < 16 * 1024 {
+                    anyhow::bail!("addon returned an unexpectedly small response ({} bytes)", audio.len());
+                }
+                Ok::<_, anyhow::Error>((source, info, audio, duration_ms, loudness_db))
+            }
+        };
+
+        let (source, info, audio, duration_ms, loudness) = match fetch_attempt(best, allow_hires).await {
+            Ok(ok) => ok,
+            Err(e) if allow_hires => {
+                // If a Lossless/Hi-Res addon returned a broken stream (e.g. short read, 416 Range Not Satisfiable,
+                // or a tiny error body), fall back cleanly to best YouTube audio instead of failing the download (#35).
+                log::warn!("download {}: lossless/hi-res source failed ({e:#}); falling back to YouTube", t.id);
+                fetch_attempt(true, false).await?
+            }
+            Err(e) => return Err(e),
+        };
         let source_label = match source {
-            Source::HiRes | Source::Provider => s
-                .info
+            Source::HiRes | Source::Provider => info
                 .as_ref()
                 .map(|i| i.source.clone())
                 .filter(|name| !name.is_empty())
@@ -2641,7 +2663,6 @@ impl Backend {
             | Source::Tv
             | Source::YtDlp => "YouTube".to_owned(),
         };
-        let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
         let cover_url = if t.music_video {
             t.thumbs.iter().max_by_key(|th| th.width).map(|th| th.url.as_str())
         } else {
@@ -2666,7 +2687,7 @@ impl Backend {
             None => None,
         };
         let vid = t.id.clone();
-        let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
+        let t = t.clone();
         let path = tokio::task::spawn_blocking(move || {
             let saved = crate::downloads::save_with_source(&t, &audio, duration_ms, loudness, cover, for_video, Some(source_label))?;
             crate::downloads::remove_failure(&t.id);
