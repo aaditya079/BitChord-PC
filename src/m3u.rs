@@ -118,6 +118,83 @@ pub fn parse<P: AsRef<Path>>(path: P) -> anyhow::Result<M3uPlaylist> {
     Ok(M3uPlaylist { name, entries })
 }
 
+/// Split a single RFC-4180 CSV line, handling quoted fields and escaped `""`.
+fn parse_csv_row(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_quotes = true;
+        } else if c == ',' {
+            fields.push(cur.trim().to_owned());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    fields.push(cur.trim().to_owned());
+    fields
+}
+
+/// Parse a CSV playlist export (e.g. Spotify / Exportify / Apple Music CSV).
+/// Supports standard header names: `Track Name`/`Title`/`Name`, `Artist Name(s)`/`Artist`/`Artists`,
+/// `Duration (ms)`/`Duration`, and optional `Track URI`/`URL`/`ID`.
+pub fn parse_csv(content: &str, default_name: &str) -> M3uPlaylist {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut lines = content.lines().filter(|l| !l.trim().is_empty());
+    let Some(header_line) = lines.next() else {
+        return M3uPlaylist { name: default_name.to_owned(), entries: Vec::new() };
+    };
+    let headers: Vec<String> = parse_csv_row(header_line).into_iter().map(|h| h.to_ascii_lowercase()).collect();
+    let find = |names: &[&str]| headers.iter().position(|h| names.iter().any(|n| h == n || h.contains(n)));
+    let title_col = find(&["track name", "title", "song", "name"]).unwrap_or(0);
+    let artist_col = find(&["artist name", "artists", "artist"]);
+    let dur_ms_col = find(&["duration (ms)", "duration_ms", "length (ms)"]);
+    let dur_col = find(&["duration", "length"]);
+    let uri_col = find(&["track uri", "url", "uri", "video id", "youtube"]);
+
+    let mut entries = Vec::new();
+    for line in lines {
+        let cols = parse_csv_row(line);
+        let Some(title) = cols.get(title_col).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let artist = artist_col
+            .and_then(|i| cols.get(i))
+            .map(|s| s.trim().replace(';', ", "))
+            .unwrap_or_default();
+        let duration = dur_ms_col
+            .and_then(|i| cols.get(i))
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|ms| (ms / 1000) as u32)
+            .or_else(|| dur_col.and_then(|i| cols.get(i)).and_then(|s| s.parse::<u32>().ok()));
+        let uri = uri_col
+            .and_then(|i| cols.get(i))
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+        entries.push(M3uEntry {
+            title: title.to_owned(),
+            artist,
+            duration,
+            uri,
+        });
+    }
+    M3uPlaylist { name: default_name.to_owned(), entries }
+}
+
 /// Convert an M3U entry into a BitChord `Track`.
 pub fn entry_to_track(entry: &M3uEntry) -> Track {
     let id = if let Ok(parsed) = url::Url::parse(&entry.uri)
@@ -184,6 +261,19 @@ mod tests {
 
         std::fs::remove_file(file).ok();
         std::fs::remove_file(out_file).ok();
+    }
+
+    #[test]
+    fn parse_csv_handles_quoted_fields_and_headers() {
+        let csv = "\u{feff}Track Name,Artist Name(s),Album Name,Duration (ms)\n\"Hello, World\",\"Artist A;Artist B\",\"My Album\",215000\nSong Two,Solo Artist,Album 2,180000\n";
+        let pl = parse_csv(csv, "Imported");
+        assert_eq!(pl.name, "Imported");
+        assert_eq!(pl.entries.len(), 2);
+        assert_eq!(pl.entries[0].title, "Hello, World");
+        assert_eq!(pl.entries[0].artist, "Artist A, Artist B");
+        assert_eq!(pl.entries[0].duration, Some(215));
+        assert_eq!(pl.entries[1].title, "Song Two");
+        assert_eq!(pl.entries[1].artist, "Solo Artist");
     }
 
     #[test]

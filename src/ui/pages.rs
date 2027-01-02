@@ -2214,11 +2214,7 @@ fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                                let pl_tracks: Vec<Track> = pl
-                                    .ids
-                                    .iter()
-                                    .filter_map(|id| app.local.iter().find(|t| &t.id == id).cloned())
-                                    .collect();
+                                let pl_tracks = pl.resolve(&app.local);
                                 ui.label(RichText::new(format!("{} ({})", pl.name, pl_tracks.len())).font(theme::semibold(12.5)).color(theme::text()));
                                 if !pl_tracks.is_empty() && pill(ui, "Play", Some(icon::PLAY), false).clicked() {
                                     app.actions.push(Action::Play(pl_tracks.clone(), 0));
@@ -2369,15 +2365,60 @@ fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
             }
             let save_count = filtered_idx.as_ref().map_or(app.local.len(), Vec::len);
             if !pl_name.trim().is_empty() && save_count > 0 && pill(ui, &format!("+ Save ({save_count})"), None, false).clicked() {
-                let ids: Vec<String> = match &filtered_idx {
-                    Some(idxs) => idxs.iter().map(|&i| app.local[i].id.clone()).collect(),
-                    None => app.local.iter().map(|t| t.id.clone()).collect(),
+                let tracks: Vec<Track> = match &filtered_idx {
+                    Some(idxs) => idxs.iter().map(|&i| app.local[i].clone()).collect(),
+                    None => app.local.clone(),
                 };
+                let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
                 let name = pl_name.trim().to_owned();
-                app.local_playlists.push(super::LocalPlaylist { name: name.clone(), ids });
+                app.local_playlists.push(super::LocalPlaylist { name: name.clone(), ids, tracks });
                 pl_name.clear();
                 ui.data_mut(|d| d.remove::<String>(pl_name_id));
                 app.toast(format!("Saved local playlist \u{201c}{name}\u{201d}"));
+            }
+            if pill(ui, "Import M3U / CSV…", None, false).clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Import playlist (M3U / M3U8 / CSV)")
+                    .add_filter("Playlists", &["m3u", "m3u8", "csv"])
+                    .pick_file()
+            {
+                let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported Playlist").to_owned();
+                let parsed = if ext == "csv" {
+                    std::fs::read_to_string(&path).map(|text| crate::m3u::parse_csv(&text, &stem)).map_err(|e| anyhow::anyhow!("{e}"))
+                } else {
+                    crate::m3u::parse(&path)
+                };
+                match parsed {
+                    Ok(pl) => {
+                        let mut matched_tracks: Vec<Track> = Vec::new();
+                        let mut matched_ids: Vec<String> = Vec::new();
+                        for entry in &pl.entries {
+                            // Prefer an existing local file match; otherwise keep YouTube/URI tracks directly.
+                            let candidate = crate::m3u::entry_to_track(entry);
+                            let local_hit = app.local.iter().find(|lt| {
+                                lt.id == candidate.id
+                                    || (lt.title.eq_ignore_ascii_case(&entry.title)
+                                        && (entry.artist.is_empty()
+                                            || lt.artist_line().to_ascii_lowercase().contains(&entry.artist.to_ascii_lowercase())))
+                            });
+                            let chosen = local_hit.cloned().unwrap_or(candidate);
+                            if !chosen.id.is_empty() && !matched_ids.contains(&chosen.id) {
+                                matched_ids.push(chosen.id.clone());
+                                matched_tracks.push(chosen);
+                            }
+                        }
+                        let count = matched_tracks.len();
+                        let total = pl.entries.len();
+                        app.local_playlists.push(super::LocalPlaylist {
+                            name: pl.name.clone(),
+                            ids: matched_ids,
+                            tracks: matched_tracks,
+                        });
+                        app.toast(format!("Imported \u{201c}{}\u{201d} ({count}/{total} tracks)", pl.name));
+                    }
+                    Err(e) => app.toast(format!("Import failed: {e}")),
+                }
             }
         });
         ui.add_space(10.0);

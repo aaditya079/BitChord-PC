@@ -83,6 +83,53 @@ impl App {
                             done = true;
                         }
                         ui.add_space(6.0);
+                        // Local playlists work without signing in (supports streaming, downloaded, and local tracks).
+                        let quick_name_id = egui::Id::unique("pick-local-pl-name");
+                        let mut quick_name = ui.data(|d| d.get_temp::<String>(quick_name_id)).unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut quick_name)
+                                        .hint_text("New local playlist (no sign-in)…")
+                                        .desired_width(240.0),
+                                )
+                                .changed()
+                            {
+                                ui.data_mut(|d| d.insert_temp(quick_name_id, quick_name.clone()));
+                            }
+                            if !quick_name.trim().is_empty() && super::widgets::pill(ui, "Create", None, true).clicked() {
+                                let name = quick_name.trim().to_owned();
+                                let mut pl = super::LocalPlaylist { name: name.clone(), ids: Vec::new(), tracks: Vec::new() };
+                                let added = pl.add_tracks(tracks);
+                                self.local_playlists.push(pl);
+                                ui.data_mut(|d| d.remove::<String>(quick_name_id));
+                                self.toast(format!("Saved {added} song(s) to local playlist \u{201c}{name}\u{201d}"));
+                                done = true;
+                            }
+                        });
+                        if !self.local_playlists.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Local playlists (offline, no sign-in)").font(theme::semibold(12.0)).color(theme::text_faint()));
+                            ui.add_space(4.0);
+                            let mut add_local: Option<usize> = None;
+                            for (pi, pl) in self.local_playlists.iter().enumerate() {
+                                if dialog_row(ui, None, Some(theme::icon::LIST_PLUS), &pl.name) {
+                                    add_local = Some(pi);
+                                }
+                            }
+                            if let Some(pi) = add_local {
+                                let added = self.local_playlists[pi].add_tracks(tracks);
+                                let name = self.local_playlists[pi].name.clone();
+                                self.toast(if added > 0 {
+                                    format!("Added {added} song(s) to \u{201c}{name}\u{201d}")
+                                } else {
+                                    format!("Already in \u{201c}{name}\u{201d}")
+                                });
+                                done = true;
+                            }
+                        }
+                        ui.add_space(6.0);
                         pages::divider(ui);
                         ui.add_space(6.0);
                         let cards = self.library.as_ref().map(|l| l.playlists.clone()).unwrap_or_default();

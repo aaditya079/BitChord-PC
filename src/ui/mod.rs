@@ -418,11 +418,53 @@ impl Reco {
     }
 }
 
-/// A user-created playlist referencing local music track IDs (#36).
+/// A user-created local playlist (#36): supports local files, downloaded songs, and
+/// streaming tracks without requiring a YouTube Music sign-in.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct LocalPlaylist {
     pub name: String,
+    #[serde(default)]
     pub ids: Vec<String>,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+}
+
+impl LocalPlaylist {
+    /// Resolve all tracks in this playlist (stored track snapshots + legacy local IDs),
+    /// deduplicated by track ID.
+    pub fn resolve(&self, local: &[Track]) -> Vec<Track> {
+        let mut out = Vec::with_capacity(self.tracks.len() + self.ids.len());
+        let mut seen = std::collections::HashSet::new();
+        for t in &self.tracks {
+            if seen.insert(t.id.clone()) {
+                out.push(t.clone());
+            }
+        }
+        for id in &self.ids {
+            if seen.insert(id.clone())
+                && let Some(found) = local.iter().find(|t| &t.id == id)
+            {
+                out.push(found.clone());
+            }
+        }
+        out
+    }
+
+    /// Add one or more tracks (streaming, downloaded, or local) without duplicates.
+    /// Returns the number of newly added tracks.
+    pub fn add_tracks(&mut self, incoming: &[Track]) -> usize {
+        let mut added = 0;
+        for t in incoming {
+            if !self.tracks.iter().any(|x| x.id == t.id) && !self.ids.iter().any(|id| id == &t.id) {
+                self.tracks.push(t.clone());
+                if !self.ids.iter().any(|id| id == &t.id) {
+                    self.ids.push(t.id.clone());
+                }
+                added += 1;
+            }
+        }
+        added
+    }
 }
 
 /// Home's local rows, straight off the listening history — Mochy's local half,
