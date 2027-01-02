@@ -294,7 +294,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::FOLDER_OPEN, 16.0, icon_fg);
         if a > 0.0 {
             let fg = theme::lerp_color(theme::text_dim(), theme::text(), h);
-            ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, "Local music", theme::regular(13.5), theme::with_alpha(fg, a * 0.9));
+            let mut label_max_x = rect.right() - 8.0;
             if local_count > 0 {
                 let badge = local_count.to_string();
                 let g = widgets::galley(ui, &badge, theme::semibold(10.5), theme::text_dim(), 48.0);
@@ -302,6 +302,12 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let br = Rect::from_center_size(pos2(rect.right() - 8.0 - bw / 2.0, rect.center().y), vec2(bw, 17.0));
                 ui.painter().rect_filled(br, 8.5, theme::with_alpha(theme::glass(0.10 + 0.06 * h), a));
                 ui.painter().galley(br.center() - g.size() / 2.0, g, theme::with_alpha(theme::text_dim(), a));
+                label_max_x = br.left() - 6.0;
+            }
+            let label_w = label_max_x - (rect.left() + 48.0);
+            if label_w > 10.0 {
+                let lg = widgets::galley(ui, "Local music", theme::regular(13.5), theme::with_alpha(fg, a * 0.9), label_w);
+                ui.painter().galley(pos2(rect.left() + 48.0, rect.center().y - lg.size().y / 2.0), lg, theme::with_alpha(fg, a * 0.9));
             }
         }
         if resp.clicked() {

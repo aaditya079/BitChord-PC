@@ -112,10 +112,15 @@ fn draw_failed_downloads(app: &mut App, ui: &mut Ui, failed: &[crate::downloads:
                                 )
                                 .truncate(),
                             );
+                            let err_color = if theme::light() {
+                                Color32::from_rgb(0xC0, 0x26, 0x38)
+                            } else {
+                                theme::RED
+                            };
                             ui.label(
                                 RichText::new(&f.error)
                                     .font(theme::regular(12.0))
-                                    .color(theme::RED),
+                                    .color(err_color),
                             );
                         });
                     });

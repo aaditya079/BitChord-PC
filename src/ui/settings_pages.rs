@@ -695,7 +695,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             }
         });
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if app.connect_enabled && let Some(srv) = &app.connect {
                 let count = srv.client_count();
                 let status = if count > 0 { format!("{count} device(s) connected") } else { "Running".to_owned() };
@@ -1965,9 +1965,16 @@ pub(super) fn collapsible_section(
     let fill = if resp.hovered() { theme::glass(0.08) } else { theme::surface_fill() };
     ui.painter().rect_filled(rect, theme::panel_radius(), fill);
     ui.painter().rect_stroke(rect, theme::panel_radius(), theme::glass_stroke(), egui::StrokeKind::Inside);
-    ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::LEFT_CENTER, label, theme::bold(15.0), theme::text());
-    if !summary.is_empty() {
-        ui.painter().text(pos2(rect.right() - 16.0, rect.center().y), Align2::RIGHT_CENTER, summary, theme::semibold(12.5), theme::text_dim());
+    let inner_w = (rect.width() - 32.0).max(40.0);
+    let summary_g = (!summary.is_empty()).then(|| {
+        widgets::galley(ui, summary, theme::semibold(12.5), theme::text_dim(), (inner_w * 0.42).max(60.0))
+    });
+    let summary_w = summary_g.as_ref().map_or(0.0, |g| g.size().x + 12.0);
+    let title_w = (inner_w - summary_w).max(40.0);
+    let title_g = widgets::galley(ui, &label, theme::bold(15.0), theme::text(), title_w);
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - title_g.size().y / 2.0), title_g, theme::text());
+    if let Some(sg) = summary_g {
+        ui.painter().galley(pos2(rect.right() - 16.0 - sg.size().x, rect.center().y - sg.size().y / 2.0), sg, theme::text_dim());
     }
     if resp.clicked() {
         open = !open;
@@ -3296,22 +3303,37 @@ pub(super) fn setting_row_wide(ui: &mut Ui, title: &str, desc: Option<&str>, con
 /// and the widgets that belong to it show together or not at all.
 fn setting_row_shown(ui: &mut Ui, title: &str, desc: Option<&str>, control_w: f32, control: impl FnOnce(&mut Ui)) {
     let w = ui.available_width();
-    let text_w = (w - control_w - 20.0).max(200.0);
+    let stacked = w < control_w + 220.0;
+    let text_w = if stacked { w } else { (w - control_w - 20.0).max(200.0) };
     let title_g = widgets::galley(ui, title, theme::semibold(14.5), theme::text(), text_w);
     // Up to three lines, and as many again for each line the description starts itself.
     let desc_g = desc.map(|d| widgets::galley_wrapped(ui, d, theme::regular(12.5), theme::text_dim(), text_w, 3 * (1 + d.matches('\n').count())));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
-    let h = (text_h + 26.0).max(58.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
-    let top = rect.center().y - text_h / 2.0;
-    ui.painter().galley(pos2(rect.left(), top), title_g.clone(), theme::with_alpha(theme::text(), fade));
-    if let Some(g) = desc_g {
-        ui.painter().galley(pos2(rect.left(), top + title_g.size().y + 3.0), g, theme::with_alpha(theme::text_dim(), fade));
+    let title_h = title_g.size().y;
+    if stacked {
+        let ctl_h = 36.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(w, text_h + ctl_h + 26.0), Sense::hover());
+        let top = rect.top() + 10.0;
+        ui.painter().galley(pos2(rect.left(), top), title_g, theme::with_alpha(theme::text(), fade));
+        if let Some(g) = desc_g {
+            ui.painter().galley(pos2(rect.left(), top + title_h + 3.0), g, theme::with_alpha(theme::text_dim(), fade));
+        }
+        let ctl = Rect::from_min_max(pos2(rect.left(), top + text_h + 6.0), pos2(rect.right(), rect.bottom() - 8.0));
+        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        control(&mut cui);
+    } else {
+        let h = (text_h + 26.0).max(58.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let top = rect.center().y - text_h / 2.0;
+        ui.painter().galley(pos2(rect.left(), top), title_g, theme::with_alpha(theme::text(), fade));
+        if let Some(g) = desc_g {
+            ui.painter().galley(pos2(rect.left(), top + title_h + 3.0), g, theme::with_alpha(theme::text_dim(), fade));
+        }
+        let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
+        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        control(&mut cui);
     }
-    let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
-    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    control(&mut cui);
 }
 
 pub(super) fn divider(ui: &mut Ui) {
