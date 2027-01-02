@@ -31,11 +31,18 @@ pub fn export<P: AsRef<Path>>(path: P, name: &str, tracks: &[Track]) -> anyhow::
         let artist = t.artist_line();
         let artist = if artist.is_empty() { "Unknown Artist" } else { &artist };
         out.push_str(&format!("#EXTINF:{sec},{artist} - {}\n", t.title));
-        if crate::local::is_local(&t.id)
-            && let Some(p) = crate::local::path(&t.id) {
+        if crate::local::is_local(&t.id) {
+            if let Some(p) = crate::local::path(&t.id) {
                 out.push_str(&format!("{}\n", p.display()));
-                continue;
+            } else {
+                out.push_str(&format!("{}\n", t.id));
             }
+            continue;
+        }
+        if t.id.starts_with("http://") || t.id.starts_with("https://") {
+            out.push_str(&format!("{}\n", t.id));
+            continue;
+        }
         out.push_str(&format!("https://music.youtube.com/watch?v={}\n", t.id));
     }
     std::fs::write(path.as_ref(), out.as_bytes()).with_context(|| format!("couldn't write M3U8 to {}", path.as_ref().display()))?;
@@ -293,5 +300,40 @@ mod tests {
             uri: "https://www.youtube.com/watch?prev=1&v=dQw4w9WgXcQ".to_owned(),
         };
         assert_eq!(entry_to_track(&exact_match).id, "dQw4w9WgXcQ");
+    }
+
+    #[test]
+    fn export_handles_mixed_local_and_youtube_tracks() {
+        let mk = |id: &str, title: &str| Track {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            artists: vec![crate::model::Link { name: "Artist".to_owned(), id: None }],
+            album: None,
+            duration: Some(120),
+            thumbs: Vec::new(),
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            video: false,
+            explicit: false,
+        };
+        let tracks = vec![
+            mk("dQw4w9WgXcQ", "YT Track"),
+            mk("local:deadbeef", "Unindexed Local"),
+            mk("https://example.com/stream.mp3", "Direct URL"),
+        ];
+        let out_file = std::env::temp_dir().join("test_mixed_export.m3u8");
+        export(&out_file, "Mixed", &tracks).unwrap();
+        let written = std::fs::read_to_string(&out_file).unwrap();
+        assert!(written.contains("https://music.youtube.com/watch?v=dQw4w9WgXcQ\n"));
+        assert!(written.contains("local:deadbeef\n"));
+        assert!(!written.contains("watch?v=local:deadbeef"));
+        assert!(written.contains("https://example.com/stream.mp3\n"));
+        let reparsed = parse(&out_file).unwrap();
+        assert_eq!(reparsed.entries.len(), 3);
+        assert_eq!(entry_to_track(&reparsed.entries[0]).id, "dQw4w9WgXcQ");
+        assert_eq!(entry_to_track(&reparsed.entries[1]).id, "local:deadbeef");
+        assert_eq!(entry_to_track(&reparsed.entries[2]).id, "https://example.com/stream.mp3");
+        std::fs::remove_file(out_file).ok();
     }
 }

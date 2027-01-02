@@ -418,6 +418,56 @@ impl Reco {
     }
 }
 
+const LOCAL_PLAYLISTS_FILE: &str = "local_playlists.json";
+
+/// Load local playlists from `<data_dir>/local_playlists.json` if present; otherwise
+/// migrate any legacy `local_playlists` JSON string from `app.ron`.
+pub(super) fn load_local_playlists(dir: &std::path::Path, legacy_json: Option<&str>) -> Vec<LocalPlaylist> {
+    let path = dir.join(LOCAL_PLAYLISTS_FILE);
+    if path.exists() {
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<LocalPlaylist>>(&bytes) {
+                Ok(pls) => return pls,
+                Err(e) => {
+                    log::warn!("local_playlists: {LOCAL_PLAYLISTS_FILE} is unreadable ({e}); falling back to app.ron");
+                }
+            },
+            Err(e) => {
+                log::warn!("local_playlists: couldn't read {LOCAL_PLAYLISTS_FILE} ({e}); falling back to app.ron");
+            }
+        }
+    }
+    let migrated: Vec<LocalPlaylist> = legacy_json
+        .and_then(|v| serde_json::from_str(v).ok())
+        .unwrap_or_default();
+    if !migrated.is_empty() {
+        save_local_playlists(dir, &migrated);
+    }
+    migrated
+}
+
+/// Atomically persist local playlists to `<data_dir>/local_playlists.json` via `.tmp` + rename.
+pub(super) fn save_local_playlists(dir: &std::path::Path, playlists: &[LocalPlaylist]) {
+    let Ok(json) = serde_json::to_vec_pretty(playlists) else {
+        log::warn!("local_playlists: failed to serialize playlists");
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        log::warn!("local_playlists: couldn't create data dir ({e})");
+        return;
+    }
+    let tmp = dir.join("local_playlists.json.tmp");
+    let dst = dir.join(LOCAL_PLAYLISTS_FILE);
+    if let Err(e) = std::fs::write(&tmp, &json) {
+        log::warn!("local_playlists: couldn't write temp file ({e})");
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        log::warn!("local_playlists: couldn't rename temp file ({e})");
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// A user-created local playlist (#36): supports local files, downloaded songs, and
 /// streaming tracks without requiring a YouTube Music sign-in.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -1111,7 +1161,7 @@ pub struct App {
     home_hidden: Vec<String>,
     /// User-preferred Home feed shelf order (issue #32).
     home_order: Vec<String>,
-    /// User-created local-only playlists (#36), persisted in `app.ron`.
+    /// User-created local-only playlists (#36), persisted in `local_playlists.json`.
     local_playlists: Vec<LocalPlaylist>,
     /// Merge local music into the unified Downloads list (PR #2391).
     pub sync_local_to_downloads: bool,
@@ -1820,7 +1870,7 @@ impl App {
             high_contrast_lyrics: get("high_contrast_lyrics").is_some_and(|v| v == "1"),
             home_hidden: get("home_hidden").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             home_order: get("home_order").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
-            local_playlists: get("local_playlists").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            local_playlists: load_local_playlists(&data_dir, get("local_playlists").as_deref()),
             sync_local_to_downloads: get("sync_local_to_downloads").is_some_and(|v| v == "1"),
             home_customize_open: false,
             cover_style: get("cover_style").map_or_else(Default::default, |v| cover_style::CoverStyle::from_key(&v)),
@@ -3255,9 +3305,7 @@ impl eframe::App for App {
         if let Ok(s) = serde_json::to_string(&self.home_order) {
             storage.set_string("home_order", s);
         }
-        if let Ok(s) = serde_json::to_string(&self.local_playlists) {
-            storage.set_string("local_playlists", s);
-        }
+        save_local_playlists(self.backend.data_dir(), &self.local_playlists);
         storage.set_string("download_quality", crate::downloads::quality().key().to_owned());
         storage.set_string("sync_local_to_downloads", b(self.sync_local_to_downloads));
         storage.set_string("prefer_local_audio", b(crate::local::prefer_local_audio()));

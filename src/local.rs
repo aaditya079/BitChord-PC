@@ -49,6 +49,9 @@ struct Entry {
     /// song and adding it back is the way to look once more.
     #[serde(default)]
     no_cover: bool,
+    /// Optional genre tag read from the file's metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    genre: Option<String>,
 }
 
 struct State {
@@ -148,6 +151,33 @@ pub fn tracks() -> Vec<Track> {
 /// One song's file, for Show in folder.
 pub fn path(id: &str) -> Option<PathBuf> {
     STATE.read().unwrap().index.iter().find(|e| e.track.id == id).map(|e| e.path.clone())
+}
+
+fn entry_genre(entries: &[Entry], id: &str) -> Option<String> {
+    entries.iter().find(|e| e.track.id == id).and_then(|e| e.genre.clone())
+}
+
+/// One song's genre tag, if present in the local index.
+pub fn genre_of(id: &str) -> Option<String> {
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
+    entry_genre(&st.index, id)
+}
+
+fn unique_genres(entries: &[Entry]) -> Vec<String> {
+    let mut out: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.genre.as_deref())
+        .filter_map(clean_genre)
+        .collect();
+    out.sort_by_key(|g| g.to_ascii_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    out
+}
+
+/// All distinct genres across the local index, sorted case-insensitively.
+pub fn genres() -> Vec<String> {
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
+    unique_genres(&st.index)
 }
 
 /// A song's audio, as a complete stream buffer for playback. Nothing is transcoded:
@@ -355,7 +385,7 @@ pub fn add(paths: Vec<PathBuf>) -> usize {
             if st.index.iter().any(|e| e.path == path) {
                 continue;
             }
-            let (mut track, duration, cover) = read_tags(&path, &ext);
+            let (mut track, duration, cover, genre) = read_tags_with_genre(&path, &ext);
             track.id = format!("{PREFIX}{:x}", sha1::Sha1::digest(path.to_string_lossy().as_bytes()));
             track.duration = duration;
             let no_cover = match cover.and_then(|p| save_cover(&st.covers, &p.bytes).map(|name| (name, p))) {
@@ -365,7 +395,7 @@ pub fn add(paths: Vec<PathBuf>) -> usize {
                 }
                 None => true,
             };
-            st.index.push(Entry { path, track, no_cover });
+            st.index.push(Entry { path, track, no_cover, genre });
             added += 1;
         }
         if added > 0 {
@@ -412,13 +442,35 @@ struct Picture {
     height: u32,
 }
 
+/// Normalize a raw genre tag value: trim whitespace/NULs and strip leading
+/// numeric ID3v1 parenthetical wrappers such as `(17)` or `(17)Rock`.
+fn clean_genre(raw: &str) -> Option<String> {
+    let mut s = raw.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    while let Some(rest) = s.strip_prefix('(') {
+        let Some(end) = rest.find(')') else { break };
+        let inside = &rest[..end];
+        if !inside.is_empty() && inside.bytes().all(|b| b.is_ascii_digit()) {
+            s = rest[end + 1..].trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        } else {
+            break;
+        }
+    }
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
 /// One file's song: its tags where they say something, the file's name where they
 /// don't, its length in seconds (unknown when the header doesn't tell), and its cover
 /// picture — the one in its tags, else the folder's own.
 fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
+    let (track, duration, picture, _genre) = read_tags_with_genre(path, ext);
+    (track, duration, picture)
+}
+
+fn read_tags_with_genre(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Option<String>) {
     let mut track = Track { id: String::new(), title: String::new(), artists: Vec::new(), album: None, duration: None, thumbs: Vec::new(), track_nr: None, plays: None, music_video: false, video: false, explicit: false };
     let mut duration = None;
     let mut embedded = None;
+    let mut genre = None;
     // The tags and the length both sit in the container's header: one open reads both.
     match std::fs::File::open(path) {
         Ok(file) => {
@@ -472,15 +524,30 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
                             }
                         });
                         track.track_nr = track_num;
+                        genre = tag(symphonia::core::meta::StandardTagKey::Genre)
+                            .or_else(|| {
+                                tags.iter().find_map(|t| {
+                                    let k = t.key.to_ascii_lowercase();
+                                    if matches!(k.as_str(), "genre" | "tcon" | "©gen" | "gnre")
+                                        && let symphonia::core::meta::Value::String(v) = &t.value
+                                    {
+                                        Some(v.clone())
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                            .and_then(|g| clean_genre(&g));
                     }
                 }
                 Err(e) => {
                     log::debug!("local {}: symphonia probe skipped/failed ({e}), trying ID3v2 fallback", path.display());
-                    if let Some((title, artist, album, nr, pic)) = read_id3v2(path) {
+                    if let Some((title, artist, album, nr, g, pic)) = read_id3v2(path) {
                         if let Some(t) = title { track.title = t; }
                         if let Some(a) = artist { track.artists.push(crate::model::Link { id: None, name: a }); }
                         if let Some(al) = album { track.album = Some(crate::model::Link { id: None, name: al }); }
                         if track.track_nr.is_none() { track.track_nr = nr; }
+                        if genre.is_none() { genre = g; }
                         if embedded.is_none() { embedded = pic; }
                     }
                 }
@@ -505,7 +572,7 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
     // Nothing in the tags: the folder's own picture stands in, the way music is
     // usually filed — one cover beside the songs it belongs to.
     let picture = embedded.or_else(|| sibling_picture(path));
-    (track, duration, picture)
+    (track, duration, picture, genre)
 }
 
 /// The names a folder's cover goes by, best known first.
@@ -577,7 +644,7 @@ pub fn hint(ext: &str) -> &'static str {
 }
 
 #[allow(clippy::type_complexity)]
-fn read_id3v2(path: &Path) -> Option<(Option<String>, Option<String>, Option<String>, Option<u16>, Option<Picture>)> {
+fn read_id3v2(path: &Path) -> Option<(Option<String>, Option<String>, Option<String>, Option<u16>, Option<String>, Option<Picture>)> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
     let mut hdr = [0u8; 10];
@@ -607,7 +674,7 @@ fn read_id3v2(path: &Path) -> Option<(Option<String>, Option<String>, Option<Str
         pos = pos.saturating_add(ext_len).min(buf.len());
     }
 
-    let (mut title, mut artist, mut album, mut track_nr, mut pic) = (None, None, None, None, None);
+    let (mut title, mut artist, mut album, mut track_nr, mut genre, mut pic) = (None, None, None, None, None, None);
     while pos + 10 <= buf.len() {
         let id = &buf[pos..pos + 4];
         if id == [0, 0, 0, 0] {
@@ -631,11 +698,14 @@ fn read_id3v2(path: &Path) -> Option<(Option<String>, Option<String>, Option<Str
             b"TRCK" if track_nr.is_none() => {
                 track_nr = decode_id3_text(frame).and_then(|s| s.split('/').next()?.trim().parse::<u16>().ok());
             }
+            b"TCON" if genre.is_none() => {
+                genre = decode_id3_text(frame).and_then(|s| clean_genre(&s));
+            }
             b"APIC" if pic.is_none() => pic = decode_id3_apic(frame),
             _ => {}
         }
     }
-    Some((title, artist, album, track_nr, pic))
+    Some((title, artist, album, track_nr, genre, pic))
 }
 
 fn syncsafe(b: &[u8]) -> usize {
@@ -840,5 +910,47 @@ mod tests {
         assert!(pic.is_some(), "ID3v2 fallback reads embedded cover from MP3");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn genre_cleaning_lookup_dedup_and_serde_compat() {
+        assert_eq!(clean_genre("(17)Rock"), Some("Rock".to_owned()));
+        assert_eq!(clean_genre("(17)(32) Jazz "), Some("Jazz".to_owned()));
+        assert_eq!(clean_genre("(17)"), None);
+        assert_eq!(clean_genre("   \0 "), None);
+
+        let make = |id: &str, genre: Option<&str>| Entry {
+            path: PathBuf::from(format!("{id}.flac")),
+            track: Track {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                artists: Vec::new(),
+                album: None,
+                duration: None,
+                thumbs: Vec::new(),
+                track_nr: None,
+                plays: None,
+                music_video: false,
+                video: false,
+                explicit: false,
+            },
+            no_cover: true,
+            genre: genre.map(str::to_owned),
+        };
+        let entries = vec![
+            make("local:1", Some("Rock")),
+            make("local:2", Some("rock")),
+            make("local:3", Some("(13)Pop")),
+            make("local:4", None),
+        ];
+        assert_eq!(entry_genre(&entries, "local:1"), Some("Rock".to_owned()));
+        assert_eq!(entry_genre(&entries, "local:4"), None);
+        assert_eq!(entry_genre(&entries, "local:missing"), None);
+        assert_eq!(unique_genres(&entries), vec!["Pop".to_owned(), "Rock".to_owned()]);
+
+        let json_no_genre = serde_json::to_string(&entries[3]).unwrap();
+        assert!(!json_no_genre.contains("\"genre\""));
+        let decoded: Entry = serde_json::from_str(&json_no_genre).unwrap();
+        assert_eq!(decoded.genre, None);
     }
 }

@@ -69,6 +69,13 @@ use serde::{Deserialize, Serialize};
 use crate::model::Track;
 use crate::stream::Shared;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FailedDownload {
+    pub track: Track,
+    pub error: String,
+    pub at_secs: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     path: PathBuf,
@@ -99,10 +106,24 @@ struct State {
     /// The songs saved this session, in the order they were: the Downloads page takes
     /// on the new ones (`saved_since`) without looking at every file again.
     saved: Vec<String>,
+    /// Failed downloads persisted in the data dir's `downloads_queue.json`.
+    failed: Vec<FailedDownload>,
+    /// Where failed downloads are saved (the data dir's `downloads_queue.json`).
+    queue_file: PathBuf,
 }
 
-static STATE: LazyLock<RwLock<State>> =
-    LazyLock::new(|| RwLock::new(State { index: HashMap::new(), file: PathBuf::new(), folder: default_folder(), covers: PathBuf::new(), gone: HashSet::new(), saved: Vec::new() }));
+static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+    RwLock::new(State {
+        index: HashMap::new(),
+        file: PathBuf::new(),
+        folder: default_folder(),
+        covers: PathBuf::new(),
+        gone: HashSet::new(),
+        saved: Vec::new(),
+        failed: Vec::new(),
+        queue_file: PathBuf::new(),
+    })
+});
 
 /// Music\BitChord.
 pub fn default_folder() -> PathBuf {
@@ -115,11 +136,15 @@ pub fn default_folder() -> PathBuf {
 /// Load the index; `folder` is the saved setting (empty for the default).
 pub fn init(data_dir: &Path, folder: &str) {
     let file = data_dir.join("downloads.json");
+    let queue_file = data_dir.join("downloads_queue.json");
     let covers = data_dir.join("local-covers");
     let index = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let failed: Vec<FailedDownload> = std::fs::read(&queue_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
     st.index = index;
     st.file = file;
+    st.failed = failed;
+    st.queue_file = queue_file;
     st.covers = covers;
     st.folder = if folder.is_empty() { default_folder() } else { PathBuf::from(folder) };
     drop(st);
@@ -312,6 +337,88 @@ fn write_index() {
     let tmp = file.with_extension("json.tmp");
     if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &file)) {
         log::warn!("couldn't save the downloads index: {e}");
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn record_failure_in(list: &mut Vec<FailedDownload>, track: Track, error: String, at_secs: u64) {
+    if let Some(existing) = list.iter_mut().find(|f| f.track.id == track.id) {
+        existing.track = track;
+        existing.error = error;
+        existing.at_secs = at_secs;
+    } else {
+        list.push(FailedDownload { track, error, at_secs });
+    }
+}
+
+fn remove_failure_in(list: &mut Vec<FailedDownload>, id: &str) -> bool {
+    let before = list.len();
+    list.retain(|f| f.track.id != id);
+    list.len() != before
+}
+
+fn write_failures_to(file: &Path, list: &[FailedDownload]) {
+    if file.as_os_str().is_empty() {
+        return;
+    }
+    let Ok(json) = serde_json::to_vec(list) else { return };
+    let tmp = file.with_extension("json.tmp");
+    if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file)) {
+        log::warn!("couldn't save the downloads queue: {e}");
+    }
+}
+
+fn write_failures() {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (list, file) = {
+        let st = STATE.read().unwrap_or_else(|e| e.into_inner());
+        (st.failed.clone(), st.queue_file.clone())
+    };
+    write_failures_to(&file, &list);
+}
+
+/// Persisted failed downloads from `downloads_queue.json`.
+pub fn failed() -> Vec<FailedDownload> {
+    STATE.read().unwrap_or_else(|e| e.into_inner()).failed.clone()
+}
+
+/// Record a failed download, deduplicating by `track.id` (replaces older error & timestamp).
+pub fn record_failure(track: Track, error: String) {
+    {
+        let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
+        record_failure_in(&mut st.failed, track, error, now_secs());
+    }
+    write_failures();
+}
+
+/// Remove a failed download by `track.id`.
+pub fn remove_failure(id: &str) {
+    let changed = {
+        let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
+        remove_failure_in(&mut st.failed, id)
+    };
+    if changed {
+        write_failures();
+    }
+}
+
+/// Clear all persisted failed downloads.
+pub fn clear_failures() {
+    let changed = {
+        let mut st = STATE.write().unwrap_or_else(|e| e.into_inner());
+        let had = !st.failed.is_empty();
+        st.failed.clear();
+        had
+    };
+    if changed {
+        write_failures();
     }
 }
 
@@ -886,6 +993,8 @@ mod tests {
             covers: PathBuf::new(),
             gone: HashSet::new(),
             saved: Vec::new(),
+            failed: Vec::new(),
+            queue_file: PathBuf::new(),
         };
         let track_a = Track {
             id: "vid_a".into(),
@@ -920,5 +1029,48 @@ mod tests {
             ..Default::default()
         };
         assert!(matching_entry_in(&st, &different_cut).is_none());
+    }
+
+    #[test]
+    fn failed_queue_record_dedup_remove_clear_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("bitchord-dl-queue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("downloads_queue.json");
+        let track = |id: &str, title: &str| Track { id: id.into(), title: title.into(), ..Default::default() };
+
+        let mut list = Vec::new();
+        record_failure_in(&mut list, track("t1", "One"), "timeout".into(), 100);
+        record_failure_in(&mut list, track("t2", "Two"), "403".into(), 101);
+        assert_eq!(list.len(), 2);
+
+        // Deduplicate by track.id: updates error and timestamp in place.
+        record_failure_in(&mut list, track("t1", "One"), "network down".into(), 200);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].error, "network down");
+        assert_eq!(list[0].at_secs, 200);
+
+        // Atomic write & JSON round-trip.
+        write_failures_to(&file, &list);
+        let loaded: Vec<FailedDownload> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].track.id, "t1");
+        assert_eq!(loaded[0].error, "network down");
+        assert_eq!(loaded[0].at_secs, 200);
+        assert_eq!(loaded[1].track.id, "t2");
+
+        // Remove single entry.
+        assert!(remove_failure_in(&mut list, "t1"));
+        assert!(!remove_failure_in(&mut list, "missing"));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].track.id, "t2");
+
+        // Clear remaining.
+        list.clear();
+        write_failures_to(&file, &list);
+        let cleared: Vec<FailedDownload> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(cleared.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

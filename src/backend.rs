@@ -1598,10 +1598,14 @@ impl Backend {
                     };
                     Resp::PlayQueue { target, title, tracks }
                 }
-                Req::Download { track: t, for_video } => {
-                    let (path, _) = self.download(&t, for_video, false).await?;
-                    Resp::Downloaded { title: t.title, path }
-                }
+                Req::Download { track: t, for_video } => match self.download(&t, for_video, false).await {
+                    Ok((path, _)) => Resp::Downloaded { title: t.title, path },
+                    Err(e) => {
+                        let (tc, msg) = (t.clone(), format!("{e:#}"));
+                        let _ = tokio::task::spawn_blocking(move || crate::downloads::record_failure(tc, msg)).await;
+                        return Err(e);
+                    }
+                },
                 Req::DownloadMany { target, title, tracks, confirmed } => match self.queue_downloads(target, title, tracks, confirmed, me).await? {
                     Some(r) => r,
                     None => return Ok(None),
@@ -2592,10 +2596,12 @@ impl Backend {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         };
         if let Some(path) = reuse_download(&t.id, for_video.clone()).await {
+            crate::downloads::remove_failure(&t.id);
             return Ok((path, false));
         }
         let t_match = t.clone();
         if let Some(path) = tokio::task::spawn_blocking(move || crate::downloads::matching_path(&t_match)).await.ok().flatten() {
+            crate::downloads::remove_failure(&t.id);
             return Ok((path, false));
         }
         let dq = crate::downloads::quality();
@@ -2631,7 +2637,12 @@ impl Backend {
         };
         let vid = t.id.clone();
         let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
-        let path = tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)).await??;
+        let path = tokio::task::spawn_blocking(move || {
+            let saved = crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)?;
+            crate::downloads::remove_failure(&t.id);
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .await??;
         if let Some(set) = self.lyrics.cached_for(&vid)
             && let Some(lrc) = set.to_lrc()
         {
@@ -2704,6 +2715,8 @@ impl Backend {
             let result = tokio::spawn(async move { this.download_listed(&song).await }).await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
             if let Err(e) = &result {
                 log::warn!("download {}: {e:#}", t.id);
+                let (tc, msg) = (t.clone(), format!("{e:#}"));
+                let _ = tokio::task::spawn_blocking(move || crate::downloads::record_failure(tc, msg)).await;
             }
             {
                 let mut q = self.batch.lock().unwrap_or_else(|e| e.into_inner());
