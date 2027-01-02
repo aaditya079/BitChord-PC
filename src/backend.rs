@@ -2298,6 +2298,7 @@ impl Backend {
                     if audio.status.wanted_gen.load(Ordering::Relaxed) == generation {
                         current_rung.fetch_max(info.rung(), Ordering::AcqRel);
                     }
+                    let _ = tx.send(Resp::UpgradingQuality { generation, active: false });
                     let _ = tx.send(Resp::AudioInfo { generation, info });
                 }
                 wake();
@@ -2625,20 +2626,49 @@ impl Backend {
         if let Some(e) = shared.error() {
             anyhow::bail!("{e}");
         }
+        let source_label = match source {
+            Source::HiRes | Source::Provider => s
+                .info
+                .as_ref()
+                .map(|i| i.source.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Hi-Res".to_owned()),
+            Source::Feed => "Podcast".to_owned(),
+            Source::VisionOs
+            | Source::VisionOsHls
+            | Source::WebMusic
+            | Source::WebMusicAnon
+            | Source::Tv
+            | Source::YtDlp => "YouTube".to_owned(),
+        };
         let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
-        let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
-            Some(url) => async {
-                let resp = self.http().get(url).send().await?.error_for_status()?;
-                crate::images::read_limited(resp, crate::images::MAX_IMAGE_BYTES).await
+        let cover_url = if t.music_video {
+            t.thumbs.iter().max_by_key(|th| th.width).map(|th| th.url.as_str())
+        } else {
+            model::pick(&t.thumbs, 120)
+        };
+        let cover = match cover_url {
+            Some(u) => {
+                let fallback = sized(u, if t.music_video { 1280 } else { 1200 });
+                let primary = if t.music_video { model::ytimg_max(u) } else { None };
+                let fetch = |url: String| async move {
+                    let resp = self.http().get(url).send().await?.error_for_status()?;
+                    crate::images::read_limited(resp, crate::images::MAX_IMAGE_BYTES).await
+                };
+                match primary {
+                    Some(max_url) => match fetch(max_url).await {
+                        Ok(bytes) => Some(bytes),
+                        Err(_) => fetch(fallback).await.ok(),
+                    },
+                    None => fetch(fallback).await.ok(),
+                }
             }
-            .await
-            .ok(),
             None => None,
         };
         let vid = t.id.clone();
         let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
         let path = tokio::task::spawn_blocking(move || {
-            let saved = crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)?;
+            let saved = crate::downloads::save_with_source(&t, &audio, duration_ms, loudness, cover, for_video, Some(source_label))?;
             crate::downloads::remove_failure(&t.id);
             Ok::<_, anyhow::Error>(saved)
         })
@@ -3451,9 +3481,13 @@ impl Backend {
     /// that would have played directly can still take over after the fact.
     async fn try_upgrade_hires(&self, video_id: String, generation: u64, track: Track) {
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
+            let _ = self.tx.send(Resp::UpgradingQuality { generation, active: false });
+            self.wake();
             return;
         }
         if self.reverted.lock().unwrap_or_else(|e| e.into_inner()).contains(&video_id) {
+            let _ = self.tx.send(Resp::UpgradingQuality { generation, active: false });
+            self.wake();
             return;
         }
         // Snapshot the configured sources and the addon clients together: the
@@ -3464,11 +3498,11 @@ impl Backend {
         let hires_clients = self.hires.read().unwrap_or_else(|e| e.into_inner()).clone();
         let has_upgrade_path = sources.iter().any(|(kind, on)| *on && *kind != MusicSource::Youtube);
         if !has_upgrade_path {
+            let _ = self.tx.send(Resp::UpgradingQuality { generation, active: false });
+            self.wake();
             return;
         }
 
-        let _ = self.tx.send(Resp::UpgradingQuality { generation, active: true });
-        self.wake();
         struct UpgradeGuard<'a> {
             backend: &'a Backend,
             generation: u64,
@@ -3480,6 +3514,8 @@ impl Backend {
             }
         }
         let _guard = UpgradeGuard { backend: self, generation };
+        let _ = self.tx.send(Resp::UpgradingQuality { generation, active: true });
+        self.wake();
 
         let started = std::time::Instant::now();
         // Query all enabled non-YouTube sources concurrently while returning the
@@ -3615,6 +3651,8 @@ impl Backend {
             (id.clone(), shared.info.is_some())
         };
         if has_hires {
+            let _ = self.tx.send(Resp::UpgradingQuality { generation, active: false });
+            self.wake();
             return;
         }
         let Some(track) = track else { return };

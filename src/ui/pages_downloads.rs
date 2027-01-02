@@ -1,13 +1,13 @@
 //! Downloads, local music, and local playlists page UI.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use egui::{Color32, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
 use super::super::widgets::{self, chip, paint_cover, pill};
 use super::super::{Action, App};
 use super::{ListCtx, Rows, dropdown_button, list, option_row, page_title, sort_pill};
-use crate::model::{Target, Track};
+use crate::model::{Target, Thumb, Track};
 use crate::theme::{self, icon};
 
 /// The cover of an album or playlist being downloaded, from its kept copy or its card.
@@ -130,6 +130,70 @@ fn draw_failed_downloads(app: &mut App, ui: &mut Ui, failed: &[crate::downloads:
     }
 }
 
+fn draw_download_summary(ui: &mut Ui, songs: &[Track]) {
+    if songs.is_empty() {
+        return;
+    }
+    let mut formats: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut sources: BTreeMap<String, usize> = BTreeMap::new();
+    for t in songs {
+        if let Some(fmt) = crate::downloads::format_label(&t.id) {
+            *formats.entry(fmt).or_insert(0) += 1;
+        }
+        if let Some(src) = crate::downloads::source_of(&t.id) {
+            let src = src.trim();
+            if !src.is_empty() {
+                *sources.entry(src.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+    if formats.is_empty() && sources.is_empty() {
+        return;
+    }
+    let mut fmt_list: Vec<(&'static str, usize)> = formats.into_iter().collect();
+    fmt_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let mut src_list: Vec<(String, usize)> = sources.into_iter().collect();
+    src_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        let badge = |ui: &mut Ui, text: &str| {
+            egui::Frame::new()
+                .fill(theme::glass(0.06))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(text)
+                            .font(theme::semibold(11.5))
+                            .color(theme::text_dim()),
+                    );
+                });
+        };
+        for (fmt, count) in &fmt_list {
+            badge(ui, &format!("{fmt} \u{00b7} {count}"));
+        }
+        for (src, count) in &src_list {
+            badge(ui, &format!("{src} \u{00b7} {count}"));
+        }
+    });
+}
+
+/// Crisp vector pencil icon centered in `rect` for the cover edit hover overlay.
+fn paint_pencil(p: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
+    let r = size * 0.5;
+    let stroke = egui::Stroke::new((size * 0.12).max(1.2), color);
+    // Shaft diagonal from bottom-left tip toward top-right end.
+    let tip = pos2(center.x - r * 0.85, center.y + r * 0.85);
+    let b1 = pos2(center.x - r * 0.35, center.y + r * 0.72);
+    let b2 = pos2(center.x - r * 0.72, center.y + r * 0.35);
+    let t1 = pos2(center.x + r * 0.65, center.y - r * 0.28);
+    let t2 = pos2(center.x + r * 0.28, center.y - r * 0.65);
+    p.add(egui::Shape::closed_line(vec![tip, b1, t1, t2, b2], stroke));
+    p.line_segment([pos2(center.x + r * 0.06, center.y - r * 0.43), pos2(center.x + r * 0.43, center.y - r * 0.06)], stroke);
+}
+
 pub(super) fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "Downloads");
     let Some(songs) = &app.downloads else { return };
@@ -140,6 +204,7 @@ pub(super) fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
             .font(theme::regular(13.0))
             .color(theme::text_dim()),
     );
+    draw_download_summary(ui, songs);
     // Runs side by side, as many to a line as fit at 280 wide or more.
     let mut cancel = None;
     let (gap, full) = (8.0, ui.available_width());
@@ -295,69 +360,119 @@ fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
                 let mut rename_draft = ui.data(|d| d.get_temp::<String>(renaming_id));
                 let pl_tracks = app.local_playlists[pi].resolve(&app.local);
                 let pl_name = app.local_playlists[pi].name.clone();
+                let pl_cover = app.local_playlists[pi].cover.clone();
                 let mut swap_req: Option<(usize, usize)> = None;
                 let mut remove_idx: Option<usize> = None;
                 let mut new_name: Option<String> = None;
+                let mut new_cover: Option<String> = None;
 
                 theme::card_frame()
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                            if let Some(ref mut draft) = rename_draft {
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(draft)
-                                        .hint_text("Playlist name…")
-                                        .desired_width(170.0),
-                                );
-                                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                if (pill(ui, "Save", Some(icon::CHECK), true).clicked() || enter) && !draft.trim().is_empty() {
-                                    new_name = Some(draft.trim().to_owned());
-                                    ui.data_mut(|d| d.remove::<String>(renaming_id));
-                                } else if pill(ui, "Cancel", None, false).clicked() || esc {
-                                    ui.data_mut(|d| d.remove::<String>(renaming_id));
-                                } else {
-                                    ui.data_mut(|d| d.insert_temp(renaming_id, draft.clone()));
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new(format!("{pl_name} ({})", pl_tracks.len()))
-                                        .font(theme::semibold(13.0))
-                                        .color(theme::text()),
-                                );
-                            }
-                            if !pl_tracks.is_empty() && pill(ui, "Play", Some(icon::PLAY), false).clicked() {
-                                app.actions.push(Action::Play(pl_tracks.clone(), 0));
-                            }
-                            if !pl_tracks.is_empty() && pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
-                                let mut sh = pl_tracks.clone();
-                                super::super::shuffle(&mut sh);
-                                app.actions.push(Action::Play(sh, 0));
-                            }
-                            if pill(ui, "Export M3U8…", Some(icon::UPLOAD), false).clicked()
-                                && let Some(path) = rfd::FileDialog::new()
-                                    .set_title("Export playlist as M3U8")
-                                    .set_file_name(format!("{pl_name}.m3u8"))
-                                    .add_filter("M3U8 Playlist", &["m3u8"])
-                                    .save_file()
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                            // 40×40 rounded cover square with pencil hover overlay to upload a custom cover.
+                            let (cover_rect, cover_resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+                            let radius = 6.0;
+                            if let Some(ref uri) = pl_cover
+                                && !uri.is_empty()
                             {
-                                match crate::m3u::export(&path, &pl_name, &pl_tracks) {
-                                    Ok(()) => export_msg = Some(format!("Exported \u{201c}{pl_name}\u{201d} to M3U8")),
-                                    Err(e) => export_msg = Some(format!("Export failed: {e}")),
+                                let cover_thumbs = [Thumb { url: uri.clone(), width: 0, height: 0 }];
+                                paint_cover(ui, cover_rect, &cover_thumbs, radius, 1.0);
+                            } else if let Some(first) = pl_tracks.first()
+                                && !first.thumbs.is_empty()
+                            {
+                                paint_cover(ui, cover_rect, &first.thumbs, radius, 1.0);
+                            } else {
+                                ui.painter().rect_filled(cover_rect, radius, theme::glass(0.07));
+                                widgets::icon_at(ui, cover_rect.center(), icon::MUSIC, 18.0, theme::text_faint());
+                            }
+                            if cover_resp.hovered() || cover_resp.has_focus() {
+                                ui.painter().rect_filled(cover_rect, radius, Color32::from_black_alpha(140));
+                                paint_pencil(ui.painter(), cover_rect.center(), 15.0, Color32::WHITE);
+                            }
+                            if cover_resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Change playlist cover")
+                                .clicked()
+                                && let Some(path) = rfd::FileDialog::new()
+                                    .set_title("Choose playlist cover")
+                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                                    .pick_file()
+                            {
+                                let covers_dir = app.backend.data_dir().join("local-covers");
+                                match std::fs::read(&path) {
+                                    Ok(bytes) => match crate::local::save_cover(&covers_dir, &bytes) {
+                                        Some(name) => {
+                                            new_cover = Some(format!("{}{name}", crate::local::COVER));
+                                            export_msg = Some(format!("Updated cover for \u{201c}{pl_name}\u{201d}"));
+                                        }
+                                        None => {
+                                            export_msg = Some("Unsupported image format (use PNG, JPG, or WebP)".to_owned());
+                                        }
+                                    },
+                                    Err(e) => {
+                                        export_msg = Some(format!("Could not read image: {e}"));
+                                    }
                                 }
                             }
-                            if rename_draft.is_none() && pill(ui, "Rename", None, false).clicked() {
-                                ui.data_mut(|d| d.insert_temp(renaming_id, pl_name.clone()));
-                            }
-                            let edit_label = if is_expanded { "Collapse" } else { "Expand/Edit" };
-                            if pill(ui, edit_label, Some(if is_expanded { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }), is_expanded).clicked() {
-                                is_expanded = !is_expanded;
-                                ui.data_mut(|d| d.insert_temp(expanded_id, is_expanded));
-                            }
-                            if ui.button("×").on_hover_text("Delete local playlist").clicked() {
-                                del_pl = Some(pi);
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                if let Some(ref mut draft) = rename_draft {
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(draft)
+                                            .hint_text("Playlist name…")
+                                            .desired_width(170.0),
+                                    );
+                                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                    if (pill(ui, "Save", Some(icon::CHECK), true).clicked() || enter) && !draft.trim().is_empty() {
+                                        new_name = Some(draft.trim().to_owned());
+                                        ui.data_mut(|d| d.remove::<String>(renaming_id));
+                                    } else if pill(ui, "Cancel", None, false).clicked() || esc {
+                                        ui.data_mut(|d| d.remove::<String>(renaming_id));
+                                    } else {
+                                        ui.data_mut(|d| d.insert_temp(renaming_id, draft.clone()));
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!("{pl_name} ({})", pl_tracks.len()))
+                                            .font(theme::semibold(13.0))
+                                            .color(theme::text()),
+                                    );
+                                }
+                                if !pl_tracks.is_empty() && pill(ui, "Play", Some(icon::PLAY), false).clicked() {
+                                    app.actions.push(Action::Play(pl_tracks.clone(), 0));
+                                }
+                                if !pl_tracks.is_empty() && pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
+                                    let mut sh = pl_tracks.clone();
+                                    super::super::shuffle(&mut sh);
+                                    app.actions.push(Action::Play(sh, 0));
+                                }
+                                if pill(ui, "Export M3U8…", Some(icon::UPLOAD), false).clicked()
+                                    && let Some(path) = rfd::FileDialog::new()
+                                        .set_title("Export playlist as M3U8")
+                                        .set_file_name(format!("{pl_name}.m3u8"))
+                                        .add_filter("M3U8 Playlist", &["m3u8"])
+                                        .save_file()
+                                {
+                                    match crate::m3u::export(&path, &pl_name, &pl_tracks) {
+                                        Ok(()) => export_msg = Some(format!("Exported \u{201c}{pl_name}\u{201d} to M3U8")),
+                                        Err(e) => export_msg = Some(format!("Export failed: {e}")),
+                                    }
+                                }
+                                if rename_draft.is_none() && pill(ui, "Rename", None, false).clicked() {
+                                    ui.data_mut(|d| d.insert_temp(renaming_id, pl_name.clone()));
+                                }
+                                let edit_label = if is_expanded { "Collapse" } else { "Expand/Edit" };
+                                if pill(ui, edit_label, Some(if is_expanded { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }), is_expanded).clicked() {
+                                    is_expanded = !is_expanded;
+                                    ui.data_mut(|d| d.insert_temp(expanded_id, is_expanded));
+                                }
+                                if ui.button("×").on_hover_text("Delete local playlist").clicked() {
+                                    del_pl = Some(pi);
+                                }
+                            });
                         });
 
                         if is_expanded {
@@ -404,6 +519,10 @@ fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
                             }
                         }
                     });
+                if let Some(cover) = new_cover {
+                    app.local_playlists[pi].cover = Some(cover);
+                    dirty = true;
+                }
                 if let Some(name) = new_name {
                     app.local_playlists[pi].name = name;
                     dirty = true;
@@ -609,7 +728,7 @@ fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
                 };
                 let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
                 let name = pl_name.trim().to_owned();
-                app.local_playlists.push(super::super::LocalPlaylist { name: name.clone(), ids, tracks });
+                app.local_playlists.push(super::super::LocalPlaylist { name: name.clone(), ids, tracks, cover: None });
                 super::super::save_local_playlists(app.backend.data_dir(), &app.local_playlists);
                 pl_name.clear();
                 ui.data_mut(|d| d.remove::<String>(pl_name_id));
@@ -653,6 +772,7 @@ fn draw_local_music(app: &mut App, ui: &mut Ui, rows: &Rows) {
                             name: pl.name.clone(),
                             ids: matched_ids,
                             tracks: matched_tracks,
+                            cover: None,
                         });
                         super::super::save_local_playlists(app.backend.data_dir(), &app.local_playlists);
                         app.toast(format!("Imported \u{201c}{}\u{201d} ({count}/{total} tracks)", pl.name));

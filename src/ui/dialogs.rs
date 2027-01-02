@@ -100,7 +100,7 @@ impl App {
                             }
                             if !quick_name.trim().is_empty() && super::widgets::pill(ui, "Create", None, true).clicked() {
                                 let name = quick_name.trim().to_owned();
-                                let mut pl = super::LocalPlaylist { name: name.clone(), ids: Vec::new(), tracks: Vec::new() };
+                                let mut pl = super::LocalPlaylist { name: name.clone(), ..Default::default() };
                                 let added = pl.add_tracks(tracks);
                                 self.local_playlists.push(pl);
                                 ui.data_mut(|d| d.remove::<String>(quick_name_id));
@@ -766,4 +766,25 @@ fn confirm(ctx: &egui::Context, heading: &str, body: &str, label: &str, name: &s
         answer = Some(false);
     }
     answer
+}
+
+/// Popup menu for multi-artist tracks so the user can pick which artist page to open.
+#[allow(dead_code)]
+pub(super) fn pick_artist_menu(_ui: &mut Ui, resp: &egui::Response, artists: &[crate::model::Link], acts: &mut Vec<Action>) {
+    let linked: Vec<_> = artists.iter().filter(|a| a.id.is_some()).collect();
+    if linked.is_empty() {
+        return;
+    }
+    egui::Popup::menu(resp).show(|ui| {
+        ui.set_min_width(180.0);
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+        for artist in linked {
+            if let Some(id) = &artist.id
+                && ui.button(egui::RichText::new(&artist.name).font(theme::regular(13.5)).color(theme::text())).clicked()
+            {
+                acts.push(Action::Open(Target::Artist(id.clone())));
+                ui.close();
+            }
+        }
+    });
 }

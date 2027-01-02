@@ -91,6 +91,9 @@ struct Entry {
     /// The song as it was downloaded, for the Downloads page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     song: Option<Track>,
+    /// Where the download came from (e.g. "YouTube", "Hi-Res").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 struct State {
@@ -296,6 +299,7 @@ pub fn sync_external_files(data_dir: &Path) {
             stands_for: None,
             videos: Vec::new(),
             song: Some(track),
+            source: None,
         });
         st.saved.push(id);
         updated = true;
@@ -725,9 +729,37 @@ pub fn open(video_id: &str) -> Option<Arc<Shared>> {
     Some(Shared::from_bytes_with_format(data, entry.duration_ms, entry.loudness_db, format, Some(info)))
 }
 
+/// Display badge for a downloaded song's container format based on its file extension.
+pub fn format_label(id: &str) -> Option<&'static str> {
+    let st = STATE.read().unwrap_or_else(|e| e.into_inner());
+    let ext = st.index.get(id)?.path.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("flac") {
+        Some("FLAC")
+    } else if ext.eq_ignore_ascii_case("m4a") {
+        Some("M4A")
+    } else if ext.eq_ignore_ascii_case("mp3") {
+        Some("MP3")
+    } else if ext.eq_ignore_ascii_case("webm") {
+        Some("WebM")
+    } else {
+        None
+    }
+}
+
+/// The recorded source label (e.g. "YouTube", "Hi-Res") for a downloaded song, if known.
+pub fn source_of(id: &str) -> Option<String> {
+    STATE.read().unwrap_or_else(|e| e.into_inner()).index.get(id)?.source.clone()
+}
+
 /// Write a downloaded song into the folder and remember it. Returns the file.
 /// `stands_for`: the music video `t` is the song version of.
+#[allow(dead_code)]
 pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>, cover: Option<Vec<u8>>, stands_for: Option<String>) -> anyhow::Result<PathBuf> {
+    save_with_source(t, audio, duration_ms, loudness_db, cover, stands_for, None)
+}
+
+/// Write a downloaded song into the folder, recording its `source` label, and remember it.
+pub fn save_with_source(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>, cover: Option<Vec<u8>>, stands_for: Option<String>, source: Option<String>) -> anyhow::Result<PathBuf> {
     let folder = folder();
     std::fs::create_dir_all(&folder)?;
     let ext = if audio.get(4..8) == Some(b"ftyp") {
@@ -784,7 +816,7 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
             });
         }
         st.gone.remove(&t.id);
-        st.index.insert(t.id.clone(), Entry { path: path.clone(), duration_ms, loudness_db, stands_for: first, videos, song: Some(song) });
+        st.index.insert(t.id.clone(), Entry { path: path.clone(), duration_ms, loudness_db, stands_for: first, videos, song: Some(song), source });
         st.saved.push(t.id.clone());
     }
     write_index();
@@ -1010,6 +1042,7 @@ mod tests {
             loudness_db: None,
             stands_for: None,
             videos: Vec::new(),
+            source: None,
         });
 
         let playlist_dup = Track {

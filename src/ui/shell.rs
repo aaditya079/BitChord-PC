@@ -577,6 +577,132 @@ fn refresh_button(ui: &mut Ui) -> egui::Response {
     resp
 }
 
+/// Compact `"Mixing"` pill with a smooth center-outward ripple animation painted purely
+/// with `egui::Painter`. Respects `reduce_motion`: when enabled, draws a calm static pill
+/// with no animation repaint.
+pub(super) fn paint_mixing_badge(
+    ui: &Ui,
+    center: Pos2,
+    accent: Color32,
+    alpha: f32,
+    reduce_motion: bool,
+) -> f32 {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.01 {
+        return 0.0;
+    }
+    let label = "Mixing";
+    let font = theme::semibold(10.5);
+    let fg = theme::with_alpha(accent, alpha);
+    let g = widgets::galley(ui, label, font, fg, 80.0);
+    let pad_x = if reduce_motion { 10.0 } else { 11.0 };
+    let pill_w = g.size().x + pad_x * 2.0;
+    let pill_h = 20.0;
+    let pill = Rect::from_center_size(center, vec2(pill_w, pill_h));
+    let r = pill_h * 0.5;
+    let painter = ui.painter();
+
+    if !reduce_motion {
+        // Two staggered center-outward expanding ripple rings.
+        let t = ui.input(|i| i.time);
+        const PERIOD: f64 = 1.6;
+        for phase in [0.0, 0.5] {
+            let p = (((t / PERIOD) + phase).fract()) as f32;
+            let eased = 1.0 - (1.0 - p).powi(3);
+            let expand = eased * 14.0;
+            let fade = (1.0 - p).powi(2) * 0.55 * alpha;
+            if fade > 0.01 {
+                let ring = pill.expand2(vec2(expand, expand * 0.45));
+                painter.rect_stroke(
+                    ring,
+                    r + expand * 0.45,
+                    egui::Stroke::new(1.25, theme::with_alpha(accent, fade)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        // Subtle pulsing inner tint radiating from the pill center.
+        let pulse = (t * std::f64::consts::TAU / PERIOD).sin() as f32 * 0.5 + 0.5;
+        painter.rect_filled(pill, r, theme::with_alpha(accent, (0.14 + 0.10 * pulse) * alpha));
+        painter.rect_stroke(
+            pill,
+            r,
+            egui::Stroke::new(1.0, theme::with_alpha(accent, (0.42 + 0.20 * pulse) * alpha)),
+            egui::StrokeKind::Inside,
+        );
+        super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(33));
+    } else {
+        painter.rect_filled(pill, r, theme::with_alpha(accent, 0.16 * alpha));
+        painter.rect_stroke(
+            pill,
+            r,
+            egui::Stroke::new(1.0, theme::with_alpha(accent, 0.45 * alpha)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let text_pos = pos2(center.x - g.size().x * 0.5, center.y - g.size().y * 0.5);
+    painter.galley(text_pos, g, fg);
+    pill_w
+}
+
+/// Top-bar quick menu button beside the refresh button, exposing one-click shortcuts.
+fn quick_menu_button(app: &mut App, ui: &mut Ui) {
+    const SIZE: f32 = 18.0;
+    let d = SIZE + 18.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let resp = named(resp, "Quick menu")
+        .on_hover_text("Quick menu")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.15);
+    if h > 0.0 {
+        ui.painter().circle_filled(rect.center(), d / 2.0, theme::glass(0.10 * h));
+    }
+    let color = if open {
+        app.accent_color()
+    } else {
+        theme::lerp_color(theme::text_dim(), theme::text(), h)
+    };
+    icon_at(ui, rect.center(), icon::ELLIPSIS_VERTICAL, SIZE, color);
+    egui::Popup::menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(210.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            ui.add_space(4.0);
+            let glow_label = if app.edge_glow_on {
+                "Bezel Edge Glow: On"
+            } else {
+                "Bezel Edge Glow: Off"
+            };
+            if widgets::menu_action(ui, Some(icon::SPARKLES), glow_label) {
+                app.edge_glow_on = !app.edge_glow_on;
+                app.sync_edge_overlay();
+                app.toast(if app.edge_glow_on {
+                    "Bezel edge glow on"
+                } else {
+                    "Bezel edge glow off"
+                });
+                ui.close();
+            }
+            if widgets::menu_action(ui, Some(icon::SETTINGS), "Equalizer / Audio") {
+                app.settings_tab = super::pages::SettingsTab::Playback;
+                app.actions.push(Action::Go(Page::Settings));
+                ui.close();
+            }
+            if widgets::menu_action(ui, Some(icon::RADIO), "Cross Control") {
+                app.dialog = Some(super::Dialog::Connect);
+                ui.close();
+            }
+            if widgets::menu_action(ui, Some(icon::DOWNLOAD), "Downloads") {
+                app.actions.push(Action::Go(Page::Downloads));
+                ui.close();
+            }
+            ui.add_space(4.0);
+        });
+}
+
 pub fn top_bar(app: &mut App, ui: &mut Ui) {
     // The search field lives on the Search page: nothing here to anchor suggestions to.
     // Its focus flag is left alone here: the page still has to see it before the box
@@ -609,12 +735,25 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) {
             app.actions.push(Action::Go(Page::Settings));
         }
         if app.loading {
-            // Clear the refresh button to the left of the avatar (`at.x - 68.0`..`at.x - 24.0`).
-            let spin = Rect::from_min_size(r.min + vec2(-96.0, 8.0), Vec2::splat(20.0));
+            // Clear the refresh and quick menu buttons to the left of the avatar.
+            let spin = Rect::from_min_size(r.min + vec2(-138.0, 8.0), Vec2::splat(20.0));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(spin));
             cui.spinner();
         }
     });
+    // The quick menu button, beside the refresh button.
+    egui::Area::new(ui.scope_id().with("top-quick-menu"))
+        .order(egui::Order::Middle)
+        .fixed_pos(pos2(at.x - 110.0, panel.top()))
+        .show(ui.ctx(), |ui| {
+            let r = Rect::from_min_size(pos2(at.x - 110.0, panel.top()), Vec2::splat(44.0));
+            let mut mui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(r)
+                    .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            quick_menu_button(app, &mut mui);
+        });
     // The refresh button, beside the account circle (this fork has no back/forward row
     // in the top bar: they live on the sidebar's logo line).
     {
@@ -1035,6 +1174,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     }
     if frosted && let Some(phone) = &remote_phone {
         paint_dock_remote_badge(app, ui, cap, &phone.name, accent);
+    }
+    if frosted && !is_remote {
+        let mixed = theme::anim_bool(&ctx, "dock-automix-on", app.mixing(), 0.3);
+        if mixed > 0.01 {
+            paint_mixing_badge(ui, pos2(cap.left() + 48.0, cap.top() - 20.0), accent, mixed, app.reduce_motion);
+        }
     }
 
     let status = app.audio.status.clone();
@@ -1942,16 +2087,22 @@ fn playing_from(app: &mut App, ui: &mut Ui) {
 /// or a new queue, brings it to the top of the list, as far as the list can scroll.
 fn queue_area(ui: &Ui, salt: &str, at: (Option<usize>, Option<String>), n: usize) -> egui::ScrollArea {
     let area = egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false);
+    let clamp_key = egui::Id::unique(("queue-clamp", salt));
+    if let Some(clamped) = ui.data_mut(|d| d.remove_temp::<f32>(clamp_key)) {
+        return area.vertical_scroll_offset(clamped);
+    }
     let shown = egui::Id::unique(("queue-at", salt));
     if ui.data(|d| d.get_temp::<(Option<usize>, Option<String>)>(shown)).as_ref() == Some(&at) {
         return area;
     }
     let h = widgets::ROW_H + ui.spacing().item_spacing.y;
     let view = ui.available_height();
+    let content_h = if n == 0 { 0.0 } else { (n as f32 * h - ui.spacing().item_spacing.y).max(0.0) };
+    let max_offset = (content_h - view).max(0.0);
     let row = at.0.unwrap_or(0) as f32 * h;
     ui.data_mut(|d| d.insert_temp(shown, at));
-    // Past the last song it would spring back up.
-    area.vertical_scroll_offset(row.min(n as f32 * h - view).max(0.0))
+    // Clamp strictly to content height so Up Next never overscrolls past the last song.
+    area.vertical_scroll_offset(row.min(max_offset).max(0.0))
 }
 
 /// The whole queue, scrolled to the current song when it changes: the songs already
@@ -1972,7 +2123,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str, bar_inset: f32) {
     ui.add_space(6.0);
     let at = (app.queue.index, app.queue.current().map(|t| t.id.clone()));
     let area = queue_area(ui, salt, at, app.queue.tracks.len());
-    area.show(ui, |ui| {
+    let out = area.show(ui, |ui| {
         // The rows keep off the panel's edge by `bar_inset`, where the scroll bar hugs
         // the edge: it never crosses the remove ✕ or the ⋯ menu, and a scrub down it
         // doesn't light the rows' ✕ buttons up as it passes.
@@ -2019,6 +2170,13 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str, bar_inset: f32) {
             }
         });
     });
+    // Clamp any stale scroll offset (e.g. after removing tracks or resizing taller)
+    // using egui 0.37's public `unclamped_offset()` API via `queue_area`.
+    let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    if out.state.unclamped_offset().y > max_offset + 0.5 {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("queue-clamp", salt)), max_offset));
+        ui.ctx().request_repaint();
+    }
 }
 
 // ------------------------------------------------------------------ toast

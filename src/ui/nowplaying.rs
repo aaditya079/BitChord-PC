@@ -1172,12 +1172,16 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if badge_w > 0.0 {
         audio_badge(app, ui, pos2(x0 + (w - badge_w) / 2.0, hit.bottom() + 1.0), false);
     }
-    // While the two songs blend, its name sits between the two times.
+    // While the two songs blend, show the center-outward ripple "Mixing" badge.
     let mixed = theme::anim_bool(ui.ctx(), "np-automix-on", app.mixing(), 0.3);
     if mixed > 0.01 && badge_w == 0.0 {
-        let accent = theme::with_alpha(app.accent_color(), mixed);
-        let g = widgets::galley(ui, "Mixing", theme::semibold(10.5), accent, 80.0);
-        ui.painter().galley(pos2(x0 + (w - g.size().x) / 2.0, hit.bottom() + 3.0), g, accent);
+        super::shell::paint_mixing_badge(
+            ui,
+            pos2(x0 + w / 2.0, hit.bottom() + 10.0),
+            app.accent_color(),
+            mixed,
+            app.reduce_motion,
+        );
     }
     if total > 0.0
         && let Some(p) = sresp.interact_pointer_pos()

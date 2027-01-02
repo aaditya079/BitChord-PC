@@ -27,6 +27,8 @@ const VAULT: &str = "lastfm";
 const VAULT_APP: &str = "lastfm_app";
 /// Last.fm takes up to 50 scrobbles per request.
 const BATCH: usize = 50;
+/// Maximum offline scrobbles retained in the FIFO queue.
+const MAX_QUEUE: usize = 500;
 /// How long to wait for the user to allow access in the browser.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
@@ -70,7 +72,8 @@ pub fn init(data_dir: &Path) {
         let (api_key, secret) = (api_key.trim(), secret.trim());
         (!api_key.is_empty() && !secret.is_empty()).then(|| (api_key.to_owned(), secret.to_owned()))
     });
-    let queue = std::fs::read(data_dir.join("lastfm_queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut queue: Vec<Scrobble> = std::fs::read(data_dir.join("lastfm_queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    trim_queue(&mut queue);
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { session, credentials, data_dir: data_dir.to_owned(), queue };
 }
 
@@ -174,7 +177,11 @@ pub async fn now_playing(http: &reqwest::Client, s: &Scrobble) {
 pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
     let _sending = SENDING.lock().await;
     let Some(sk) = session_key() else { return };
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).queue.push(s);
+    {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        enqueue_bounded(&mut st.queue, s);
+        save_queue(&st);
+    }
     loop {
         let batch: Vec<Scrobble> = STATE.lock().unwrap_or_else(|e| e.into_inner()).queue.iter().take(BATCH).cloned().collect();
         if batch.is_empty() {
@@ -200,8 +207,10 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
                 let accepted = v["scrobbles"]["@attr"]["accepted"].as_u64().unwrap_or(0);
                 log::info!("last.fm: scrobbled {accepted} of {}", batch.len());
                 let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                st.queue.drain(..batch.len());
-                save_queue(&st);
+                if st.queue.len() >= batch.len() {
+                    st.queue.drain(..batch.len());
+                    save_queue(&st);
+                }
             }
             // 9: the session was revoked on last.fm.
             Err(e) if code(&e) == Some(9) => {
@@ -223,13 +232,44 @@ fn session_key() -> Option<String> {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).session.as_ref().map(|s| s.key.clone())
 }
 
-fn save_queue(st: &State) {
-    let path = st.data_dir.join("lastfm_queue.json");
-    if st.queue.is_empty() {
-        let _ = std::fs::remove_file(path);
-    } else if let Ok(json) = serde_json::to_vec(&st.queue) {
-        let _ = std::fs::write(path, json);
+fn trim_queue(queue: &mut Vec<Scrobble>) {
+    if queue.len() > MAX_QUEUE {
+        let excess = queue.len() - MAX_QUEUE;
+        queue.drain(..excess);
     }
+}
+
+fn enqueue_bounded(queue: &mut Vec<Scrobble>, item: Scrobble) {
+    queue.push(item);
+    trim_queue(queue);
+}
+
+fn write_queue_atomic(path: &Path, queue: &[Scrobble]) {
+    if queue.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(json) = serde_json::to_vec(queue) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_ok()
+        && std::fs::rename(&tmp, path).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn save_queue(st: &State) {
+    if st.data_dir.as_os_str().is_empty() {
+        return;
+    }
+    write_queue_atomic(&st.data_dir.join("lastfm_queue.json"), &st.queue);
 }
 
 /// Last.fm's error number, from an error `call` returned.
@@ -313,5 +353,37 @@ mod tests {
         assert!(err.to_string().contains("ListenBrainz"));
         let custom_err = map_auth_error(ApiError(26, "API Key Suspended".into()).into(), true);
         assert!(custom_err.to_string().contains("custom Last.fm API key"));
+    }
+
+    #[test]
+    fn queue_fifo_cap_and_atomic_round_trip() {
+        let mut queue = Vec::new();
+        for i in 0..(MAX_QUEUE + 25) {
+            enqueue_bounded(
+                &mut queue,
+                Scrobble {
+                    artist: format!("Artist {i}"),
+                    track: format!("Track {i}"),
+                    album: Some("Album".into()),
+                    duration: Some(180),
+                    timestamp: i as i64,
+                },
+            );
+        }
+        assert_eq!(queue.len(), MAX_QUEUE);
+        assert_eq!(queue.first().map(|s| s.timestamp), Some(25));
+        assert_eq!(queue.last().map(|s| s.timestamp), Some((MAX_QUEUE + 24) as i64));
+
+        let path = std::env::temp_dir().join(format!("bitchord_lastfm_queue_test_{}.json", std::process::id()));
+        let tmp = path.with_extension("json.tmp");
+        write_queue_atomic(&path, &queue);
+        assert!(!tmp.exists());
+
+        let loaded: Vec<Scrobble> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded, queue);
+
+        write_queue_atomic(&path, &[]);
+        assert!(!path.exists());
+        assert!(!tmp.exists());
     }
 }

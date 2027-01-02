@@ -13,6 +13,8 @@ use serde_json::json;
 const ROOT: &str = "https://api.listenbrainz.org/1/";
 const VAULT: &str = "listenbrainz";
 const BATCH: usize = 50;
+/// Maximum offline scrobbles retained in the FIFO queue.
+const MAX_QUEUE: usize = 500;
 
 struct Session {
     user_name: String,
@@ -47,10 +49,11 @@ pub fn init(data_dir: &Path) {
             token: token.to_owned(),
         })
     });
-    let queue = std::fs::read(data_dir.join("listenbrainz_queue.json"))
+    let mut queue: Vec<Scrobble> = std::fs::read(data_dir.join("listenbrainz_queue.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    trim_queue(&mut queue);
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State {
         session,
         data_dir: data_dir.to_owned(),
@@ -178,7 +181,7 @@ pub async fn scrobble(http: &reqwest::Client, s: Scrobble) {
             return;
         }
         let Some(t) = st.session.as_ref().map(|s| s.token.clone()) else { return };
-        st.queue.push(s);
+        enqueue_bounded(&mut st.queue, s);
         save_queue(&st);
         (t, st.session_gen)
     };
@@ -276,11 +279,79 @@ fn token() -> Option<String> {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).session.as_ref().map(|s| s.token.clone())
 }
 
-fn save_queue(st: &State) {
-    let path = st.data_dir.join("listenbrainz_queue.json");
-    if st.queue.is_empty() {
+fn trim_queue(queue: &mut Vec<Scrobble>) {
+    if queue.len() > MAX_QUEUE {
+        let excess = queue.len() - MAX_QUEUE;
+        queue.drain(..excess);
+    }
+}
+
+fn enqueue_bounded(queue: &mut Vec<Scrobble>, item: Scrobble) {
+    queue.push(item);
+    trim_queue(queue);
+}
+
+fn write_queue_atomic(path: &Path, queue: &[Scrobble]) {
+    if queue.is_empty() {
         let _ = std::fs::remove_file(path);
-    } else if let Ok(json) = serde_json::to_vec(&st.queue) {
-        let _ = std::fs::write(path, json);
+        return;
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(json) = serde_json::to_vec(queue) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_ok()
+        && std::fs::rename(&tmp, path).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn save_queue(st: &State) {
+    if st.data_dir.as_os_str().is_empty() {
+        return;
+    }
+    write_queue_atomic(&st.data_dir.join("listenbrainz_queue.json"), &st.queue);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_fifo_cap_and_atomic_round_trip() {
+        let mut queue = Vec::new();
+        for i in 0..(MAX_QUEUE + 25) {
+            enqueue_bounded(
+                &mut queue,
+                Scrobble {
+                    artist: format!("Artist {i}"),
+                    track: format!("Track {i}"),
+                    album: Some("Album".into()),
+                    duration: Some(210),
+                    timestamp: i as i64,
+                },
+            );
+        }
+        assert_eq!(queue.len(), MAX_QUEUE);
+        assert_eq!(queue.first().map(|s| s.timestamp), Some(25));
+        assert_eq!(queue.last().map(|s| s.timestamp), Some((MAX_QUEUE + 24) as i64));
+
+        let path = std::env::temp_dir().join(format!("bitchord_listenbrainz_queue_test_{}.json", std::process::id()));
+        let tmp = path.with_extension("json.tmp");
+        write_queue_atomic(&path, &queue);
+        assert!(!tmp.exists());
+
+        let loaded: Vec<Scrobble> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded, queue);
+
+        write_queue_atomic(&path, &[]);
+        assert!(!path.exists());
+        assert!(!tmp.exists());
     }
 }

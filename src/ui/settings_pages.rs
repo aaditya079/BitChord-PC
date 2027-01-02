@@ -517,6 +517,42 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             toggle(ui, &mut app.play_songs, "Play songs, not music videos");
         });
         divider(ui);
+        if filter_show(ui, "Transition presets Gapless Quick 2s Smooth 5s Long 8s DJ Automix crossfade") {
+            ui.add_space(10.0);
+            ui.label(RichText::new("Transition presets").font(theme::semibold(14.5)).color(theme::text()));
+            ui.add_space(2.0);
+            ui.label(RichText::new("Quickly switch between gapless playback, crossfade durations, or beat-matched DJ Automix.").font(theme::regular(12.5)).color(theme::text_dim()));
+            ui.add_space(8.0);
+            let presets: [(&str, bool, bool, Option<u32>); 5] = [
+                ("Gapless", false, false, None),
+                ("Quick 2s", false, true, Some(2)),
+                ("Smooth 5s", false, true, Some(5)),
+                ("Long 8s", false, true, Some(8)),
+                ("DJ Automix", true, false, None),
+            ];
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (label, automix, crossfade, secs) in presets {
+                    let active = if automix {
+                        app.automix
+                    } else if crossfade {
+                        !app.automix && app.crossfade && secs == Some(app.crossfade_secs)
+                    } else {
+                        !app.automix && !app.crossfade
+                    };
+                    if pill(ui, label, None, active).clicked() {
+                        app.automix = automix;
+                        app.crossfade = crossfade;
+                        if let Some(s) = secs {
+                            app.crossfade_secs = s.clamp(1, super::CROSSFADE_MAX);
+                        }
+                        app.set_crossfade();
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+        divider(ui);
         setting_row(ui, "Automix", Some("Slide from one song into the next the way a DJ would: both hold their level for a moment, then swap in one smooth move, instead of a straight fade. The mix picks its own length, in phrases of 8 or 16 bars (16 on long songs), following the beat it hears."), |ui| {
             if toggle(ui, &mut app.automix, "Automix").changed() {
                 app.set_crossfade();

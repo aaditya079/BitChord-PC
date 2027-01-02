@@ -477,6 +477,9 @@ pub(super) struct LocalPlaylist {
     pub ids: Vec<String>,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Optional custom cover URI (`local-cover:<filename>` stored under `<data_dir>/local-covers/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
 }
 
 impl LocalPlaylist {
