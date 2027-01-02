@@ -2284,7 +2284,7 @@ impl App {
     /// per name, uploaded the frame it arrives. `None` while it's on its way or when
     /// the service has none for them.
     fn signature_texture(&mut self, ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
-        let endpoint = crate::artist_signature::endpoint(&self.signature_api);
+        let endpoint = crate::artist_signature::endpoints(&self.signature_api).join("\n");
         // The service keys by the artist: `Billie Eilish - Topic` must ask (and cache)
         // as `Billie Eilish`.
         let name = crate::artist_signature::canonical(name);

@@ -1580,10 +1580,11 @@ impl Backend {
                     Resp::SpotifyCanvas { key, url }
                 }
                 Req::ArtistSignature { key, endpoint, name } => {
-                    let signature = crate::artist_signature::lookup(&self.http(), &endpoint, &name).await;
+                    let list = crate::artist_signature::endpoints(&endpoint);
+                    let signature = crate::artist_signature::lookup_any(&self.http(), &list, &name).await;
                     log::info!("artist signature: {}", match &signature {
                         Some(s) => format!("found one for '{name}' ({}x{})", s.width, s.height),
-                        None => format!("none for '{name}'"),
+                        None => format!("none for '{name}' (tried {} service(s))", list.len()),
                     });
                     Resp::ArtistSignature { key, signature }
                 }

@@ -24,14 +24,32 @@ pub struct Signature {
 ///
 /// A link often arrives out of a chat message with its prose still attached, so the
 /// field is read for the address rather than taken whole.
+#[allow(dead_code)]
 pub fn endpoint(raw: &str) -> String {
-    let Some(start) = raw.find("http") else { return String::new() };
-    let rest = &raw[start..];
-    if !(rest.starts_with("http://") || rest.starts_with("https://")) {
-        return String::new();
+    endpoints(raw).into_iter().next().unwrap_or_default()
+}
+
+/// Extract all `http://` / `https://` service links from `raw` (newline-, comma-, or
+/// whitespace-separated), deduplicated while preserving order.
+pub fn endpoints(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("http") {
+        let slice = &rest[start..];
+        let is_http = slice.starts_with("http://") || slice.starts_with("https://");
+        let end = slice
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '\\' | ','))
+            .unwrap_or(slice.len());
+        if is_http {
+            let cleaned = slice[..end].trim_end_matches(['/', '.', ',', ';', ':']).to_owned();
+            if !cleaned.is_empty() && !out.contains(&cleaned) {
+                out.push(cleaned);
+            }
+        }
+        let step = end.max(4).min(slice.len());
+        rest = &slice[step..];
     }
-    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '\\')).unwrap_or(rest.len());
-    rest[..end].trim_end_matches(['/', '.', ',', ';', ':']).to_owned()
+    out
 }
 
 /// The request for one artist against `endpoint`, with `encoded` already encoded.
@@ -74,6 +92,16 @@ pub fn canonical(name: &str) -> String {
             None => return s.to_owned(),
         }
     }
+}
+
+/// Tries each configured signature endpoint in order until one returns a drawable signature.
+pub async fn lookup_any(http: &reqwest::Client, endpoints: &[String], name: &str) -> Option<Signature> {
+    for ep in endpoints {
+        if let Some(sig) = lookup(http, ep, name).await {
+            return Some(sig);
+        }
+    }
+    None
 }
 
 /// Looks one artist up and returns their signature, if the service has a drawable one.

@@ -1962,19 +1962,90 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Appearance › Artist pages: the listener's own signature service.
+/// Settings › Appearance › Artist pages: one or more signature services, tried in order.
 fn settings_artists(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Artist pages", None, None, |ui| {
-        // The row and its link field are one unit in a search.
-        let desc = "A link to your own signature API. Artists get their handwritten signature, with “Signed by …” above it, standing in for their name in the page header; without a signature, their name is set in type.";
-        if filter_show(ui, &format!("Signature service {desc} link")) {
-            setting_row_shown(ui, "Signature service", Some(desc), 210.0, |_| {});
+        let desc = "Links to one or more signature APIs (tried in order). Artists get their handwritten signature, with “Signed by …” above it, standing in for their name in the page header; without a signature, their name is set in type.";
+        if filter_show(ui, &format!("Signature service {desc} link add")) {
+            setting_row_shown(ui, "Signature services", Some(desc), 210.0, |_| {});
             divider(ui);
-            ui.add_space(12.0);
-            if super::text_field(ui, "Link", &mut app.signature_api, false, "https://your-signature-service.example").changed() {
+            ui.add_space(10.0);
+            let mut list = crate::artist_signature::endpoints(&app.signature_api);
+            let mut dirty = false;
+            let mut remove_idx: Option<usize> = None;
+            let mut swap_req: Option<(usize, usize)> = None;
+            for (i, url) in list.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                    let label_w = (ui.available_width() - 96.0).max(80.0);
+                    ui.add_sized(
+                        vec2(label_w, 28.0),
+                        egui::Label::new(
+                            RichText::new(url)
+                                .font(theme::regular(12.5))
+                                .color(theme::text()),
+                        )
+                        .truncate(),
+                    );
+                    if ui.add_enabled(i > 0, egui::Button::new("↑")).on_hover_text("Move up (higher priority)").clicked() {
+                        swap_req = Some((i - 1, i));
+                    }
+                    if ui.add_enabled(i + 1 < list.len(), egui::Button::new("↓")).on_hover_text("Move down (lower priority)").clicked() {
+                        swap_req = Some((i, i + 1));
+                    }
+                    if ui.button("×").on_hover_text("Remove signature service").clicked() {
+                        remove_idx = Some(i);
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some((a, b)) = swap_req {
+                list.swap(a, b);
+                dirty = true;
+            }
+            if let Some(i) = remove_idx {
+                list.remove(i);
+                dirty = true;
+            }
+            let draft_id = egui::Id::unique("sig-service-draft");
+            let mut draft = ui.data(|d| d.get_temp::<String>(draft_id)).unwrap_or_default();
+            let mut commit = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                let field_w = (ui.available_width() - 78.0).max(120.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .hint_text("https://your-signature-service.example")
+                        .desired_width(field_w),
+                );
+                if resp.changed() {
+                    ui.data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+                }
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if pill(ui, "+ Add", None, !draft.trim().is_empty()).clicked() || enter {
+                    commit = true;
+                }
+            });
+            if commit {
+                let parsed = crate::artist_signature::endpoints(&draft);
+                let mut added = 0;
+                for ep in parsed {
+                    if !list.contains(&ep) {
+                        list.push(ep);
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    dirty = true;
+                    draft.clear();
+                    ui.data_mut(|d| d.remove::<String>(draft_id));
+                }
+            }
+            if dirty {
+                app.signature_api = list.join("\n");
                 app.signature_reset();
             }
-            ui.add_space(12.0);
+            ui.add_space(10.0);
         }
     });
 }
