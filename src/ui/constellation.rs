@@ -521,6 +521,7 @@ pub fn draw(
         )
     };
 
+    let _ = (prev_rect, active_rect);
     let base_size = (24.0 * text_scale.clamp(0.6, 1.8)).round();
     let secondary_base = (base_size * 0.72).round().max(12.0);
     let pointer_pos = response.hover_pos();
@@ -528,21 +529,22 @@ pub fn draw(
     let mut seek_target: Option<i32> = None;
     let mut hovered_any = false;
 
-    // 1) Previous line — persistent dimmed memory (~18% opacity).
+    // 1) Previous line — lingering in its own Bezel SKY_ZONE (~24% opacity).
     if let Some(pi) = prev_idx {
+        let prev_zone = sky_zone_rect(rect, pi);
         let (target, hov) = draw_constellation_line(
             &painter,
             state,
             &lines[pi],
             pi,
-            prev_rect,
+            prev_zone,
             pos_ms,
             accent,
             secondary_base,
             font_choice,
             now_s,
             state.smoothed_pulse,
-            0.18,
+            0.24,
             false,
             pointer_pos,
             clicked,
@@ -551,14 +553,15 @@ pub fn draw(
         seek_target = seek_target.or(target);
     }
 
-    // 2) Active line — word-by-word illumination with glowing stars & connecting lines.
+    // 2) Active line — word-by-word illumination with glowing stars, 2D web & comet head in its SKY_ZONE.
     {
+        let active_zone = sky_zone_rect(rect, active_idx);
         let (target, hov) = draw_constellation_line(
             &painter,
             state,
             &lines[active_idx],
             active_idx,
-            active_rect,
+            active_zone,
             pos_ms,
             accent,
             base_size,
@@ -574,21 +577,22 @@ pub fn draw(
         seek_target = seek_target.or(target);
     }
 
-    // 3) Upcoming line — subtle hint when room permits.
-    if let (Some(ni), Some(nr)) = (next_idx, next_rect) {
+    // 3) Upcoming line — subtle hint in its own SKY_ZONE when room permits.
+    if let (Some(ni), Some(_nr)) = (next_idx, next_rect) {
+        let next_zone = sky_zone_rect(rect, ni);
         let (target, hov) = draw_constellation_line(
             &painter,
             state,
             &lines[ni],
             ni,
-            nr,
+            next_zone,
             pos_ms,
             accent,
             secondary_base,
             font_choice,
             now_s,
             state.smoothed_pulse,
-            0.14,
+            0.12,
             false,
             pointer_pos,
             clicked,
@@ -702,7 +706,15 @@ fn draw_constellation_line(
         return (None, false);
     }
 
-    // Compute world-space star anchor positions with gentle float drift (never resizing fonts).
+    // Exact Bezel warm cream-accent celestial tint (`color-mix(accent 28%, #f5e6c8)`).
+    let cream = Color32::from_rgb(0xF5, 0xE6, 0xC8);
+    let star_tint = Color32::from_rgb(
+        ((accent.r() as f32) * 0.28 + (cream.r() as f32) * 0.72).round() as u8,
+        ((accent.g() as f32) * 0.28 + (cream.g() as f32) * 0.72).round() as u8,
+        ((accent.b() as f32) * 0.28 + (cream.b() as f32) * 0.72).round() as u8,
+    );
+
+    // Compute world-space anchors: star sits directly ABOVE the centered word (Bezel 1:1).
     let float_amp = if is_active { 2.4 } else { 1.0 };
     let anchors: Vec<(Pos2, Pos2)> = nodes
         .iter()
@@ -712,12 +724,31 @@ fn draw_constellation_line(
                 ((now_s as f32) * 0.85 + node.float_phase).sin() * float_amp,
             );
             let center = region.min + node.center.to_vec2() + drift;
-            let star_pos = pos2(center.x - node.size.x * 0.5 + node.word.tier.star_radius() + 3.0, center.y);
+            let star_r = node.word.tier.star_radius();
+            let star_pos = pos2(center.x, center.y - (node.size.y * 0.36).max(star_r + 8.0));
             (center, star_pos)
         })
         .collect();
 
-    // Progressive connecting constellation lines between sequential star nodes.
+    // True 2D constellation web: subtle cross-links between non-adjacent stars.
+    if nodes.len() >= 4 {
+        for i in 0..nodes.len().saturating_sub(2) {
+            if i % 2 == 0 {
+                let (_, p0) = anchors[i];
+                let (_, p2) = anchors[(i + 2).min(nodes.len() - 1)];
+                let web_alpha = if is_active { 0.14 * group_alpha } else { 0.08 * group_alpha };
+                painter.line_segment([p0, p2], Stroke::new(0.8, with_alpha(star_tint, web_alpha)));
+            }
+        }
+        // Subtle closing chord for a real celestial polygon silhouette.
+        let (_, p_first) = anchors[1];
+        let (_, p_last) = anchors[nodes.len() - 1];
+        let chord_alpha = if is_active { 0.12 * group_alpha } else { 0.06 * group_alpha };
+        painter.line_segment([p_first, p_last], Stroke::new(0.75, with_alpha(star_tint, chord_alpha)));
+    }
+
+    // Progressive connecting constellation lines + 4-point star comet head (Bezel 1:1).
+    let mut comet_tip: Option<Pos2> = None;
     for i in 0..nodes.len().saturating_sub(1) {
         let (_, p0) = anchors[i];
         let (_, p1) = anchors[i + 1];
@@ -726,21 +757,21 @@ fn draw_constellation_line(
             let w1 = &nodes[i + 1].word;
             let seg_dur = w1.start_ms.saturating_sub(w0.start_ms).max(120) as f32;
             let prog = ((pos_ms.saturating_sub(w0.start_ms)) as f32 / seg_dur).clamp(0.0, 1.0);
-            // Faint unlit guide edge.
-            painter.line_segment([p0, p1], Stroke::new(1.0, with_alpha(Color32::WHITE, 0.10 * group_alpha)));
             if prog > 0.0 {
                 let tip = p0 + (p1 - p0) * prog;
-                painter.line_segment([p0, tip], Stroke::new(1.5, with_alpha(accent, (0.55 + pulse * 0.25) * group_alpha)));
-                painter.line_segment([p0, tip], Stroke::new(3.5, with_alpha(accent, (0.14 + pulse * 0.10) * group_alpha)));
-                // Bezel v0.2/v0.3 circular glowing comet head while actively tracing this segment.
+                painter.line_segment([p0, tip], Stroke::new(1.2, with_alpha(star_tint, (0.58 + pulse * 0.24) * group_alpha)));
+                painter.line_segment([p0, tip], Stroke::new(3.2, with_alpha(star_tint, (0.14 + pulse * 0.10) * group_alpha)));
                 if prog < 0.995 {
-                    painter.circle_filled(tip, 5.2 + pulse * 1.8, with_alpha(accent, 0.28 * group_alpha));
-                    painter.circle_filled(tip, 2.6 + pulse * 0.7, with_alpha(Color32::WHITE, 0.92 * group_alpha));
+                    comet_tip = Some(tip);
                 }
             }
         } else {
-            painter.line_segment([p0, p1], Stroke::new(0.8, with_alpha(Color32::WHITE, 0.25 * group_alpha)));
+            painter.line_segment([p0, p1], Stroke::new(0.8, with_alpha(Color32::WHITE, 0.12 * group_alpha)));
         }
+    }
+    if let Some(tip) = comet_tip {
+        painter.circle_filled(tip, 10.0 + pulse * 3.0, with_alpha(star_tint, 0.22 * group_alpha));
+        paint_four_point_star(painter, tip, 7.0 + pulse * 1.4, with_alpha(star_tint, 0.96 * group_alpha));
     }
 
     let mut hovered_any = false;
@@ -757,45 +788,51 @@ fn draw_constellation_line(
             }
         }
 
-        let (lit, currently_singing) = if is_active {
+        // Progressive reveal: Bezel fades & lifts each word gently as the comet arrives (`0.42s` cubic ease-out).
+        let (lit, currently_singing, reveal_ease) = if is_active {
             let elapsed = pos_ms.saturating_sub(node.word.start_ms);
+            if elapsed < -80 {
+                continue;
+            }
+            let reveal_t = ((elapsed + 80) as f32 / 420.0).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - reveal_t).powi(3);
             let dur = node.word.dur_ms.max(140) as f32;
             let lit = (elapsed as f32 / dur).clamp(0.0, 1.0);
             let active_now = elapsed >= 0 && elapsed <= node.word.dur_ms.saturating_add(160);
-            (lit, active_now)
+            (lit, active_now, ease)
         } else {
-            (1.0, false)
+            (1.0, false, 1.0)
         };
 
+        let rise = (1.0 - reveal_ease) * 10.0;
+        let star_pos = star_pos + vec2(0.0, rise);
+        let text_center = pos2(center.x, center.y + rise + node.word.tier.star_radius() * 0.45);
         let hover_boost = if hovered { 0.22 } else { 0.0 };
         let star_r = node.word.tier.star_radius() * (1.0 + if currently_singing { pulse * 0.28 } else { 0.0 });
 
-        // Layered radial glow around lit / active star nodes (no font-size thrashing).
+        // Soft glowing celestial halo around lit / active star & word.
         if is_active && (lit > 0.0 || hovered) {
-            let glow_strength = (lit * 0.32 + if currently_singing { 0.25 + pulse * 0.22 } else { 0.0 } + hover_boost) * group_alpha;
-            painter.circle_filled(star_pos, star_r * 3.1, with_alpha(accent, glow_strength * 0.26));
-            painter.circle_filled(star_pos, star_r * 1.9, with_alpha(accent, glow_strength * 0.52));
+            let glow_strength = (lit * 0.34 + if currently_singing { 0.28 + pulse * 0.24 } else { 0.0 } + hover_boost) * group_alpha * reveal_ease;
+            painter.circle_filled(star_pos, star_r * 3.0, with_alpha(star_tint, glow_strength * 0.28));
+            painter.circle_filled(star_pos, star_r * 1.8, with_alpha(star_tint, glow_strength * 0.56));
+            painter.circle_filled(text_center, node.size.x * 0.34, with_alpha(star_tint, glow_strength * 0.14));
         }
 
         let star_alpha = if is_active {
-            (0.28 + 0.72 * lit + hover_boost) * group_alpha
+            (0.35 + 0.65 * lit + hover_boost) * group_alpha * reveal_ease
         } else {
             (0.75 + hover_boost) * group_alpha
         };
-        let star_color = if is_active && (lit > 0.1 || currently_singing || hovered) {
-            with_alpha(accent, star_alpha)
-        } else {
-            with_alpha(Color32::WHITE, star_alpha)
-        };
+        let star_color = with_alpha(star_tint, star_alpha);
         paint_four_point_star(painter, star_pos, star_r, star_color);
 
         let text_alpha = if is_active {
-            (0.30 + 0.70 * lit + hover_boost) * group_alpha
+            (0.38 + 0.62 * lit + hover_boost) * group_alpha * reveal_ease
         } else {
             (0.95 + hover_boost) * group_alpha
         };
-        let text_color = if is_active && currently_singing {
-            with_alpha(Color32::WHITE, text_alpha)
+        let text_color = if is_active && (lit > 0.12 || currently_singing) {
+            with_alpha(star_tint, text_alpha)
         } else if hovered {
             with_alpha(accent, text_alpha.max(0.85))
         } else {
@@ -809,11 +846,25 @@ fn draw_constellation_line(
             node.word.tier.font_size(base_size),
             &node.word.text,
         );
-        let text_pos = pos2(star_pos.x + node.word.tier.star_radius() + 6.0, center.y);
-        painter.text(text_pos, Align2::LEFT_CENTER, &node.word.text, font_id, text_color);
+        painter.text(text_center, Align2::CENTER_CENTER, &node.word.text, font_id, text_color);
     }
 
     (seek_target, hovered_any)
+}
+
+/// Exact Bezel `SKY_ZONES`: rotates each consecutive line into its own celestial region.
+fn sky_zone_rect(full: Rect, line_idx: usize) -> Rect {
+    const ZONES: [(f32, f32, f32, f32); 4] = [
+        (0.10, 0.72, 0.14, 0.60), // left-upper
+        (0.24, 0.90, 0.16, 0.64), // right-upper
+        (0.14, 0.82, 0.34, 0.82), // center-lower
+        (0.20, 0.88, 0.22, 0.72), // right-mid
+    ];
+    let (x0, x1, y0, y1) = ZONES[line_idx % ZONES.len()];
+    Rect::from_min_max(
+        pos2(full.left() + full.width() * x0, full.top() + full.height() * y0),
+        pos2(full.left() + full.width() * x1, full.top() + full.height() * y1),
+    )
 }
 
 #[cfg(test)]
