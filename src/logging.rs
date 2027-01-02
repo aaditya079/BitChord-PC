@@ -23,6 +23,50 @@ enum Kind {
     Dev(PathBuf),
 }
 
+/// Replace occurrences of the user's home directory path in `msg` with `~`,
+/// handling both `/` and `\` separators cleanly without partial username matches.
+pub fn scrub_home(msg: &str, home: Option<&str>) -> String {
+    let Some(home) = home else {
+        return msg.to_string();
+    };
+    let trimmed = home.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return msg.to_string();
+    }
+    let slash = trimmed.replace('\\', "/");
+    let backslash = trimmed.replace('/', "\\");
+    let mut out = replace_path_prefix(msg, &backslash);
+    if slash != backslash {
+        out = replace_path_prefix(&out, &slash);
+    }
+    out
+}
+
+fn replace_path_prefix(msg: &str, pat: &str) -> String {
+    let pat_len = pat.len();
+    if pat_len == 0 || msg.len() < pat_len {
+        return msg.to_string();
+    }
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(pos) = rest.find(pat) {
+        let after = &rest[pos + pat_len..];
+        let boundary_ok = match after.chars().next() {
+            None => true,
+            Some(c) => !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'),
+        };
+        if boundary_ok {
+            out.push_str(&rest[..pos]);
+            out.push('~');
+        } else {
+            out.push_str(&rest[..pos + pat_len]);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Log to `dir/bitchord.log`, with the last run kept beside it as `.prev.log`.
 pub fn init(dir: &Path) {
     // Dev hook: YTM_LOG=<path> logs there (test runs beside a running copy).
@@ -79,6 +123,13 @@ fn setup(dir: &Path, kind: Kind) {
         Some(f) => builder.target(env_logger::Target::Pipe(Box::new(Tee { file: f, stderr: cfg!(debug_assertions), complained: false }))),
         None => builder.target(env_logger::Target::Stderr),
     };
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
+    let home_for_fmt = home.clone();
+    builder.format(move |buf, record| {
+        let raw = format!("{}", record.args());
+        let scrubbed = scrub_home(&raw, home_for_fmt.as_deref());
+        writeln!(buf, "[{} {} {}] {}", buf.timestamp(), record.level(), record.target(), scrubbed)
+    });
     // try_init, not init: a second setup in one process (a test, say) must not
     // take the app down over a logger that is already there.
     let _ = builder.try_init();
@@ -93,7 +144,7 @@ fn setup(dir: &Path, kind: Kind) {
         next(info);
     }));
 
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args().map(|a| scrub_home(&a, home.as_deref())).collect();
     log::info!(
         "=== BitChord {} ({}/{}) ===",
         env!("CARGO_PKG_VERSION"),
@@ -135,5 +186,43 @@ impl Write for Tee {
     fn flush(&mut self) -> std::io::Result<()> {
         let _ = self.file.flush();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrub_home;
+
+    #[test]
+    fn scrub_home_replaces_windows_and_posix_paths() {
+        let win = Some(r"C:\Users\alice\");
+        assert_eq!(
+            scrub_home(r"log: C:\Users\alice\AppData\bitchord.log", win),
+            r"log: ~\AppData\bitchord.log"
+        );
+        assert_eq!(
+            scrub_home("url: C:/Users/alice/Music/track.flac", win),
+            "url: ~/Music/track.flac"
+        );
+        // Must not match a different user whose name shares the prefix.
+        assert_eq!(
+            scrub_home(r"other: C:\Users\alice2\file.txt", win),
+            r"other: C:\Users\alice2\file.txt"
+        );
+
+        let linux = Some("/home/bob");
+        assert_eq!(scrub_home("data: /home/bob/.config/bitchord", linux), "data: ~/.config/bitchord");
+        assert_eq!(scrub_home("exact: /home/bob", linux), "exact: ~");
+        assert_eq!(scrub_home("other: /home/bobby/x", linux), "other: /home/bobby/x");
+
+        let mac = Some("/Users/carol/");
+        assert_eq!(scrub_home("path=/Users/carol/Library/Logs", mac), "path=~/Library/Logs");
+    }
+
+    #[test]
+    fn scrub_home_handles_none_and_root() {
+        assert_eq!(scrub_home("/home/bob/x", None), "/home/bob/x");
+        assert_eq!(scrub_home("/home/bob/x", Some("")), "/home/bob/x");
+        assert_eq!(scrub_home("/home/bob/x", Some("/")), "/home/bob/x");
     }
 }

@@ -9,6 +9,9 @@ use super::widgets::{self, named, pill};
 use super::{Action, App, Page, ProviderVerdicts};
 use crate::theme::{self, icon};
 
+#[path = "settings_diagnostics.rs"]
+mod settings_diagnostics;
+
 // ------------------------------------------------------------------ settings
 
 // ── Settings ─────────────────────────────────────────────────────────────
@@ -1540,9 +1543,9 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Diagnostics", Some("Copy privacy-scrubbed system and audio status (OS, arch, version, audio device, Cross Control LAN status, Discord artwork mode, Bezel edge-glow state). No account names, cookies, or home paths."), |ui| {
+        setting_row(ui, "Diagnostics", Some("Copy privacy-scrubbed system and audio status (OS, arch, version, renderer, audio device, Bezel edge-glow state, Cross Control LAN status, Discord artwork mode/phase, active Hi-Res addons, library counts). No account names, cookies, or home paths."), |ui| {
             if pill(ui, "Copy diagnostics", None, false).clicked() {
-                let diag = format_diagnostics(app);
+                let diag = settings_diagnostics::format_diagnostics(app);
                 ui.ctx().copy_text(diag);
                 app.toast("Diagnostics copied to clipboard");
             }
@@ -1563,48 +1566,6 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
     if open_notes {
         app.notes_dialog = Some(super::notes::NotesDialog { version: ver, ready: false });
     }
-}
-
-/// Build a privacy-scrubbed diagnostic summary for bug reports: never includes
-/// account names, cookies, tokens, or home folder paths.
-fn format_diagnostics(app: &App) -> String {
-    let ver = crate::update::current_version();
-    let device = match &app.output_device {
-        None => "System default",
-        Some((_, name)) => name.as_str(),
-    };
-    let cc_status = if app.connect_enabled {
-        match &app.connect {
-            Some(srv) => format!("on ({}, {} connected)", srv.url(), srv.client_count()),
-            None => "on (starting)".to_owned(),
-        }
-    } else {
-        "off".to_owned()
-    };
-    let discord_art = if app.discord_enabled {
-        format!(
-            "enabled (large: {}, small: {})",
-            app.discord_prefs.images[0].mode.label(),
-            app.discord_prefs.images[1].mode.label(),
-        )
-    } else {
-        "disabled".to_owned()
-    };
-    let bezel_status = if app.edge_glow_on {
-        format!("on ({})", super::glow_mode_label(app.edge_glow_mode))
-    } else {
-        "off".to_owned()
-    };
-    let renderer = match crate::renderer::active() {
-        crate::renderer::Renderer::OpenGl => "OpenGL",
-        crate::renderer::Renderer::Wgpu => crate::renderer::api_name(),
-    };
-    format!(
-        "BitChord PC v{ver}\nOS: {} ({})\nRenderer: {renderer}\nAudio output: {device}\nCross Control: {cc_status}\nDiscord artwork: {discord_art}\nBezel edge glow: {bezel_status}\nHide cover art: {}",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        if app.hide_cover_art { "on" } else { "off" },
-    )
 }
 
 fn settings_updates(app: &mut App, ui: &mut Ui) {

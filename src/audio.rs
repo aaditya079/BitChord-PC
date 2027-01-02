@@ -1988,6 +1988,7 @@ fn run(
                 }
                 log::debug!("audio: seek to {at:?} via new decoder (seekable: {s})");
                 seekable = s;
+                ending_sent = false;
                 let paused = player.is_paused();
                 clear(&mut player, &output);
                 fade_out = Arc::new(AtomicU32::new(0));
@@ -2192,6 +2193,7 @@ fn run(
                     fading.clear();
                 }
                 current = 0;
+                *seek_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 status.mix_active.store(false, Ordering::Relaxed);
                 status.mix_generation.store(0, Ordering::Release);
                 // Also stops a seek still waiting on this download.
@@ -2220,6 +2222,7 @@ fn run(
                 let in_place = seekable && shared.as_ref().is_none_or(|s| seeks_without_waiting(s));
                 if in_place && player.try_seek(pos).is_ok() {
                     log::debug!("audio: seek to {pos:?} in place");
+                    ending_sent = false;
                     status.set_position(pos.as_millis() as u64);
                     status.seek_revision.fetch_add(1, Ordering::Release);
                     wake();
