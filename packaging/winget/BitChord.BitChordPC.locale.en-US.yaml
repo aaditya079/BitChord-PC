@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: BitChord.BitChordPC
-PackageVersion: 3.0.0
+PackageVersion: 3.1.0
 PackageLocale: en-US
 Publisher: BitChord Community
 PublisherUrl: https://github.com/aaditya079/BitChord-PC
@@ -23,6 +23,6 @@ Tags:
   - audio
   - rust
   - desktop
-ReleaseNotesUrl: https://github.com/aaditya079/BitChord-PC/releases/tag/v3.0.0
+ReleaseNotesUrl: https://github.com/aaditya079/BitChord-PC/releases/tag/v3.1.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
