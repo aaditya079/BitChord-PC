@@ -6,7 +6,7 @@
 ;   iscc /DArm64 installer\bitchord.iss  ->  bitchord-setup-<version>-arm64.exe
 
 #define AppName "BitChord"
-#define AppVersion "2.8.6"
+#define AppVersion "3.0.0"
 #define AppExe "bitchord.exe"
 #ifdef Arm64
   #define Arch "arm64"
