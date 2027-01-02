@@ -53,16 +53,33 @@ pub fn endpoints(raw: &str) -> Vec<String> {
 }
 
 /// The request for one artist against `endpoint`, with `encoded` already encoded.
+#[allow(dead_code)]
 pub fn request_url(endpoint: &str, encoded: &str) -> String {
-    let path = endpoint.split_once("://").map_or(endpoint, |(_, rest)| rest);
-    let path = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    request_urls(endpoint, encoded).into_iter().next().unwrap_or_default()
+}
+
+/// Candidate request URLs for `endpoint`, in order of preference.
+///
+/// Handles `{artist}` templates, bare hosts (`/v1/signatures`), explicit query or
+/// `/signatures` endpoints, and path-prefixed base URLs like `/k/<token>` (tries
+/// `<prefix>/v1/signatures` first, then falls back to `<prefix>?artist=…`).
+pub fn request_urls(endpoint: &str, encoded: &str) -> Vec<String> {
+    let trimmed = endpoint.trim_end_matches('/');
+    let path = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let path_only = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    let path_lower = path_only.to_ascii_lowercase();
     if endpoint.contains("{artist}") {
-        endpoint.replace("{artist}", encoded)
-    } else if !path.contains('/') {
-        format!("{}/v1/signatures?artist={encoded}&type=handwritten", endpoint.trim_end_matches('/'))
-    } else {
+        vec![endpoint.replace("{artist}", encoded)]
+    } else if !path_only.contains('/') {
+        vec![format!("{trimmed}/v1/signatures?artist={encoded}&type=handwritten")]
+    } else if endpoint.contains('?') || path_lower.ends_with("/signatures") || path_lower.ends_with("/signature") {
         let sep = if endpoint.contains('?') { '&' } else { '?' };
-        format!("{endpoint}{sep}artist={encoded}&type=handwritten")
+        vec![format!("{endpoint}{sep}artist={encoded}&type=handwritten")]
+    } else {
+        vec![
+            format!("{trimmed}/v1/signatures?artist={encoded}&type=handwritten"),
+            format!("{trimmed}?artist={encoded}&type=handwritten"),
+        ]
     }
 }
 
@@ -111,33 +128,43 @@ pub async fn lookup(http: &reqwest::Client, endpoint: &str, name: &str) -> Optio
         return None;
     }
     let encoded: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-    let url = request_url(endpoint, &encoded);
-    let resp = match http.get(&url).header(reqwest::header::USER_AGENT, USER_AGENT).send().await {
-        Ok(r) => r,
-        Err(e) => {
-            log::info!("artist signature: the service did not answer for '{name}' ({e})");
+    let urls = request_urls(endpoint, &encoded);
+    let mut root: Option<Value> = None;
+    for (i, url) in urls.iter().enumerate() {
+        let resp = match http.get(url).header(reqwest::header::USER_AGENT, USER_AGENT).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                log::info!("artist signature: the service did not answer for '{name}' ({e})");
+                return None;
+            }
+        };
+        let status = resp.status();
+        let body = match crate::images::read_limited(resp, 2 * 1024 * 1024).await {
+            Ok(b) => b,
+            Err(e) => {
+                log::info!("artist signature: the answer from the service broke off ({e})");
+                return None;
+            }
+        };
+        if !status.is_success() {
+            if matches!(status.as_u16(), 404 | 405) && i + 1 < urls.len() {
+                continue;
+            }
+            log::info!("artist signature: the service answered {status} for '{name}'");
             return None;
         }
-    };
-    let status = resp.status();
-    let body = match crate::images::read_limited(resp, 2 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(e) => {
-            log::info!("artist signature: the answer from the service broke off ({e})");
-            return None;
+        match serde_json::from_slice(&body) {
+            Ok(v) => {
+                root = Some(v);
+                break;
+            }
+            Err(e) => {
+                log::info!("artist signature: the answer for '{name}' is not JSON ({e})");
+                return None;
+            }
         }
-    };
-    if !status.is_success() {
-        log::info!("artist signature: the service answered {status} for '{name}'");
-        return None;
     }
-    let root: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            log::info!("artist signature: the answer for '{name}' is not JSON ({e})");
-            return None;
-        }
-    };
+    let root = root?;
     let asset = match pick_url(&root) {
         Some(a) => a,
         None => {
@@ -232,7 +259,7 @@ pub fn pick_url(root: &Value) -> Option<String> {
         let format = asset.get("format").and_then(Value::as_str).map(str::to_ascii_lowercase);
         let format_score = match format.as_deref() {
             Some("svg") => 2,
-            Some("png") => 1,
+            Some("png") | Some("webp") => 1,
             _ => continue,
         };
         let license = match s.pointer("/license/status").and_then(Value::as_str) {
@@ -287,6 +314,25 @@ mod tests {
         assert_eq!(request_url("https://sig.example.net/api/{artist}", "Slay%20yyyter"), "https://sig.example.net/api/Slay%20yyyter");
         assert_eq!(request_url("https://sig.example.net", "A"), "https://sig.example.net/v1/signatures?artist=A&type=handwritten");
         assert_eq!(request_url("https://sig.example.net/api?x=1", "A"), "https://sig.example.net/api?x=1&artist=A&type=handwritten");
+        assert_eq!(
+            request_urls("https://artist-signatures-a216df2b.reverhost.com/k/tok123", "Billie+Eilish"),
+            vec![
+                "https://artist-signatures-a216df2b.reverhost.com/k/tok123/v1/signatures?artist=Billie+Eilish&type=handwritten",
+                "https://artist-signatures-a216df2b.reverhost.com/k/tok123?artist=Billie+Eilish&type=handwritten",
+            ]
+        );
+        assert_eq!(
+            request_urls("https://sig.example.net/v1/signatures", "A"),
+            vec!["https://sig.example.net/v1/signatures?artist=A&type=handwritten"]
+        );
+    }
+
+    #[test]
+    fn webp_signatures_are_accepted() {
+        let root = serde_json::json!({"signatures": [
+            {"asset": {"url": "https://raw.githubusercontent.com/x/a.webp", "format": "webp"}, "license": {"status": "known"}, "verification": "unverified"}
+        ]});
+        assert_eq!(pick_url(&root).as_deref(), Some("https://raw.githubusercontent.com/x/a.webp"));
     }
 
     #[test]
