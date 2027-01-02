@@ -755,6 +755,26 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         super::nowplaying::audio_badge_icon(app, ui, pos2(ar.right() + 8.0 + bw / 2.0, ar.center().y), true);
     }
 
+    // Subtle synced lyric preview (and dimmed next line) when vertical space allows.
+    let cy = art.bottom() - 17.0;
+    let lyric_top = ar.bottom() + 2.0;
+    let lyric_room = (cy - 20.0) - lyric_top;
+    if lyric_room >= 14.0
+        && let Some((cur_line, next_line, wait_ms)) = mini_lyric_preview(app)
+    {
+        text_at(ui, pos2(x0, lyric_top), &cur_line, theme::regular(11.0), theme::with_alpha(theme::text(), 0.85), text_w);
+        if lyric_room >= 28.0
+            && let Some(next) = next_line
+        {
+            text_at(ui, pos2(x0, lyric_top + 14.0), &next, theme::regular(10.5), theme::with_alpha(theme::text_dim(), 0.55), text_w);
+        }
+        if app.playing()
+            && let Some(ms) = wait_ms
+        {
+            ctx.request_repaint_after(Duration::from_millis(ms));
+        }
+    }
+
     // Top right: pin, full window, close. They show while the pointer is on the strip (or
     // one of them has the keyboard), over a backdrop, so the title has the whole width.
     let scope = ui.scope_id();
@@ -803,7 +823,6 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
 
     // One group, centred under the text: like, previous, play, next, volume. Hovering
     // the volume slides a volume track over the group, as the player bar's does.
-    let cy = art.bottom() - 17.0;
     let cx = (x0 + x1) / 2.0;
     let enabled = track.is_some();
     let vol = app.audio.volume();
@@ -913,9 +932,9 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let vglyph = glyphs::VOLUME[glyphs::volume_step(vol)];
     glyphs::draw(ui, vpos, 18.0, vglyph, theme::lerp_color(theme::text_dim(), theme::text(), vh));
     if vresp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            app.audio.set_volume((vol + scroll / 600.0).clamp(0.0, 1.0));
+        let delta = super::shell::volume_wheel_delta(ui, app.vol_wheel_step);
+        if delta != 0.0 {
+            app.audio.set_volume((vol + delta).clamp(0.0, 1.0));
         }
     }
     if vresp.clicked() {
@@ -929,6 +948,28 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     seek_line(app, ui, r, track.as_ref());
+}
+
+/// Current and dimmed next synced lyric line for the mini player, plus the delay
+/// (ms) until the next line starts when available.
+fn mini_lyric_preview(app: &App) -> Option<(String, Option<String>, Option<u64>)> {
+    let (id, set) = app.lyrics.as_ref()?;
+    let lyrics = app.lyric_prefs.choose(id, set).and_then(|p| set.get(p))?;
+    if lyrics.sync == crate::lyrics::Sync::None {
+        return None;
+    }
+    let offset = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
+    let pos_ms = ((app.audio.status.position().as_secs_f64() + offset) * 1000.0).round().max(0.0) as i32;
+    let (idx, line) = lyrics
+        .lines
+        .iter()
+        .enumerate()
+        .rfind(|(_, l)| !l.instrumental && l.start <= pos_ms && !l.text.trim().is_empty())?;
+    let next = lyrics.lines[(idx + 1)..]
+        .iter()
+        .find(|l| !l.instrumental && !l.text.trim().is_empty());
+    let wait_ms = next.map(|n| (n.start - pos_ms).clamp(50, 2000) as u64);
+    Some((line.text.trim().to_owned(), next.map(|n| n.text.trim().to_owned()), wait_ms))
 }
 
 /// Picture in picture: the video filling the window (its cover for a song that plays

@@ -617,9 +617,16 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<bool>, a
     let h_clamped = h.clamp(0.0, 1.0);
     let img = Rect::from_min_size(rect.min, Vec2::splat(width));
     let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
+    // Play button rises into the corner on hover; on the playing item it stays up
+    // and shows pause.
+    let active = active_state(ui, &c.target);
+    let is_hovered = resp.contains_pointer();
     paint_cover(ui, img, &c.thumbs, radius, 1.0 + 0.06 * h * theme::hover_k());
     if !c.round {
-        ui.painter().rect_stroke(img, radius, theme::glass_stroke(), egui::StrokeKind::Inside);
+        theme::paint_bevel(ui.painter(), img, radius);
+        if is_hovered || active.is_some() {
+            ui.painter().rect_stroke(img, radius, theme::bevel_stroke_active(is_hovered, active.is_some()), egui::StrokeKind::Inside);
+        }
     }
     if h_clamped > 0.0 && !c.round {
         ui.painter().rect_filled(img, radius, theme::shade(0.28 * h_clamped));
@@ -627,9 +634,6 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<bool>, a
     if let Target::Album(id) | Target::Playlist(id) = &c.target {
         download_veil(ui, img, radius, id);
     }
-    // Play button rises into the corner on hover; on the playing item it stays up
-    // and shows pause.
-    let active = active_state(ui, &c.target);
     // A song's: Alt held over it plays a bit of its hook (hook_preview), bars on its cover.
     if let Target::Song(t) = &c.target
         && super::hook_preview::row(ui, t, resp.contains_pointer() && active.is_none())
@@ -687,12 +691,16 @@ pub fn video_card(ui: &mut Ui, c: &Card, width: f32, acts: &mut Vec<Action>) {
     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::spring_bouncy(ui.ctx(), resp.id.with("h"), if resp.contains_pointer() { 1.0 } else { 0.0 });
     let radius = theme::card_radius().min(width / 2.0);
+    let active = active_state(ui, &c.target);
+    let is_hovered = resp.contains_pointer();
     paint_cover(ui, rect, &c.thumbs, radius, 1.0 + 0.04 * h * theme::hover_k());
-    ui.painter().rect_stroke(rect, radius, theme::glass_stroke(), egui::StrokeKind::Inside);
+    theme::paint_bevel(ui.painter(), rect, radius);
+    if is_hovered || active.is_some() {
+        ui.painter().rect_stroke(rect, radius, theme::bevel_stroke_active(is_hovered, active.is_some()), egui::StrokeKind::Inside);
+    }
     // dark at the top where the words sit, clear by the middle so the frame itself shows
     scrim(ui, rect, radius, 0.60);
     // Play rises into the corner on hover; on the playing item it stays up and shows pause
-    let active = active_state(ui, &c.target);
     // A song's: Alt held over it plays a bit of its hook (hook_preview), bars on its cover.
     if let Target::Song(t) = &c.target
         && super::hook_preview::row(ui, t, resp.contains_pointer() && active.is_none())
@@ -1194,6 +1202,11 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     if h > 0.0 || o.current {
         let a = if o.current { 0.07 + 0.05 * h } else { 0.07 * h };
         ui.painter().rect_filled(rect, 8.0, theme::glass(a));
+        if !o.pick {
+            let stroke = theme::bevel_stroke_active(hovered, o.current);
+            let k = if o.current { 1.0 } else { h };
+            ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(stroke.width, theme::with_alpha(stroke.color, k)), egui::StrokeKind::Inside);
+        }
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
@@ -1275,7 +1288,18 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         (sub, _) => sub,
     };
     let title_y = if sub.is_some() { cy - 18.0 } else { cy - 9.0 };
-    title_at(ui, pos2(x, title_y), &t.title, t.explicit, theme::semibold(14.5), title_col, title_w);
+    let downloaded = !crate::local::is_local(&t.id) && crate::downloads::path(&t.id).is_some();
+    let (title_x, eff_title_w) = if downloaded {
+        let icon_center = pos2(x + 6.0, title_y + 9.0);
+        let mark_color = if o.current { o.accent } else { theme::with_alpha(theme::GREEN, 0.85) };
+        icon_at(ui, icon_center, icon::DOWNLOAD, 11.5, mark_color);
+        let mark_rect = Rect::from_center_size(icon_center, Vec2::splat(14.0));
+        ui.interact(mark_rect, base.id.with("offline-mark"), Sense::hover()).on_hover_text("Available offline");
+        (x + 16.0, (title_w - 16.0).max(10.0))
+    } else {
+        (x, title_w)
+    };
+    title_at(ui, pos2(title_x, title_y), &t.title, t.explicit, theme::semibold(14.5), title_col, eff_title_w);
     if let Some(sub) = &sub {
         linked_text(ui, pos2(x, cy + 2.0), sub, &t.artists, theme::regular(13.0), theme::text_dim(), title_w, acts);
     }

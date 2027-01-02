@@ -438,6 +438,37 @@ fn line_synced_parts(l: &Line) -> Vec<Part> {
     out
 }
 
+/// Scripts with tall ascenders, stacked combining marks, or deep descenders
+/// (Indic abugidas such as Tamil/Devanagari, Thai/Tibetan, and Latin with tall
+/// stacked diacritics / accented uppercase) that need generous line padding.
+pub(super) fn has_tall_script(s: &str) -> bool {
+    s.chars().any(|c| {
+        let u = c as u32;
+        matches!(
+            u,
+            0x0300..=0x036F       // Combining Diacritical Marks
+            | 0x0900..=0x097F     // Devanagari (Hindi, Marathi, Sanskrit)
+            | 0x0980..=0x09FF     // Bengali
+            | 0x0A00..=0x0A7F     // Gurmukhi
+            | 0x0A80..=0x0AFF     // Gujarati
+            | 0x0B00..=0x0B7F     // Oriya
+            | 0x0B80..=0x0BFF     // Tamil
+            | 0x0C00..=0x0C7F     // Telugu
+            | 0x0C80..=0x0CFF     // Kannada
+            | 0x0D00..=0x0D7F     // Malayalam
+            | 0x0D80..=0x0DFF     // Sinhala
+            | 0x0E00..=0x0E7F     // Thai
+            | 0x0F00..=0x0FFF     // Tibetan
+            | 0x1E00..=0x1EFF     // Latin Extended Additional
+        )
+    })
+}
+
+/// Vertical line height with generous clearance for Indic syllables & tall diacritics.
+fn line_height_for(em: f32, text: &str) -> f32 {
+    em * if has_tall_script(text) { 1.65 } else { 1.42 }
+}
+
 /// Joining scripts (Arabic and friends) keep whole-word sweeps, as in the extension.
 fn joining_script(s: &str) -> bool {
     s.chars().any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0700..=0x074F | 0x0750..=0x077F | 0x0780..=0x07BF | 0x0840..=0x085F | 0x08A0..=0x08FF | 0x1800..=0x18AF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF))
@@ -498,6 +529,7 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
     let mut rows: Vec<(usize, f32)> = vec![(0, 0.0)]; // (first word index, width)
     let (mut x, mut row) = (0.0f32, 0usize);
     let mut pending_space = false;
+    let mut effective_line_h = line_h;
     for item in items {
         match item {
             Item::Space => pending_space = !words.is_empty(),
@@ -507,6 +539,9 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
                 let rtl_group = crate::bidi::has_rtl(&text);
                 let letters = !joining_script(&text) && !rtl_group;
                 let laid: Vec<std::sync::Arc<Galley>> = toks.iter().map(|t| layout_word(fonts, &t.text, font)).collect();
+                for g in &laid {
+                    effective_line_h = effective_line_h.max(g.size().y + font.size * 0.25);
+                }
                 let w: f32 = laid.iter().map(|g| g.size().x).sum();
                 let sp = if pending_space { space_w } else { 0.0 };
                 pending_space = false;
@@ -538,7 +573,7 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
                         line_synced: t.dur <= 0.0,
                         bg: t.bg,
                         held: held_word(t.dur),
-                        pos: pos2(x, row as f32 * line_h + (line_h - size.y) * 0.5),
+                        pos: pos2(x, row as f32),
                         w: size.x,
                         h: size.y,
                         group: gi,
@@ -551,6 +586,11 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
                 groups.push(Group { first, words: first..words.len(), wobbles: !long });
             }
         }
+    }
+    // Resolve final vertical positions using effective_line_h so tall Indic glyphs
+    // never get negative centering offsets or clip against adjacent rows.
+    for w in &mut words {
+        w.pos.y = w.pos.y * effective_line_h + (effective_line_h - w.h) * 0.5;
     }
     // Right to left: words go from the right of each row, except runs of left-to-right
     // ones (Latin, numbers), which keep their order; in a left-to-right line, the other
@@ -590,7 +630,7 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
         }
     }
     let width = rows.iter().map(|r| r.1).fold(0.0, f32::max);
-    let height = if words.is_empty() { 0.0 } else { (row + 1) as f32 * line_h };
+    let height = if words.is_empty() { 0.0 } else { (row + 1) as f32 * effective_line_h };
     Flow { words, groups, height, width }
 }
 
@@ -627,8 +667,8 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
     // it about its aligned edge: wrapped at full width, a sung line ran off the side.
     let full_w = (width - em * 0.5).max(40.0);
     let content_w = (full_w / cfg.max_scale()).max(40.0);
-    let line_h = em * 1.333;
-    let mut y = cfg.padding;
+    let line_h = line_height_for(em, &l.text);
+    let mut y = cfg.padding.max(em * 0.18);
     let mut block = Block {
         line: Some(index),
         start: l.start as f64 / 1000.0,
@@ -672,13 +712,13 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
     let gap = em / 6.0; // margin-top: 8px at 48 px
     if let Some(r) = roman {
         y += gap;
-        let pad = vec2(cfg.rem() * 0.75, cfg.rem() * 0.25);
+        let pad = vec2(cfg.rem() * 0.75, cfg.rem() * 0.35);
         let inner_w = content_w - pad.x * 2.0 - 2.0;
         let (body, inner) = match r {
             Roman::Timed(parts, text) => {
                 let toks: Vec<Tok> = parts.iter().flat_map(split_part).collect();
                 let font = cfg.roman_font(text);
-                let lh = fonts.row_height(&font);
+                let lh = (fonts.row_height(&font) * if has_tall_script(text) { 1.35 } else { 1.18 }).ceil();
                 let f = flow(fonts, toks, &font, inner_w, lh, Align::Left, false);
                 (DecoBody::Timed { words: f.words, groups: f.groups }, vec2(f.width, f.height))
             }
@@ -712,10 +752,10 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
             Align::Right => content_w - g.size().x,
             Align::Center => (content_w - g.size().x) * 0.5,
         };
-        block.decos.push(Deco { body: DecoBody::Text(t.to_owned(), font), rect: Rect::from_min_size(pos2(x, y), g.size()), pill: false });
-        y += g.size().y;
+        block.decos.push(Deco { body: DecoBody::Text(t.to_owned(), font), rect: Rect::from_min_size(pos2(x, y), g.size() + vec2(0.0, if has_tall_script(t) { em * 0.14 } else { 0.0 })), pill: false });
+        y += g.size().y + if has_tall_script(t) { em * 0.14 } else { 0.0 };
     }
-    block.height = y + cfg.padding;
+    block.height = y + cfg.padding.max(em * 0.18);
     // Back to the column's edge or centre, which the narrower wrap moved.
     let inset = match align {
         Align::Left => 0.0,
@@ -1000,7 +1040,7 @@ impl View {
         // A line taller than the view would run off the bottom while it's sung: how far
         // down it the singing is (the latest word's row, or for a line-synced line, as far
         // as its time has gone), so the view pages down with it.
-        let line_h = cfg.size * 1.333;
+        let line_h = cfg.size * 1.42;
         let sung_y = |i: usize| -> Option<f32> {
             let b = &layout.blocks[i];
             if b.height <= view_h || scroll_time < b.start {
@@ -1122,7 +1162,7 @@ impl View {
                 }
             }
             let top = origin_y + b.top + dy;
-            if top > rect.bottom() + 40.0 || top + b.height < rect.top() - 40.0 {
+            if top > rect.bottom() + 80.0 || top + b.height < rect.top() - 80.0 {
                 continue;
             }
             let block_rect = Rect::from_min_size(pos2(x0, top), vec2(line_w, b.height));
@@ -1487,7 +1527,7 @@ fn light_paint(
 
     for (i, b) in layout.blocks.iter().enumerate() {
         let top = origin_y + b.top;
-        if top > rect.bottom() + 40.0 || top + b.height < rect.top() - 40.0 {
+        if top > rect.bottom() + 80.0 || top + b.height < rect.top() - 80.0 {
             continue;
         }
         let block_rect = Rect::from_min_size(pos2(x0, top), vec2(line_w, b.height));

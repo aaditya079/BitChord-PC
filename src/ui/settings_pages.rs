@@ -576,6 +576,13 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
+        let mut vol_step_pct = (app.vol_wheel_step * 100.0).round().clamp(1.0, 15.0);
+        setting_row_wide(ui, "Volume wheel step", Some("How much scrolling the mouse wheel over the volume slider changes volume per notch (1%–15%)."), 290.0, |ui| {
+            if step_slider(ui, &mut vol_step_pct, (1.0, 15.0, 1.0), None, |v| format!("{v:.0}%"), "Volume wheel step").changed() {
+                app.vol_wheel_step = (vol_step_pct / 100.0).clamp(0.01, 0.15);
+            }
+        });
+        divider(ui);
         let mut prefer_local = crate::local::prefer_local_audio();
         setting_row(ui, "Prefer clearer local audio in playlists", Some("Automatically match playlist tracks against your local music library (by normalized title, artist, and duration) and play the local lossless / higher-quality file when available."), |ui| {
             if toggle(ui, &mut prefer_local, "Prefer clearer local audio in playlists").changed() {
@@ -1399,10 +1406,29 @@ fn provider_verdicts(app: &mut App, ui: &mut Ui, typed: &str, state: &Option<Opt
 /// row with its Test and its switch; removing is the ×. New ones come from the one
 /// button above, which asks both formats at once.
 fn settings_sources_lists(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "Bitchord addons", None, Some("Addon servers that serve hi-res copies of songs. A switched-off addon keeps its place in the list, but no song is looked up on it."), |ui| {
+    let addon_total = app.hires_sources.iter().filter(|s| !s.trim().is_empty()).count();
+    let addon_on = app.hires_sources.iter().enumerate().filter(|(i, s)| !s.trim().is_empty() && app.hires_enabled.get(*i).copied().unwrap_or(true)).count();
+    let addon_summary = if addon_total == 0 {
+        "None".to_owned()
+    } else if addon_on == addon_total {
+        format!("{addon_total} active")
+    } else {
+        format!("{addon_on} / {addon_total} active")
+    };
+    collapsible_section(ui, "Bitchord addons", &addon_summary, addon_total > 0, |ui| {
+        ui.label(RichText::new("Addon servers that serve hi-res copies of songs. A switched-off addon keeps its place in the list, but no song is looked up on it.").font(theme::regular(12.5)).color(theme::text_dim()));
+        ui.add_space(8.0);
         bitchord_addons_editor(app, ui);
     });
-    settings_section(ui, "Monochrome servers", None, Some("Monochrome-format servers you've added, tried before Monochrome's own streamer — they were added for a reason. A site's link is read for the server it plays from. New servers come from \"Add a custom provider\" above, which asks both formats at once."), |ui| {
+    let mono_total = app.mono_servers.iter().filter(|s| !s.trim().is_empty()).count();
+    let mono_summary = if mono_total == 0 {
+        "None".to_owned()
+    } else {
+        format!("{mono_total} configured")
+    };
+    collapsible_section(ui, "Monochrome servers", &mono_summary, mono_total > 0, |ui| {
+        ui.label(RichText::new("Monochrome-format servers you've added, tried before Monochrome's own streamer — they were added for a reason. A site's link is read for the server it plays from. New servers come from \"Add a custom provider\" above, which asks both formats at once.").font(theme::regular(12.5)).color(theme::text_dim()));
+        ui.add_space(8.0);
         mono_servers_editor(app, ui);
     });
 }
@@ -1493,9 +1519,32 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
     let ver_desc = format!("BitChord PC v{ver} (Native Rust client)");
     let mut open_notes = false;
     settings_section(ui, "About", None, None, |ui| {
-        setting_row(ui, "Version", Some(&ver_desc), |ui| {
+        setting_row_wide(ui, "Version", Some(&ver_desc), 280.0, |ui| {
             if pill(ui, "What's new", Some(icon::SPARKLES), false).clicked() {
                 open_notes = true;
+            }
+            ui.add_space(6.0);
+            let ver_link = ui.add(
+                egui::Label::new(
+                    RichText::new(format!("v{ver}"))
+                        .font(theme::semibold(13.0))
+                        .color(app.accent)
+                        .underline(),
+                )
+                .sense(Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Open release notes on GitHub");
+            if ver_link.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::RELEASES));
+            }
+        });
+        divider(ui);
+        setting_row(ui, "Diagnostics", Some("Copy privacy-scrubbed system and audio status (OS, arch, version, audio device, Cross Control LAN status, Discord artwork mode, Bezel edge-glow state). No account names, cookies, or home paths."), |ui| {
+            if pill(ui, "Copy diagnostics", None, false).clicked() {
+                let diag = format_diagnostics(app);
+                ui.ctx().copy_text(diag);
+                app.toast("Diagnostics copied to clipboard");
             }
         });
         divider(ui);
@@ -1514,6 +1563,48 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
     if open_notes {
         app.notes_dialog = Some(super::notes::NotesDialog { version: ver, ready: false });
     }
+}
+
+/// Build a privacy-scrubbed diagnostic summary for bug reports: never includes
+/// account names, cookies, tokens, or home folder paths.
+fn format_diagnostics(app: &App) -> String {
+    let ver = crate::update::current_version();
+    let device = match &app.output_device {
+        None => "System default",
+        Some((_, name)) => name.as_str(),
+    };
+    let cc_status = if app.connect_enabled {
+        match &app.connect {
+            Some(srv) => format!("on ({}, {} connected)", srv.url(), srv.client_count()),
+            None => "on (starting)".to_owned(),
+        }
+    } else {
+        "off".to_owned()
+    };
+    let discord_art = if app.discord_enabled {
+        format!(
+            "enabled (large: {}, small: {})",
+            app.discord_prefs.images[0].mode.label(),
+            app.discord_prefs.images[1].mode.label(),
+        )
+    } else {
+        "disabled".to_owned()
+    };
+    let bezel_status = if app.edge_glow_on {
+        format!("on ({})", super::glow_mode_label(app.edge_glow_mode))
+    } else {
+        "off".to_owned()
+    };
+    let renderer = match crate::renderer::active() {
+        crate::renderer::Renderer::OpenGl => "OpenGL",
+        crate::renderer::Renderer::Wgpu => crate::renderer::api_name(),
+    };
+    format!(
+        "BitChord PC v{ver}\nOS: {} ({})\nRenderer: {renderer}\nAudio output: {device}\nCross Control: {cc_status}\nDiscord artwork: {discord_art}\nBezel edge glow: {bezel_status}\nHide cover art: {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if app.hide_cover_art { "on" } else { "off" },
+    )
 }
 
 fn settings_updates(app: &mut App, ui: &mut Ui) {
@@ -1639,7 +1730,14 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         setting_row(ui, "Keep playlists updated", Some("Automatically detect and download newly added songs when viewing downloaded playlists."), |ui| {
             toggle(ui, &mut app.auto_update_playlists, "Keep playlists updated");
         });
-        divider(ui);
+    });
+
+    let local_summary = if app.local_music_dir.is_some() {
+        "Configured"
+    } else {
+        "Not set"
+    };
+    collapsible_section(ui, "Local music library", local_summary, app.local_music_dir.is_some(), |ui| {
         let local_desc = app.local_music_dir.as_ref().map_or_else(
             || "No directory set. Choose a local folder to automatically scan recursively on startup.".to_owned(),
             |d| format!("{}\nDeep recursive scan on launch for .flac, .mp3, .wav, .m4a.", d.display())
@@ -1729,7 +1827,24 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
                 app.visual = theme::VisualPreset::Custom;
             }
         });
-        divider(ui);
+    });
+
+    let mut lyrics_parts: Vec<&str> = Vec::new();
+    if app.dock_lyrics_pill {
+        lyrics_parts.push("Dock pill");
+    }
+    if app.desktop_lyrics {
+        lyrics_parts.push("Desktop window");
+    }
+    if app.lyric_prefs.global_offset.abs() > 0.01 {
+        lyrics_parts.push("Offset");
+    }
+    let lyrics_summary = if lyrics_parts.is_empty() {
+        "Default".to_owned()
+    } else {
+        lyrics_parts.join(" · ")
+    };
+    collapsible_section(ui, "Display, timing & sources", &lyrics_summary, false, |ui| {
         setting_row(ui, "Floating lyrics pill", Some("Show the current synced lyric line as a compact frosted pill above the Floating Glass Player Dock while browsing."), |ui| {
             toggle(ui, &mut app.dock_lyrics_pill, "Floating lyrics pill");
         });
@@ -2484,6 +2599,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.visual = theme::VisualPreset::Custom;
             }
         });
+        divider(ui);
+        setting_row(ui, "Hide cover art", Some("Replace album and track artwork with subtle placeholders across the app for a minimal, distraction-free look or lower memory use."), |ui| {
+            toggle(ui, &mut app.hide_cover_art, "Hide cover art");
+        });
     });
 
     // 5. Hardware Lighting (Experimental) — collapsible dropdown.
@@ -2640,8 +2759,12 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
         setting_row(ui, "Collapse sidebar", Some("Show only icons in the sidebar, for narrow windows. The menu button at its top does the same."), |ui| {
             toggle(ui, &mut app.sidebar_collapsed, "Collapse sidebar");
         });
-        divider(ui);
-        let api = crate::renderer::api_name();
+    });
+
+    let api = crate::renderer::api_name();
+    let render_summary = if app.wgpu_renderer { api } else { "OpenGL" };
+    let render_dirty = app.wgpu_renderer != (crate::renderer::active() == crate::renderer::Renderer::Wgpu);
+    collapsible_section(ui, "Rendering", render_summary, render_dirty, |ui| {
         let title = format!("Draw with {api}");
         let desc = format!(
             "Use {api} (wgpu) instead of OpenGL. It isn't faster for this app and takes about three times the memory; try it if OpenGL draws wrong on this computer. If {api} won't start, the app goes back to OpenGL."
@@ -2655,7 +2778,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
-        if app.wgpu_renderer != (crate::renderer::active() == crate::renderer::Renderer::Wgpu) {
+        if render_dirty {
             divider(ui);
             let mut restart = false;
             setting_row(ui, "Restart to apply", Some("The app draws with the new renderer from the next start."), |ui| {

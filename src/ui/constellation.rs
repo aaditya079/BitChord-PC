@@ -278,7 +278,7 @@ pub fn layout_constellation(
     let w = region_size.x.max(120.0);
     let h = region_size.y.max(60.0);
     let margin_x = 18.0f32;
-    let margin_y = 14.0f32;
+    let margin_y = 18.0f32;
     let usable_w = (w - margin_x * 2.0).max(60.0);
     let usable_h = (h - margin_y * 2.0).max(32.0);
 
@@ -329,7 +329,7 @@ pub fn resolve_aabb_collisions(
     iterations: usize,
 ) {
     let pad_x = 12.0f32;
-    let pad_y = 8.0f32;
+    let pad_y = 12.0f32;
     let n = nodes.len();
     for _ in 0..iterations {
         let mut any_moved = false;
@@ -674,14 +674,18 @@ fn draw_constellation_line(
         let sizes: Vec<Vec2> = words
             .iter()
             .map(|w| {
+                let fsz = w.tier.font_size(base_size);
                 let font_id = theme::lyric_font_for(
                     font_choice,
                     w.tier.weight(),
-                    w.tier.font_size(base_size),
+                    fsz,
                     &w.text,
                 );
                 let galley = painter.layout_no_wrap(w.text.clone(), font_id, Color32::WHITE);
-                vec2(galley.size().x + w.tier.star_radius() * 2.8 + 10.0, galley.size().y + 10.0)
+                // Generous vertical padding so Indic syllables (Tamil, Devanagari) and tall
+                // accented uppercase never clip against region bounds or neighboring stars.
+                let v_pad = (fsz * if super::karaoke::has_tall_script(&w.text) { 0.55 } else { 0.35 }).max(14.0);
+                vec2(galley.size().x + w.tier.star_radius() * 2.8 + 10.0, galley.size().y + v_pad)
             })
             .collect();
         let layout = layout_constellation(line.start, line_idx, &words, &sizes, region.size());

@@ -307,17 +307,82 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         }
     }
 
-    // Corner toggles, both bottom-right: up next in the corner, lyrics beside it. Each
-    // lights up while its panel is the one showing; clicking the lit one returns to the
-    // artwork alone — the same trip the ⋯ menu's rows and the L/Q keys make.
+    // Corner controls, bottom-right: quick settings, Sing, and a crisp pill switcher
+    // for Lyrics / Up next (Revived nightly #199). Collapses to compact icon pills on
+    // narrow windows so controls never clip or overlap.
     let accent = app.accent_color();
     let ink = |h: f32| theme::lerp_color(theme::text_dim(), theme::text(), h);
+    let wide_pills = area.width() >= 540.0;
+    let lyrics_on = app.np_tab == NpTab::Lyrics && !no_lyrics;
+    let queue_on = app.np_tab == NpTab::UpNext;
+    let pill_h = 34.0;
+    let seg_pad = if wide_pills { 12.0 } else { 8.0 };
+    let lyr_label = if wide_pills { Some("Lyrics") } else { None };
+    let q_label = if wide_pills { Some("Queue") } else { None };
+    let seg_w = |label: Option<&str>| -> f32 {
+        match label {
+            Some(txt) => {
+                let tw = widgets::galley(ui, txt, theme::semibold(12.5), Color32::WHITE, 80.0).size().x;
+                18.0 + 6.0 + tw + seg_pad * 2.0
+            }
+            None => 34.0,
+        }
+    };
+    let lyr_w = seg_w(lyr_label);
+    let q_w = seg_w(q_label);
+    let bar_pad = 3.0;
+    let bar_w = bar_pad * 2.0 + lyr_w + 2.0 + q_w;
+    let bar_right = area.right() - 4.0;
+    let bar_left = (bar_right - bar_w).max(area.left() + 84.0);
+    let bar_rect = Rect::from_min_max(pos2(bar_left, area.bottom() - pill_h - 3.0), pos2(bar_right, area.bottom() - 3.0));
+    ui.painter().rect_filled(bar_rect, pill_h * 0.5, theme::shade(0.30));
+    ui.painter().rect_stroke(bar_rect, pill_h * 0.5, egui::Stroke::new(1.0, theme::glass(0.18)), egui::StrokeKind::Inside);
+
+    let draw_pill_seg = |ui: &mut Ui, seg_rect: Rect, key: &str, name: &str, glyph: &'static [u8], label: Option<&str>, active: bool| -> egui::Response {
+        let resp = ui.interact(seg_rect, egui::Id::unique(("np-pill", key)), Sense::click());
+        let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+        let r_inner = seg_rect.height() * 0.5;
+        if active {
+            ui.painter().rect_filled(seg_rect, r_inner, theme::with_alpha(accent, 0.24 + 0.08 * h));
+            ui.painter().rect_stroke(seg_rect, r_inner, egui::Stroke::new(1.0, theme::with_alpha(accent, 0.55)), egui::StrokeKind::Inside);
+        } else if h > 0.0 {
+            ui.painter().rect_filled(seg_rect, r_inner, theme::glass(0.12 * h));
+        }
+        let fg = if active { Color32::WHITE } else { ink(h) };
+        match label {
+            Some(txt) => {
+                let g = widgets::galley(ui, txt, theme::semibold(12.5), fg, seg_rect.width());
+                let total = 16.0 + 6.0 + g.size().x;
+                let x0 = seg_rect.center().x - total * 0.5;
+                glyphs::draw(ui, pos2(x0 + 8.0, seg_rect.center().y), 16.0, glyph, if active { accent } else { fg });
+                ui.painter().galley(pos2(x0 + 22.0, seg_rect.center().y - g.size().y * 0.5), g, fg);
+            }
+            None => {
+                glyphs::draw(ui, seg_rect.center(), 17.0, glyph, if active { accent } else { fg });
+            }
+        }
+        resp
+    };
+    let inner_h = pill_h - bar_pad * 2.0;
+    let lyr_rect = Rect::from_min_size(pos2(bar_rect.left() + bar_pad, bar_rect.top() + bar_pad), vec2(lyr_w, inner_h));
+    if draw_pill_seg(ui, lyr_rect, "lyrics", "Lyrics", if lyrics_on { glyphs::LYRICS } else { glyphs::LYRICS_OFF }, lyr_label, lyrics_on).clicked() {
+        app.np_tab = if lyrics_on { NpTab::Art } else { NpTab::Lyrics };
+    }
+    let q_rect = Rect::from_min_size(pos2(lyr_rect.right() + 2.0, bar_rect.top() + bar_pad), vec2(q_w, inner_h));
+    if draw_pill_seg(ui, q_rect, "queue", "Up next", glyphs::QUEUE, q_label, queue_on).clicked() {
+        app.np_tab = if queue_on { NpTab::Art } else { NpTab::UpNext };
+    }
+
     let corner = |ui: &mut Ui, center: Pos2, key: &str, name: &str| -> egui::Response {
         let r = Rect::from_center_size(center, Vec2::splat(34.0));
         let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
         named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
     };
-    let r = corner(ui, pos2(area.right() - 152.0, area.bottom() - 20.0), "quick-settings", "Quick settings");
+    let cy = bar_rect.center().y;
+    let sing_cx = (bar_rect.left() - 25.0).max(area.left() + 58.0);
+    let qs_cx = (sing_cx - 42.0).max(area.left() + 18.0);
+    let r = corner(ui, pos2(qs_cx, cy), "quick-settings", "Quick settings");
     let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
     let qs_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
     ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(if qs_open { 0.22 } else { 0.09 + 0.07 * h }));
@@ -325,7 +390,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         ui.painter().circle_filled(r.rect.center() + vec2(dx, 0.0), 1.7, if qs_open { accent } else { ink(h) });
     }
     quick_settings_popover(app, ui, &r);
-    let r = corner(ui, pos2(area.right() - 108.0, area.bottom() - 20.0), "sing", "Sing (Karaoke mode)");
+    let r = corner(ui, pos2(sing_cx, cy), "sing", "Sing (Karaoke mode)");
     let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
     let sing_on = app.audio.karaoke();
     ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(if sing_on { 0.22 } else { 0.09 + 0.07 * h }));
@@ -334,22 +399,6 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         let now_on = !sing_on;
         app.audio.set_karaoke(now_on);
         app.toast(if now_on { "Karaoke mode: lead vocals attenuated" } else { "Karaoke mode off" });
-    }
-    let r = corner(ui, pos2(area.right() - 64.0, area.bottom() - 20.0), "lyrics", "Lyrics");
-    let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
-    let on = app.np_tab == NpTab::Lyrics && !no_lyrics;
-    ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(0.09 + 0.07 * h));
-    glyphs::draw(ui, r.rect.center(), 18.0, if on { glyphs::LYRICS } else { glyphs::LYRICS_OFF }, if on { accent } else { ink(h) });
-    if r.clicked() {
-        app.np_tab = if on { NpTab::Art } else { NpTab::Lyrics };
-    }
-    let r = corner(ui, pos2(area.right() - 20.0, area.bottom() - 20.0), "queue", "Up next");
-    let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
-    let on = app.np_tab == NpTab::UpNext;
-    ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(0.09 + 0.07 * h));
-    glyphs::draw(ui, r.rect.center(), 18.0, glyphs::QUEUE, if on { accent } else { ink(h) });
-    if r.clicked() {
-        app.np_tab = if on { NpTab::Art } else { NpTab::UpNext };
     }
 
     edge_volume(app, ui, full, content, strip_right);
@@ -463,7 +512,11 @@ fn heard_track(app: &App, track: &crate::model::Track, hold: bool) -> crate::mod
 
 /// Song or Video, in the middle of the header, as YouTube Music's own apps have it.
 fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
-    let rect = Rect::from_center_size(header.center(), vec2(170.0, header.height()));
+    let switch_w = (header.width() - 108.0).clamp(0.0, 170.0);
+    if switch_w < 110.0 {
+        return;
+    }
+    let rect = Rect::from_center_size(header.center(), vec2(switch_w, header.height()));
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     row.spacing_mut().item_spacing.x = 6.0;
     let picked = app.video_picked();
@@ -910,7 +963,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         if cs.brightness < 0.99 {
             ui.painter().rect_filled(art, cr, theme::shade(1.0 - cs.brightness));
         }
-        if app.playing() {
+        if app.playing() && !app.reduce_motion && theme::speed() > 0.0 {
             super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
         }
     } else if round {
@@ -967,7 +1020,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let x0 = art.left();
     let info_y = art.bottom() + 22.0;
     // The star and the ⋯ menu share the information line's right end.
-    let text_w = w - 76.0;
+    let text_w = (w - 76.0).max(40.0);
     widgets::title_at(ui, pos2(x0, info_y), &track.title, track.explicit, theme::semibold(17.0), Color32::WHITE, text_w);
     // Each artist opens their own page (features included); the album follows the
     // artist behind an em dash, as the reference writes the line.
@@ -1240,7 +1293,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
 
 /// Renders a subtle 16-band live audio spectrum bar below the Now Playing transport.
 fn paint_spectrum_bar(app: &App, ui: &Ui, rect: Rect) {
-    if !app.playing() || theme::speed() == 0.0 {
+    if !app.playing() || app.reduce_motion || theme::speed() == 0.0 {
         return;
     }
     let bands = app.audio.status.spectrum();
@@ -1255,7 +1308,7 @@ fn paint_spectrum_bar(app: &App, ui: &Ui, rect: Rect) {
         let col = theme::with_alpha(accent, 0.25 + 0.55 * mag.clamp(0.0, 1.0));
         ui.painter().rect_filled(bar, 2.0, col);
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
 }
 
 // ------------------------------------------------------------------ lyrics
@@ -1383,7 +1436,9 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
             app.actions.push(Action::Seek((seek_ms as f32 / 1000.0).max(0.0)));
         }
         if playing {
-            if app.lyrics_full_rate {
+            if app.reduce_motion {
+                super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(250));
+            } else if app.lyrics_full_rate {
                 ui.ctx().request_repaint();
             } else {
                 super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
@@ -1558,7 +1613,10 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         app.actions.push(Action::Seek(s as f32));
     }
     if out.animating {
-        if app.lyrics_full_rate {
+        if app.reduce_motion {
+            // Respect reduced motion & idle power budget with a gentle update cadence.
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(100));
+        } else if app.lyrics_full_rate {
             // As fast as the screen shows them: vsync, or `pace::frame`, sets the rate.
             ui.ctx().request_repaint();
         } else {
@@ -1933,9 +1991,13 @@ pub(super) fn audio_badge(app: &mut App, ui: &mut Ui, at: egui::Pos2, small: boo
         let font = badge_font(small);
         let gh = glyph_side(small);
         let now = ui.input(|i| i.time);
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        let pulse = ((now * 3.5).sin() * 0.5 + 0.5) as f32;
-        let alpha = 0.35 + 0.65 * pulse;
+        let alpha = if app.reduce_motion {
+            0.85
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            let pulse = ((now * 3.5).sin() * 0.5 + 0.5) as f32;
+            0.35 + 0.65 * pulse
+        };
         let accent = app.accent_color();
         let ink = theme::with_alpha(theme::lerp_color(accent, Color32::WHITE, 0.20), alpha);
         let mark = theme::with_alpha(accent, alpha);
@@ -2004,9 +2066,13 @@ pub(super) fn audio_badge_icon(app: &mut App, ui: &mut Ui, center: egui::Pos2, s
     if app.audio_info.is_none() && app.upgrading_quality {
         let gh = glyph_side(small);
         let now = ui.input(|i| i.time);
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        let pulse = ((now * 3.5).sin() * 0.5 + 0.5) as f32;
-        let alpha = 0.35 + 0.65 * pulse;
+        let alpha = if app.reduce_motion {
+            0.85
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            let pulse = ((now * 3.5).sin() * 0.5 + 0.5) as f32;
+            0.35 + 0.65 * pulse
+        };
         let accent = app.accent_color();
         let mark = theme::with_alpha(accent, alpha);
         super::glyphs::draw(ui, center, gh, super::glyphs::WAVE, mark);

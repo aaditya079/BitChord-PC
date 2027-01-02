@@ -474,6 +474,66 @@ pub fn glass_stroke() -> egui::Stroke {
     egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, alpha))
 }
 
+/// Top-edge specular highlight for machined-bevel glass surfaces (dark & light mode).
+pub fn bevel_highlight() -> Color32 {
+    if light() { Color32::from_white_alpha(190) } else { Color32::from_white_alpha(38) }
+}
+
+/// Bottom-edge shadow contrast for machined-bevel glass surfaces (dark & light mode).
+pub fn bevel_shadow() -> Color32 {
+    if light() { Color32::from_black_alpha(26) } else { Color32::from_black_alpha(64) }
+}
+
+/// Cohesive 1 px machined-bevel border stroke compatible with Win11 Glass #34.
+/// Uses a crisp dark hairline in light mode so borders stay legible on bright surfaces.
+pub fn bevel_stroke() -> egui::Stroke {
+    if light() {
+        egui::Stroke::new(1.0, Color32::from_black_alpha(24))
+    } else {
+        egui::Stroke::new(1.0, Color32::from_white_alpha(30))
+    }
+}
+
+/// Consistent hover/active border stroke for cards and interactive rows.
+pub fn bevel_stroke_active(hovered: bool, active: bool) -> egui::Stroke {
+    if active {
+        let color = if light() { Color32::from_black_alpha(60) } else { Color32::from_white_alpha(72) };
+        egui::Stroke::new(1.0, color)
+    } else if hovered {
+        let color = if light() { Color32::from_black_alpha(40) } else { Color32::from_white_alpha(52) };
+        egui::Stroke::new(1.0, color)
+    } else {
+        bevel_stroke()
+    }
+}
+
+/// Paints a machined-bevel rim inside `rect`: perimeter hairline plus subtle
+/// top-edge highlight and bottom-edge shadow inset clear of the corner radius.
+pub fn paint_bevel(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    if rect.width() <= 4.0 || rect.height() <= 4.0 {
+        return;
+    }
+    painter.rect_stroke(rect, radius, bevel_stroke(), egui::StrokeKind::Inside);
+    let inset = radius.clamp(2.0, rect.width() * 0.5);
+    let x0 = rect.left() + inset;
+    let x1 = rect.right() - inset;
+    if x1 > x0 {
+        painter.hline(x0..=x1, rect.top() + 1.0, egui::Stroke::new(1.0, bevel_highlight()));
+        painter.hline(x0..=x1, rect.bottom() - 1.0, egui::Stroke::new(1.0, bevel_shadow()));
+    }
+}
+
+/// Machined-bevel frosted glass card frame for both dark and light modes.
+#[allow(dead_code)]
+pub fn card_frame() -> egui::Frame {
+    let fill = if light() { Color32::from_white_alpha(150) } else { glass(0.055) };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(bevel_stroke())
+        .corner_radius(egui::CornerRadius::same(panel_radius()))
+        .inner_margin(egui::Margin::symmetric(16, 14))
+}
+
 /// [`anim_bool`] that eases in and out, for a fold that opens and closes (Discord's
 /// settings): the change of direction should never read as a snap.
 pub fn anim_bool_soft(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, on: bool, secs: f32) -> f32 {

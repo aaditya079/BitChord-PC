@@ -70,9 +70,10 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     // Light pages are the art at full strength under a white wash, a pale tint of the cover.
     let light = theme::light();
     let dim = if light { 1.0 } else { look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0) };
+    let has_art_bg = app.bg.is_some() && !app.hide_cover_art;
     // Now playing animates the shader itself, so keep the clock running for it too.
     let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
-    let moving = app.anim_bg && animated && app.playing();
+    let moving = app.anim_bg && animated && has_art_bg && app.playing();
     if moving {
         app.bg_time += dt * b.speed as f64;
     }
@@ -85,12 +86,19 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     if glass_surface {
         let alpha = if light { 175 } else { 145 };
         painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha));
-        if mode != BgMode::Solid {
+        if mode != BgMode::Solid && has_art_bg {
             vgradient(&painter, screen, theme::with_alpha(app.accent_color(), 0.12), Color32::TRANSPARENT);
         }
         return;
     }
     painter.rect_filled(screen, 0.0, base);
+    // Still fill on artless pages: skip heavy shader/gradient drift work cleanly.
+    if !has_art_bg {
+        if light {
+            painter.rect_filled(screen, 0.0, Color32::from_white_alpha(212));
+        }
+        return;
+    }
     let art = matches!(mode, BgMode::Kawarp | BgMode::CoverStatic | BgMode::CoverFullbleed);
     if let Some(bg) = app.bg.as_ref().filter(|_| art && !app.disable_blur) {
         let blend = theme::ease_in_out(((now - app.art_changed) / 1.4) as f32);
@@ -275,6 +283,31 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     nav(ui, glyphs::EXPLORE, APPLE, "New", Page::New, matches!(p, Page::New | Page::Mood(_)), &mut go_to);
     nav(ui, glyphs::LIBRARY, APPLE, "Library", Page::Library(LibTab::Playlists), matches!(p, Page::Library(_)), &mut go_to);
     nav(ui, glyphs::DOWNLOAD, APPLE, "Downloads", Page::Downloads, p == Page::Downloads, &mut go_to);
+    // Subtle direct row for Local music (jumps to Downloads where Local music lives until Phase 2 splits it).
+    {
+        let local_count = app.local.len();
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+        let tip = if local_count > 0 { format!("Local music ({local_count})") } else { "Local music".to_owned() };
+        let resp = named(resp, "Local music").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+        let icon_fg = nav_bg(ui, look, rect, h, 0.0);
+        icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::FOLDER_OPEN, 16.0, icon_fg);
+        if a > 0.0 {
+            let fg = theme::lerp_color(theme::text_dim(), theme::text(), h);
+            ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, "Local music", theme::regular(13.5), theme::with_alpha(fg, a * 0.9));
+            if local_count > 0 {
+                let badge = local_count.to_string();
+                let g = widgets::galley(ui, &badge, theme::semibold(10.5), theme::text_dim(), 48.0);
+                let bw = (g.size().x + 10.0).max(20.0);
+                let br = Rect::from_center_size(pos2(rect.right() - 8.0 - bw / 2.0, rect.center().y), vec2(bw, 17.0));
+                ui.painter().rect_filled(br, 8.5, theme::with_alpha(theme::glass(0.10 + 0.06 * h), a));
+                ui.painter().galley(br.center() - g.size() / 2.0, g, theme::with_alpha(theme::text_dim(), a));
+            }
+        }
+        if resp.clicked() {
+            go_to = Some(Page::Downloads);
+        }
+    }
 
     ui.add_space(14.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -1492,9 +1525,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool, page: Rec
     let step = glyphs::volume_step(vol);
     glyphs::draw(ui, r.rect.center(), 18.0, glyphs::VOLUME[step], theme::lerp_color(theme::text_dim(), theme::text(), h));
     if r.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            let next_v = (vol + scroll / 600.0).clamp(0.0, 1.0);
+        let delta = volume_wheel_delta(ui, app.vol_wheel_step);
+        if delta != 0.0 {
+            let next_v = (vol + delta).clamp(0.0, 1.0);
             if is_remote {
                 if let Some(mc) = &app.mobile_connect {
                     mc.send_control(crate::mobile_connect::ControlPayload {
@@ -1730,6 +1763,17 @@ pub(super) fn normalization_note(app: &App) -> Option<String> {
     })
 }
 
+/// Convert smooth scroll wheel/touchpad delta (points) into a volume delta using
+/// `step` per wheel notch (`70.0` pt), preserving fractional touchpad deltas smoothly.
+pub(super) fn volume_wheel_delta(ui: &Ui, step: f32) -> f32 {
+    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+    if scroll == 0.0 {
+        return 0.0;
+    }
+    const NOTCH_PX: f32 = 70.0;
+    (scroll / NOTCH_PX) * step.clamp(0.01, 0.15)
+}
+
 /// The volume track: click or drag to set, scroll over it to nudge. Pointed at, the
 /// volume shows above the knob.
 pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str) {
@@ -1761,9 +1805,9 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
         updated_vol = Some(((p.x - track_r.left()) / track_r.width().max(1.0)).clamp(0.0, 1.0));
     }
     if vresp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            updated_vol = Some((vol + scroll / 600.0).clamp(0.0, 1.0));
+        let delta = volume_wheel_delta(ui, app.vol_wheel_step);
+        if delta != 0.0 {
+            updated_vol = Some((vol + delta).clamp(0.0, 1.0));
         }
     }
     if let Some(next_v) = updated_vol {

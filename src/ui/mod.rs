@@ -968,6 +968,10 @@ pub struct App {
     reactive_bg: bool,
     pub disable_blur: bool,
     pub win_glass_surface: bool,
+    /// Skip fetching/painting remote cover art background shaders where simple.
+    pub hide_cover_art: bool,
+    /// Volume change per mouse wheel notch (clamped `0.01..=0.15`).
+    pub vol_wheel_step: f32,
     /// The play button and volume slider in the accent colour, like the progress line.
     accent_controls: bool,
     /// Skip the parts of music videos SponsorBlock marks as not music.
@@ -1720,6 +1724,8 @@ impl App {
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
             disable_blur: get("disable_blur").is_some_and(|v| v == "1"),
             win_glass_surface: get("win_glass_surface").is_some_and(|v| v == "1"),
+            hide_cover_art: get("hide_cover_art").is_some_and(|v| v == "1"),
+            vol_wheel_step: get("vol_wheel_step").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.04).clamp(0.01, 0.15),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
@@ -2743,7 +2749,7 @@ impl eframe::App for App {
         } else if playing && widgets::equalizer_shown(ctx) {
             // The playing row's bars need a steady, full rate to read as smooth.
             pace::repaint_after(ctx, Duration::from_millis(16));
-        } else if playing && self.anim_bg && !self.disable_blur && shell::pages_bg_moves(self.look()) {
+        } else if playing && self.anim_bg && !self.disable_blur && !self.hide_cover_art && self.bg.is_some() && shell::pages_bg_moves(self.look()) {
             pace::repaint_after(ctx, Duration::from_millis(66));
         } else if playing || self.buffering {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -2800,6 +2806,21 @@ impl eframe::App for App {
             self.glow = None;
         }
         self.shortcuts(&ctx);
+        // Ctrl+, (Cmd+, on macOS) toggles Settings from anywhere.
+        if !self.mini.busy()
+            && self.keybinds.capture.is_none()
+            && ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Comma))
+        {
+            if self.page == Page::Settings && !self.np_open {
+                if !self.back.is_empty() {
+                    self.nav_back();
+                } else {
+                    self.go(Page::Home);
+                }
+            } else {
+                self.go(Page::Settings);
+            }
+        }
         let now = ctx.input(|i| i.time);
         let screen = ctx.content_rect();
 
@@ -3163,6 +3184,8 @@ impl eframe::App for App {
             storage.set_string("disable_blur", b(self.disable_blur));
         }
         storage.set_string("win_glass_surface", b(self.win_glass_surface));
+        storage.set_string("hide_cover_art", b(self.hide_cover_art));
+        storage.set_string("vol_wheel_step", format!("{:.3}", self.vol_wheel_step.clamp(0.01, 0.15)));
         storage.set_string("animated_covers", b(self.animated_covers));
         storage.set_string("signature_api", self.signature_api.clone());
         let hires_source = dedupe_hires(self.hires_sources.iter().map(String::as_str)).join("\n");
