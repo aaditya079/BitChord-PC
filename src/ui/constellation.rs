@@ -138,6 +138,10 @@ pub struct ConstellationState {
     last_time_s: Option<f64>,
     /// Subtle persistent glow intensity following audio pulse.
     smoothed_pulse: f32,
+    /// Smoothed pointer parallax (`-1.0..=1.0`) for Bezel v0.4.0 3D depth.
+    parallax: Vec2,
+    /// Smoothed camera offset tracking the active constellation zone.
+    cam_offset: Vec2,
 }
 
 impl ConstellationState {
@@ -489,8 +493,33 @@ pub fn draw(
     }
     let line_ease = 1.0 - (1.0 - state.transition_t).powi(3);
 
-    // Subtle ambient starfield seeded from the active line.
-    paint_ambient_stars(&painter, rect, lines[active_idx].start, active_idx, now_s, accent, state.smoothed_pulse);
+    // Bezel v0.4.0 pointer parallax + smooth active-zone camera drift.
+    let pointer_pos = response.hover_pos();
+    let target_px = if let Some(p) = pointer_pos
+        && rect.width() > 0.0
+        && rect.height() > 0.0
+    {
+        vec2(
+            (((p.x - rect.left()) / rect.width() - 0.5) * 2.0).clamp(-1.0, 1.0),
+            (((p.y - rect.top()) / rect.height() - 0.5) * 2.0).clamp(-1.0, 1.0),
+        )
+    } else {
+        Vec2::ZERO
+    };
+    let lerp_k = (dt * 6.0).min(1.0);
+    state.parallax += (target_px - state.parallax) * lerp_k;
+    let active_zone_raw = sky_zone_rect(rect, active_idx);
+    let target_cam = vec2(
+        ((active_zone_raw.center().x - rect.center().x) / rect.width().max(1.0) * 2.0).clamp(-1.0, 1.0),
+        ((active_zone_raw.center().y - rect.center().y) / rect.height().max(1.0) * 2.0).clamp(-1.0, 1.0),
+    );
+    state.cam_offset += (target_cam - state.cam_offset) * (dt * 3.2).min(1.0);
+    let starfield_shift = state.parallax * -8.0 + state.cam_offset * 10.0;
+    let lingering_shift = state.parallax * -5.0 + state.cam_offset * -3.5;
+    let active_shift = state.parallax * 7.5 + state.cam_offset * -5.0 + vec2(0.0, -state.smoothed_pulse * 4.0);
+
+    // Subtle ambient starfield seeded from the active line with 3D parallax drift.
+    paint_ambient_stars(&painter, rect.translate(starfield_shift), lines[active_idx].start, active_idx, now_s, accent, state.smoothed_pulse);
 
     let prev_idx = prev_sung_index(lines, active_idx);
     let next_idx = next_sung_index(lines, active_idx);
@@ -522,16 +551,15 @@ pub fn draw(
     };
 
     let _ = (prev_rect, active_rect);
-    let base_size = (24.0 * text_scale.clamp(0.6, 1.8)).round();
+    let base_size = ((if rect.width() >= 900.0 { 26.0 } else { 24.0 }) * text_scale.clamp(0.6, 1.8)).round();
     let secondary_base = (base_size * 0.72).round().max(12.0);
-    let pointer_pos = response.hover_pos();
     let clicked = response.clicked();
     let mut seek_target: Option<i32> = None;
     let mut hovered_any = false;
 
-    // 1) Previous line — lingering in its own Bezel SKY_ZONE (~24% opacity).
+    // 1) Previous line — recessed lingering plane (~24% opacity) in its Bezel v0.4.0 SKY_ZONE.
     if let Some(pi) = prev_idx {
-        let prev_zone = sky_zone_rect(rect, pi);
+        let prev_zone = sky_zone_rect(rect, pi).translate(lingering_shift);
         let (target, hov) = draw_constellation_line(
             &painter,
             state,
@@ -553,9 +581,9 @@ pub fn draw(
         seek_target = seek_target.or(target);
     }
 
-    // 2) Active line — word-by-word illumination with glowing stars, 2D web & comet head in its SKY_ZONE.
+    // 2) Active line — foreground plane with 3D parallax, glowing stars, 2D web & comet head.
     {
-        let active_zone = sky_zone_rect(rect, active_idx);
+        let active_zone = sky_zone_rect(rect, active_idx).translate(active_shift);
         let (target, hov) = draw_constellation_line(
             &painter,
             state,
@@ -577,9 +605,9 @@ pub fn draw(
         seek_target = seek_target.or(target);
     }
 
-    // 3) Upcoming line — subtle hint in its own SKY_ZONE when room permits.
+    // 3) Upcoming line — recessed hint plane in its own SKY_ZONE when room permits.
     if let (Some(ni), Some(_nr)) = (next_idx, next_rect) {
-        let next_zone = sky_zone_rect(rect, ni);
+        let next_zone = sky_zone_rect(rect, ni).translate(lingering_shift);
         let (target, hov) = draw_constellation_line(
             &painter,
             state,
@@ -852,13 +880,13 @@ fn draw_constellation_line(
     (seek_target, hovered_any)
 }
 
-/// Exact Bezel `SKY_ZONES`: rotates each consecutive line into its own celestial region.
+/// Exact Bezel v0.4.0 `SKY_ZONES`: wider celestial regions spanning the full stage.
 fn sky_zone_rect(full: Rect, line_idx: usize) -> Rect {
     const ZONES: [(f32, f32, f32, f32); 4] = [
-        (0.10, 0.72, 0.14, 0.60), // left-upper
-        (0.24, 0.90, 0.16, 0.64), // right-upper
-        (0.14, 0.82, 0.34, 0.82), // center-lower
-        (0.20, 0.88, 0.22, 0.72), // right-mid
+        (0.08, 0.88, 0.14, 0.72),
+        (0.12, 0.92, 0.18, 0.80),
+        (0.09, 0.91, 0.15, 0.82),
+        (0.10, 0.90, 0.16, 0.78),
     ];
     let (x0, x1, y0, y1) = ZONES[line_idx % ZONES.len()];
     Rect::from_min_max(
