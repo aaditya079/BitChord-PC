@@ -126,7 +126,6 @@ pub struct LayoutNode {
 }
 
 /// Per-view persistent state for the constellation lyrics renderer.
-#[derive(Default)]
 pub struct ConstellationState {
     /// Cached layouts keyed by `(line_start_ms, line_index, quantized_w, quantized_h, quantized_scale)`.
     layout_cache: HashMap<(i32, usize, u32, u32, u32), Vec<LayoutNode>>,
@@ -142,6 +141,24 @@ pub struct ConstellationState {
     parallax: Vec2,
     /// Smoothed camera offset tracking the active constellation zone.
     cam_offset: Vec2,
+    /// Whether 3D pointer parallax & auto-focus camera drift are enabled.
+    pub depth_3d: bool,
+}
+
+impl Default for ConstellationState {
+    fn default() -> Self {
+        Self {
+            layout_cache: HashMap::new(),
+            last_font: String::new(),
+            active_line_idx: None,
+            transition_t: 0.0,
+            last_time_s: None,
+            smoothed_pulse: 0.0,
+            parallax: Vec2::ZERO,
+            cam_offset: Vec2::ZERO,
+            depth_3d: true,
+        }
+    }
 }
 
 impl ConstellationState {
@@ -493,30 +510,38 @@ pub fn draw(
     }
     let line_ease = 1.0 - (1.0 - state.transition_t).powi(3);
 
-    // Bezel v0.4.0 pointer parallax + smooth active-zone camera drift.
+    // Bezel v0.4.0 pointer parallax + smooth active-zone camera drift (toggleable).
     let pointer_pos = response.hover_pos();
-    let target_px = if let Some(p) = pointer_pos
-        && rect.width() > 0.0
-        && rect.height() > 0.0
-    {
-        vec2(
-            (((p.x - rect.left()) / rect.width() - 0.5) * 2.0).clamp(-1.0, 1.0),
-            (((p.y - rect.top()) / rect.height() - 0.5) * 2.0).clamp(-1.0, 1.0),
+    let (starfield_shift, lingering_shift, active_shift) = if state.depth_3d {
+        let target_px = if let Some(p) = pointer_pos
+            && rect.width() > 0.0
+            && rect.height() > 0.0
+        {
+            vec2(
+                (((p.x - rect.left()) / rect.width() - 0.5) * 2.0).clamp(-1.0, 1.0),
+                (((p.y - rect.top()) / rect.height() - 0.5) * 2.0).clamp(-1.0, 1.0),
+            )
+        } else {
+            Vec2::ZERO
+        };
+        let lerp_k = (dt * 6.0).min(1.0);
+        state.parallax += (target_px - state.parallax) * lerp_k;
+        let active_zone_raw = sky_zone_rect(rect, active_idx);
+        let target_cam = vec2(
+            ((active_zone_raw.center().x - rect.center().x) / rect.width().max(1.0) * 2.0).clamp(-1.0, 1.0),
+            ((active_zone_raw.center().y - rect.center().y) / rect.height().max(1.0) * 2.0).clamp(-1.0, 1.0),
+        );
+        state.cam_offset += (target_cam - state.cam_offset) * (dt * 3.2).min(1.0);
+        (
+            state.parallax * -8.0 + state.cam_offset * 10.0,
+            state.parallax * -5.0 + state.cam_offset * -3.5,
+            state.parallax * 7.5 + state.cam_offset * -5.0 + vec2(0.0, -state.smoothed_pulse * 4.0),
         )
     } else {
-        Vec2::ZERO
+        state.parallax = Vec2::ZERO;
+        state.cam_offset = Vec2::ZERO;
+        (Vec2::ZERO, Vec2::ZERO, Vec2::ZERO)
     };
-    let lerp_k = (dt * 6.0).min(1.0);
-    state.parallax += (target_px - state.parallax) * lerp_k;
-    let active_zone_raw = sky_zone_rect(rect, active_idx);
-    let target_cam = vec2(
-        ((active_zone_raw.center().x - rect.center().x) / rect.width().max(1.0) * 2.0).clamp(-1.0, 1.0),
-        ((active_zone_raw.center().y - rect.center().y) / rect.height().max(1.0) * 2.0).clamp(-1.0, 1.0),
-    );
-    state.cam_offset += (target_cam - state.cam_offset) * (dt * 3.2).min(1.0);
-    let starfield_shift = state.parallax * -8.0 + state.cam_offset * 10.0;
-    let lingering_shift = state.parallax * -5.0 + state.cam_offset * -3.5;
-    let active_shift = state.parallax * 7.5 + state.cam_offset * -5.0 + vec2(0.0, -state.smoothed_pulse * 4.0);
 
     // Subtle ambient starfield seeded from the active line with 3D parallax drift.
     paint_ambient_stars(&painter, rect.translate(starfield_shift), lines[active_idx].start, active_idx, now_s, accent, state.smoothed_pulse);

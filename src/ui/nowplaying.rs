@@ -1426,6 +1426,7 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         let pos_ms = (t * 1000.0).round() as i32;
         let pulse = crate::audio::spectrum::bands().pulse;
         let font_choice = theme::font_choice();
+        app.constellation_state.depth_3d = app.constellation_3d;
         if let Some(seek_ms) = super::constellation::draw(
             ui,
             rect,
@@ -2442,6 +2443,9 @@ fn quick_settings_popover(app: &mut App, _ui: &mut Ui, resp: &egui::Response) {
             let mut hc = app.high_contrast_lyrics;
             switch_row(ui, "High contrast black", &mut hc);
             app.high_contrast_lyrics = hc;
+            let mut c3d = app.constellation_3d;
+            switch_row(ui, "3D depth (Constellation)", &mut c3d);
+            app.constellation_3d = c3d;
 
             // Sync offset: -0.2s / reset / +0.2s Bluetooth nudge.
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());

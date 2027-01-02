@@ -2439,6 +2439,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             toggle(ui, &mut app.high_contrast_lyrics, "High contrast lyrics");
         });
         divider(ui);
+        setting_row(ui, "Constellation 3D depth", Some("Enable pointer parallax, depth-separated planes, and auto-focus camera drift in Constellation lyrics."), |ui| {
+            toggle(ui, &mut app.constellation_3d, "Constellation 3D depth");
+        });
+        divider(ui);
         setting_row(ui, "Animated covers", Some("Where Apple Music has a clip for a song or its album, the cover moves in Now playing and on the album page, looping while the music plays and holding still when it's paused. Finding them sends each song's title and artist to Apple Music, remembered on disk so each song asks once."), |ui| {
             if toggle(ui, &mut app.animated_covers, "Animated covers").changed() {
                 app.visual = theme::VisualPreset::Custom;

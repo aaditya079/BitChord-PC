@@ -1160,6 +1160,8 @@ pub struct App {
     lyric_mode: LyricMode,
     /// Pure-black high-contrast background in lyrics/constellation view.
     high_contrast_lyrics: bool,
+    /// Bezel v0.4.0 3D pointer parallax & auto-focus camera in Constellation lyrics.
+    pub constellation_3d: bool,
     /// User-hidden Home feed shelf titles (issue #32).
     home_hidden: Vec<String>,
     /// User-preferred Home feed shelf order (issue #32).
@@ -1871,6 +1873,7 @@ impl App {
             edge_test_beat_until: None,
             lyric_mode: get("lyric_mode").map_or_else(Default::default, |v| LyricMode::from_key(&v)),
             high_contrast_lyrics: get("high_contrast_lyrics").is_some_and(|v| v == "1"),
+            constellation_3d: get("constellation_3d").is_none_or(|v| v == "1"),
             home_hidden: get("home_hidden").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             home_order: get("home_order").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             local_playlists: load_local_playlists(&data_dir, get("local_playlists").as_deref()),
@@ -3302,6 +3305,7 @@ impl eframe::App for App {
         }
         storage.set_string("lyric_mode", self.lyric_mode.key().to_owned());
         storage.set_string("high_contrast_lyrics", b(self.high_contrast_lyrics));
+        storage.set_string("constellation_3d", b(self.constellation_3d));
         if let Ok(s) = serde_json::to_string(&self.home_hidden) {
             storage.set_string("home_hidden", s);
         }
